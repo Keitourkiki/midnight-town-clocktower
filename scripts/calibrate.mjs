@@ -1,0 +1,358 @@
+// 校准 AI 说书人的估算模型（逻辑回归，零依赖）。三种数据来源可以单独或组合使用：
+//
+//   node scripts/calibrate.mjs --sim 1200
+//       自对局：拟合实时局势系数 WIN_COEF（作为没有真实数据时的先验）。
+//   node scripts/calibrate.mjs --records .data/records
+//       网站自动记录的真实对局：以当前 WIN_COEF 为先验微调实时局势系数；按角色微调强度；汇总玩家评价。
+//   node scripts/calibrate.mjs --csv docs/templates/历史对局模板.csv
+//       手工整理的线下历史对局（只需人数、角色、胜方）：按角色微调强度、按人数给出胜率偏置。
+//
+// 输出可直接粘贴到 storyteller.mjs（WIN_COEF）与 knowledge.mjs（roleStrength / setupBias）的建议值。
+// 加 --out 文件名 可把建议保存为 JSON。
+//
+// 网站记录默认只用"够格"的对局：真人 ≥ 3（--min-humans 调整）、未使用测试预设；角色强度另要求标准配比。
+// --all 关闭这些过滤。每局的样本按 1/该局样本数 加权，避免长局主导；交叉验证按整局分组，避免同局样本泄漏。
+
+import fs from 'node:fs';
+import { playGameSafe } from './simulate.mjs';
+import { WIN_FEATURES, WIN_COEF, currentFeatures, roleStrength, setupScale } from '../storyteller.mjs';
+import { KNOWLEDGE } from '../knowledge.mjs';
+import { ROLES, roleAlign, clampSeatCount } from '../core.mjs';
+import { readRecordLines, joinRecords, summarizeGames } from '../records.mjs';
+
+const arg = (k, d = null) => {
+  const i = process.argv.indexOf(`--${k}`);
+  return i === -1 ? d : process.argv[i + 1];
+};
+const sigmoid = z => 1 / (1 + Math.exp(-z));
+const r2 = x => Math.round(x * 100) / 100;
+
+// 带先验的加权逻辑回归（牛顿法 / IRLS）：最小化 Σ wt·对数损失 + λ·Σ(w - w0)²。
+// sign 约束系数方向（+1/-1/0，越界的系数钉在 0，梯度指回可行方向时再放开）；
+// fixed[k] 为 true 的系数保持先验不动（数据里没有变化的特征，例如自对局里永远为 0 的"AI 补位占比"）。
+// 特征没有标准化（人数 5–15 与 0/1 开关混在一起），一阶梯度下降收敛很慢，所以用二阶方法。
+function solve(A, b) {
+  const n = b.length;
+  const M = A.map((row, i) => [...row, b[i]]);
+  for (let c = 0; c < n; c++) {
+    let p = c;
+    for (let r = c + 1; r < n; r++) if (Math.abs(M[r][c]) > Math.abs(M[p][c])) p = r;
+    [M[c], M[p]] = [M[p], M[c]];
+    const d = M[c][c] || 1e-12;
+    for (let r = 0; r < n; r++) {
+      if (r === c) continue;
+      const k = M[r][c] / d;
+      if (k) for (let j = c; j <= n; j++) M[r][j] -= k * M[c][j];
+    }
+  }
+  return M.map((row, i) => row[n] / (row[i] || 1e-12));
+}
+
+function fit(rows, K, { prior = new Array(K).fill(0), lambda = null, sign = new Array(K).fill(0), fixed = new Array(K).fill(false), iters = 40 } = {}) {
+  const n = Math.max(1e-9, rows.reduce((a, r) => a + (r.wt ?? 1), 0));
+  const lam = lambda ?? 1e-3 * n;
+  const objective = w => {
+    let s = 0;
+    for (const r of rows) {
+      const z = r.x.reduce((a, v, k) => a + v * w[k], 0);
+      s += (r.wt ?? 1) * (Math.max(z, 0) - z * r.y + Math.log1p(Math.exp(-Math.abs(z))));
+    }
+    return s + lam * w.reduce((a, v, k) => a + (v - prior[k]) ** 2, 0);
+  };
+  const clampSign = (v, k) => (sign[k] > 0 ? Math.max(0, v) : sign[k] < 0 ? Math.min(0, v) : v);
+  let w = prior.map(clampSign);
+  let obj = objective(w);
+  const pinned = new Array(K).fill(false);
+  for (let it = 0; it < iters; it++) {
+    const g = new Array(K).fill(0);
+    const H = Array.from({ length: K }, () => new Array(K).fill(0));
+    for (const r of rows) {
+      const p = sigmoid(r.x.reduce((a, v, k) => a + v * w[k], 0));
+      const wt = r.wt ?? 1;
+      const e = wt * (p - r.y);
+      const h = wt * p * (1 - p);
+      for (let a = 0; a < K; a++) {
+        const xa = r.x[a];
+        if (!xa) continue;
+        g[a] += e * xa;
+        for (let b = a; b < K; b++) H[a][b] += h * xa * r.x[b];
+      }
+    }
+    for (let a = 0; a < K; a++) {
+      g[a] += 2 * lam * (w[a] - prior[a]);
+      H[a][a] += 2 * lam + 1e-9;
+      for (let b = 0; b < a; b++) H[a][b] = H[b][a];
+    }
+    // 钉在边界上的系数：梯度指向可行域内部时放开。
+    for (let k = 0; k < K; k++) if (pinned[k] && ((sign[k] > 0 && g[k] < 0) || (sign[k] < 0 && g[k] > 0))) pinned[k] = false;
+    const free = [...Array(K).keys()].filter(k => !fixed[k] && !pinned[k]);
+    if (!free.length) break;
+    const step = solve(free.map(a => free.map(b => H[a][b])), free.map(a => -g[a]));
+    let scale = 1;
+    let next = w;
+    let nextObj = obj;
+    for (let ls = 0; ls < 20; ls++) {
+      const cand = [...w];
+      free.forEach((k, i) => { cand[k] = clampSign(w[k] + scale * step[i], k); });
+      const o = objective(cand);
+      if (o <= obj + 1e-12) { next = cand; nextObj = o; break; }
+      scale /= 2;
+    }
+    free.forEach((k, i) => {
+      const raw = w[k] + scale * step[i];
+      if ((sign[k] > 0 && raw < 0) || (sign[k] < 0 && raw > 0)) pinned[k] = true;
+    });
+    const moved = Math.max(...next.map((v, k) => Math.abs(v - w[k])));
+    w = next;
+    const gain = obj - nextObj;
+    obj = nextObj;
+    if (moved < 1e-6 || gain < 1e-9 * n) break;
+  }
+  return w;
+}
+
+const predict = (row, w) => sigmoid(row.x.reduce((a, v, k) => a + v * w[k], 0));
+
+function report(rows, w) {
+  let ll = 0;
+  let br = 0;
+  let n = 0;
+  const buckets = Array.from({ length: 10 }, () => ({ n: 0, y: 0 }));
+  for (const row of rows) {
+    const p = predict(row, w);
+    const wt = row.wt ?? 1;
+    ll += wt * (row.y ? Math.log(p) : Math.log(1 - p));
+    br += wt * (p - row.y) ** 2;
+    n += wt;
+    const b = buckets[Math.min(9, Math.floor(p * 10))];
+    b.n++;
+    b.y += row.y;
+  }
+  console.log(`  加权平均对数似然 ${(ll / n).toFixed(3)} · Brier ${(br / n).toFixed(4)}（样本 ${rows.length}）`);
+  buckets.forEach((b, i) => b.n && console.log(`  预测 ${i * 10}-${i * 10 + 10}% → 实际 ${Math.round((b.y / b.n) * 100)}% (n=${b.n})`));
+}
+
+/** 按整局分组的 k 折交叉验证 Brier 分：fitFn(训练行) → 系数；同一局的样本不会同时出现在训练和验证里。 */
+function groupedCvBrier(rows, fitFn, k = 5) {
+  let br = 0;
+  let n = 0;
+  for (let fold = 0; fold < k; fold++) {
+    const train = rows.filter(r => r.g % k !== fold);
+    const test = rows.filter(r => r.g % k === fold);
+    if (!train.length || !test.length) continue;
+    const w = fitFn(train);
+    for (const r of test) {
+      br += (r.wt ?? 1) * (predict(r, w) - r.y) ** 2;
+      n += r.wt ?? 1;
+    }
+  }
+  return n ? br / n : null;
+}
+
+const SIGN = {
+  bias: 0, logitDemonBelief: 1, executionsLeft: 1, goodMinusEvil: 1, infoAlive: 1,
+  scarlet: -1, slayer: 1, saint: -1, mayor: 1, soldier: 1, monk: 1, poisoner: -1, spy: -1,
+  beliefXlate: 1, aliveCount: 0, day: 0,
+  aiGoodShare: -1, aiEvilShare: 1, infoPendingTonight: 1, aliveFour: -1, deadEvil: 1, drunkInfo: -1, bigGame: 0, bigEarly: 0
+};
+const signs = WIN_FEATURES.map(f => SIGN[f] ?? 0);
+
+// ── 读取历史对局 CSV ──
+const NAME_TO_KEY = Object.fromEntries(Object.entries(ROLES).flatMap(([k, v]) => [[k, k], [v[0], k]]));
+function parseCsv(text) {
+  const rows = [];
+  let row = [];
+  let cell = '';
+  let q = false;
+  for (let i = 0; i < text.length; i++) {
+    const c = text[i];
+    if (q) {
+      if (c === '"' && text[i + 1] === '"') { cell += '"'; i++; } else if (c === '"') q = false; else cell += c;
+    } else if (c === '"') q = true;
+    else if (c === ',') { row.push(cell); cell = ''; }
+    else if (c === '\n' || c === '\r') {
+      if (c === '\r' && text[i + 1] === '\n') i++;
+      row.push(cell); rows.push(row); row = []; cell = '';
+    } else cell += c;
+  }
+  if (cell || row.length) { row.push(cell); rows.push(row); }
+  return rows.filter(r => r.some(x => x.trim()));
+}
+function csvGames(file) {
+  const [head, ...rows] = parseCsv(fs.readFileSync(file, 'utf8').replace(/^\uFEFF/, ''));
+  const col = name => head.findIndex(h => h.trim().toLowerCase() === name);
+  const iP = col('players'), iR = col('roles'), iW = col('winner'), iN = col('notes');
+  if (iP < 0 || iR < 0 || iW < 0) throw new Error('CSV 需要 players、roles、winner 三列');
+  const out = [];
+  rows.forEach((r, n) => {
+    if (iN >= 0 && /^示例/.test(r[iN] || '')) return;
+    const roles = String(r[iR] || '').split(/[;；、|/]/).map(s => NAME_TO_KEY[s.trim()]).filter(Boolean);
+    const w = String(r[iW] || '').trim().toLowerCase();
+    const winAlign = ['good', '善良', '善', 'g'].includes(w) ? 'good' : ['evil', '邪恶', '邪', 'e'].includes(w) ? 'evil' : null;
+    const players = clampSeatCount(r[iP]);
+    if (!winAlign || roles.length < 3) return console.warn(`  跳过 CSV 第 ${n + 2} 行：胜方或角色无法识别`);
+    out.push({ players, roles, winAlign, source: 'csv' });
+  });
+  return out;
+}
+
+const suggestions = {};
+const simN = Number(arg('sim', 0)) || (arg('records') || arg('csv') ? 0 : 1200);
+const allRecords = arg('records') ? joinRecords(readRecordLines(arg('records'))) : [];
+const noFilter = process.argv.includes('--all');
+const minHumans = Number(arg('min-humans', 3));
+// 够格的真实对局：真人足够多（AI 补位多的局主要反映 AI 的水平）、没用测试预设。
+const realGames = noFilter ? allRecords : allRecords.filter(g => (g.humans ?? Infinity) >= minHumans && !g.presetLocks);
+if (allRecords.length) console.error(`网站记录 ${allRecords.length} 局，参与校准 ${realGames.length} 局${noFilter ? '' : `（真人 ≥ ${minHumans}、非预设局）`}`);
+const csv = arg('csv') ? csvGames(arg('csv')) : [];
+
+// ── 1. 实时局势系数 ──
+// 样本 = 每局记录的若干时刻（入夜、黎明、黄昏）的特征；标签 = 该局善良是否获胜；每局总权重为 1。
+const stateRows = [];
+const pushGame = (xs, y, real, g) => {
+  const wt = 1 / Math.max(1, xs.length);
+  for (const x of xs) stateRows.push({ x, y, real, g, wt });
+};
+realGames.forEach((g, gi) => {
+  const y = g.outcome?.winAlign === 'good' ? 1 : 0;
+  const names = g.features || [];
+  const xs = [];
+  for (const f of g.forecasts || []) {
+    if (!f.x) continue;
+    const x = WIN_FEATURES.map(name => {
+      const j = names.indexOf(name);
+      return j === -1 ? null : f.x[j];
+    });
+    if (x.some(v => v == null)) continue; // 特征定义变化过的旧记录不参与
+    xs.push(x);
+  }
+  pushGame(xs, y, true, gi);
+});
+if (simN) {
+  // --cache 文件：保存/复用自对局样本（同样的局数与特征定义时直接读取）。
+  const cacheFile = arg('cache');
+  let cached = null;
+  try { cached = cacheFile && JSON.parse(fs.readFileSync(cacheFile, 'utf8')); } catch {}
+  if (cached?.simN === simN && JSON.stringify(cached.features) === JSON.stringify(WIN_FEATURES)) {
+    console.error(`读取自对局缓存 ${cacheFile}（${simN} 局）`);
+    cached.games.forEach(([xs, y], g) => pushGame(xs, y, false, 100000 + g));
+  } else {
+    console.error(`自对局 ${simN} 局…`);
+    const games = [];
+    for (let g = 0; g < simN; g++) {
+      const players = [5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15][g % 11];
+      const mode = g % 2 === 0 ? 'random' : ['balanced', 'balanced', 'newbie', 'hard'][Math.floor(g / 2) % 4];
+      const res = playGameSafe({ players, mode, intensity: 0.7 });
+      if (!res) continue;
+      const xs = (res.room.forecasts || []).map(f => f.x).filter(Boolean);
+      games.push([xs, res.goodWin ? 1 : 0]);
+      pushGame(xs, res.goodWin ? 1 : 0, false, 100000 + g);
+    }
+    if (cacheFile) fs.writeFileSync(cacheFile, JSON.stringify({ simN, features: WIN_FEATURES, games }));
+  }
+}
+if (stateRows.length) {
+  const real = stateRows.filter(r => r.real);
+  const rows = real.length ? real : stateRows;
+  const K = WIN_FEATURES.length;
+  // 数据里没有变化的特征保持当前系数（例如自对局里没有 AI 补位玩家，aiGoodShare 恒为 0）。
+  const fixed = WIN_FEATURES.map((_, k) => {
+    if (k === 0) return false;
+    const vals = rows.map(r => r.x[k]);
+    return Math.max(...vals) - Math.min(...vals) < 1e-9;
+  });
+  const prior = real.length ? WIN_COEF : WIN_COEF.map((c, k) => (fixed[k] ? c : 0));
+  const opts = real.length ? { prior, lambda: 60, sign: signs, fixed } : { prior, sign: signs, fixed };
+  console.log(`\n① 实时局势系数（${real.length ? `真实对局 ${realGames.length} 局，以当前系数为先验` : '自对局'}）`);
+  console.log('  当前系数：');
+  report(rows, WIN_COEF);
+  const w = fit(rows, K, opts);
+  console.log('  拟合后：');
+  report(rows, w);
+  const games = new Set(rows.map(r => r.g)).size;
+  if (games >= 10) {
+    const cvNow = groupedCvBrier(rows, () => WIN_COEF);
+    const cvFit = groupedCvBrier(rows, train => fit(train, K, opts));
+    console.log(`  按整局分组的 5 折交叉验证 Brier：当前 ${cvNow.toFixed(4)} → 重新拟合 ${cvFit.toFixed(4)}（越低越好，0.25 = 瞎猜）`);
+    suggestions.cvBrier = { current: r2(cvNow * 100) / 100, fitted: r2(cvFit * 100) / 100 };
+    if (cvFit >= cvNow) console.log('  ⚠ 重新拟合没有改善交叉验证分数，建议保留当前系数。');
+  }
+  WIN_FEATURES.forEach((f, k) => console.log(`  ${f.padEnd(18)} ${WIN_COEF[k].toFixed(2)} → ${w[k].toFixed(2)}${fixed[k] ? '（数据无变化，保持不变）' : ''}`));
+  if (real.length && games < 300) console.log(`  ⚠ 真实对局只有 ${games} 局，建议积累到 300–500 局再替换系数。`);
+  suggestions.WIN_COEF = w.map(r2);
+  console.log(`  export const WIN_COEF = [${suggestions.WIN_COEF.join(', ')}];`);
+}
+
+// ── 2. 角色强度与各人数胜率偏置（真实对局 + 线下历史）──
+// 角色强度只用标准配比的对局：说书人手动改出的非标准配板（例如 7 人局放 2 个外来者）会把配比效应混进角色强度。
+const setupGames = [
+  ...realGames.filter(g => g.setup?.roles && (noFilter || g.standardSetup !== false))
+    .map(g => ({ players: g.players, roles: g.setup.roles, winAlign: g.outcome.winAlign, source: 'records' })),
+  ...csv
+];
+if (setupGames.length) {
+  console.log(`\n② 角色强度（${setupGames.length} 局：网站记录 ${setupGames.length - csv.length} · 线下 ${csv.length}）`);
+  const keys = Object.keys(ROLES);
+  const sizes = [...new Set(setupGames.map(g => g.players))].sort((a, b) => a - b);
+  const slope = KNOWLEDGE.setupSlope ?? 1.2;
+  // logit P(善良胜) = 人数偏置 + Σ 在场角色的先验贡献 + Σ 在场角色的修正 δ
+  // 先验贡献 = slope/sd(人数) × 有符号强度（邪恶角色取负），δ 以 0 为先验，按"强度分"单位换算回去。
+  // 另有一个整体倍率 γ（先验 1）：数据显示强度差异的影响比假设的大或小时，会体现为 setupSlope 的调整。
+  const sign = r => (roleAlign(r) === 'evil' ? -1 : 1);
+  const raw = setupGames.map(g => {
+    const k = slope / setupScale(g.players);
+    const base = g.roles.reduce((a, r) => a + k * sign(r) * roleStrength(r, g.players), 0);
+    return { g, k, base };
+  });
+  const meanBase = raw.reduce((a, r) => a + r.base, 0) / raw.length;
+  const rows = raw.map(({ g, k, base }) => ({
+    x: [...sizes.map(n => (n === g.players ? 1 : 0)), base - meanBase, ...keys.map(r => (g.roles.includes(r) ? k * sign(r) : 0))],
+    y: g.winAlign === 'good' ? 1 : 0
+  }));
+  const K = sizes.length + 1 + keys.length;
+  const prior = new Array(K).fill(0);
+  prior[sizes.length] = 1;
+  // λ = 60：一个角色要在几十局里持续偏离，修正才会明显（角色强度的噪声远大于实时局势）。
+  const w = fit(rows, K, { prior, lambda: 60 });
+  report(rows, w);
+  const gamma = w[sizes.length];
+  console.log(`  强度整体倍率 γ = ${gamma.toFixed(2)} → 建议 setupSlope ${(slope * gamma).toFixed(2)}（当前 ${slope}）`);
+  suggestions.setupSlope = r2(slope * gamma);
+  const strength = {};
+  keys.forEach((r, j) => {
+    const delta = w[sizes.length + 1 + j];
+    const count = setupGames.filter(g => g.roles.includes(r)).length;
+    if (!count) return;
+    const cur = roleStrength(r, 10);
+    const next = cur + delta;
+    strength[r] = r2(next);
+    if (Math.abs(delta) >= 0.3) console.log(`  ${ROLES[r][0].padEnd(6)} 出场 ${String(count).padStart(3)} 局  强度 ${cur.toFixed(1)} → ${next.toFixed(1)}`);
+  });
+  const bias = Object.fromEntries(sizes.map((n, j) => [n, r2(w[j])]));
+  console.log(`  各人数胜率偏置 setupBias（正 = 善良更容易赢）：${JSON.stringify(bias)}`);
+  if (setupGames.length < 150) console.log(`  ⚠ 只有 ${setupGames.length} 局：人数偏置 setupBias 建议 150–250 局以上再采纳，单个角色强度建议 800–1500 局以上。`);
+  suggestions.roleStrengthAt10 = strength;
+  suggestions.setupBias = bias;
+}
+
+// ── 3. 真实对局统计与玩家评价 ──
+if (realGames.length) {
+  const s = summarizeGames(realGames);
+  console.log('\n③ 真实对局统计');
+  console.log(`  ${s.games} 局（真人说书人 ${s.humanStorytellerGames} 局），预测 Brier 分 ${s.forecastBrier}（越低越准，0.25 = 瞎猜）`);
+  for (const [mode, v] of Object.entries(s.byMode)) console.log(`  风格 ${mode}：${v.games} 局，善良胜率 ${Math.round(v.goodWinRate * 100)}%，平均 ${v.avgDays} 天`);
+  if (s.feedback.count) {
+    const fb = s.feedback;
+    console.log(`  终局评价 ${fb.count} 份（说书人 ${fb.storytellers} · 玩家 ${fb.players}）`);
+    console.log(`    平衡感：说书人 ${fb.avgBalanceSt ?? '—'} · 玩家 ${fb.avgBalancePlayers ?? '—'}（-2 邪恶明显占优 … +2 善良明显占优；玩家的判断受胜负影响，以说书人为准）`);
+    console.log(`    悬念 ${fb.avgSuspense ?? '—'}/2 · 能动感 ${fb.avgAgency ?? '—'}/2 · 好玩 ${fb.avgFun ?? '—'}/5 · 说出过自己信息的比例 ${fb.sharedRate ?? '—'}（前两天就说的 ${fb.earlyShareRate ?? '—'}）`);
+    console.log(`    信息自然度：拿到过假信息的玩家 ${fb.naturalFalse ?? '—'}/2 · 只拿到真信息的玩家 ${fb.naturalTrue ?? '—'}/2（两者越接近，假信息越不容易被看穿）`);
+    for (const [mode, v] of Object.entries(fb.byMode)) console.log(`    ${mode}：${v.count} 份，平衡感 ${v.avgBalance ?? '—'}，悬念 ${v.avgSuspense ?? '—'}，好玩 ${v.avgFun ?? '—'}`);
+  }
+  suggestions.summary = s;
+}
+
+if (arg('out')) {
+  fs.writeFileSync(arg('out'), JSON.stringify(suggestions, null, 2));
+  console.log(`\n建议已写入 ${arg('out')}`);
+}

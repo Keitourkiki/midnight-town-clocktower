@@ -1,0 +1,299 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <meta name="theme-color" content="#121316">
+  <title>午夜镇 · 血染钟楼（多人联机版）</title>
+  <link rel="stylesheet" href="style.css">
+</head>
+<body>
+  <header>
+    <a class="brand" href="./">
+      <span class="brandmark">♜</span>
+      <div>午夜镇 <small>BLOOD ON THE CLOCKTOWER</small></div>
+    </a>
+    <nav>
+      <button class="nav active" id="gameNav">游戏大厅</button>
+      <button class="nav" id="rolesNav">角色图鉴</button>
+      <button class="nav" id="rulesNav">玩法指南</button>
+    </nav>
+    <select id="themeSelect" class="theme-select" title="切换色调">
+        <option value="gold">🕯 暗金</option><option value="crimson">🩸 血月</option><option value="emerald">🌿 幽林</option>
+        <option value="azure">🌊 深海</option><option value="violet">🔮 紫夜</option><option value="dawn">☀ 晨雾</option>
+      </select>
+      <span class="connection" id="connStatus"><i class="dot"></i> <span id="connText">正在连接大厅…</span></span>
+  </header>
+
+  <main>
+    <div class="heading">
+      <div>
+        <div class="eyebrow">THE TOWN NEVER SLEEPS · MULTIPLAYER EDITION</div>
+        <h1>钟声响起，故事开始。</h1>
+        <p>支持好友房间号同局博弈，真人身份加密隔离，空位可由 AI 自动补位。</p>
+      </div>
+      <div class="heading-actions">
+        <button id="copyInviteBtn" class="outline" style="display:none">🔗 复制房间邀请</button>
+        <button id="newGame" class="outline">↻ &nbsp; 新的故事 / 房间</button>
+      </div>
+    </div>
+
+    <div class="workspace">
+      <aside>
+        <section class="panel">
+          <div class="sectionhead">
+            <h2>房间与剧本</h2>
+            <span class="tiny">01 / LOBBY &amp; SCRIPT</span>
+          </div>
+          <div class="script-art">
+            <div class="moon"></div>
+            <div class="tower">♜</div>
+            <span>TROUBLE BREWING</span>
+            <h3>暗流涌动</h3>
+            <p id="scriptArtSub">5–15人圆桌 · 完整22角色</p>
+          </div>
+          <div class="scriptmeta">
+            <span>官方完整剧本</span>
+            <span id="scriptMetaDist">5镇民 · 0外来 · 1爪牙 · 1恶魔</span>
+          </div>
+
+          <div class="divider"></div>
+
+          <label class="label" for="playerName">你的称呼</label>
+          <input id="playerName" maxlength="16" value="旅人" placeholder="输入你的名字">
+
+          <div id="lobbyControls" class="room-box">
+            <label class="label" for="createSeatCountSelect" style="margin-top:2px">选择对局人数（5–15 人自由选择）</label>
+            <select id="createSeatCountSelect" class="seat-count-select">
+              <option value="5">5 人弦月局（3镇民·0外来·1爪牙·1恶魔）</option>
+              <option value="6">6 人弦月局（3镇民·1外来·1爪牙·1恶魔）</option>
+              <option value="7" selected>7 人标准局（5镇民·0外来·1爪牙·1恶魔）</option>
+              <option value="8">8 人标准局（5镇民·1外来·1爪牙·1恶魔）</option>
+              <option value="9">9 人标准局（5镇民·2外来·1爪牙·1恶魔）</option>
+              <option value="10">10 人标准局（7镇民·0外来·2爪牙·1恶魔）</option>
+              <option value="11">11 人标准局（7镇民·1外来·2爪牙·1恶魔）</option>
+              <option value="12">12 人标准局（7镇民·2外来·2爪牙·1恶魔）</option>
+              <option value="13">13 人标准局（9镇民·0外来·3爪牙·1恶魔）</option>
+              <option value="14">14 人标准局（9镇民·1外来·3爪牙·1恶魔）</option>
+              <option value="15">15 人满配局（9镇民·2外来·3爪牙·1恶魔）</option>
+            </select>
+            <div class="join-row">
+              <input id="customCodeInput" maxlength="10" placeholder="自定义房间号(选填)" autocapitalize="characters">
+              <button id="genCodeBtn" class="mini-outline" type="button" title="随机生成一个房间号">🎲 生成</button>
+            </div>
+            <button id="createRoomBtn" class="primary full">创建多人房间 <span>＋</span></button>
+            <div class="join-row">
+              <input id="roomCodeInput" maxlength="10" placeholder="输入房间号加入" autocapitalize="characters">
+              <button id="joinRoomBtn" class="outline">加入房间</button>
+            </div>
+            <button id="soloStartBtn" class="ghostbtn full">本地单人演练（1 真人 + AI 补齐） <span>→</span></button>
+          </div>
+
+          <div id="inRoomControls" class="room-box" style="display:none">
+            <div class="room-badge-box">
+              <div>
+                <span class="tiny">当前房间号</span>
+                <strong id="roomCodeDisplay" class="room-code">------</strong>
+              </div>
+              <div class="room-badge-btns">
+                <button id="copyCodeBtn" class="mini-btn" title="复制房间号">复制号码</button>
+                <button id="leaveRoomBtn" class="mini-btn danger" title="退出当前房间">离开</button>
+              </div>
+            </div>
+
+            <div class="config">
+              <span>对局人数</span>
+              <select id="roomSeatCountSelect" class="mini-select" title="房主或说书人可在大厅自由切换 5–15 人">
+                <option value="5">5人 (3镇/0外/1爪/1魔)</option>
+                <option value="6">6人 (3镇/1外/1爪/1魔)</option>
+                <option value="7" selected>7人 (5镇/0外/1爪/1魔)</option>
+                <option value="8">8人 (5镇/1外/1爪/1魔)</option>
+                <option value="9">9人 (5镇/2外/1爪/1魔)</option>
+                <option value="10">10人 (7镇/0外/2爪/1魔)</option>
+                <option value="11">11人 (7镇/1外/2爪/1魔)</option>
+                <option value="12">12人 (7镇/2外/2爪/1魔)</option>
+                <option value="13">13人 (9镇/0外/3爪/1魔)</option>
+                <option value="14">14人 (9镇/1外/3爪/1魔)</option>
+                <option value="15">15人 (9镇/2外/3爪/1魔)</option>
+              </select>
+            </div>
+            <div class="config">
+              <span>我的座位</span>
+              <strong id="mySeatDisplay">未入座</strong>
+            </div>
+            <div class="config">
+              <span>说书人席</span>
+              <strong id="storytellerDisplay">自动说书人</strong>
+            </div>
+            <div class="config">
+              <span>真人 / 总座</span>
+              <strong id="humanCountDisplay">1 / 7</strong>
+            </div>
+            <div class="config">
+              <span>空位补齐</span>
+              <strong id="botFillDisplay">AI 自动补位</strong>
+            </div>
+            <div class="config" id="stModeRow" style="display:none">
+              <span>说书人风格</span>
+              <select id="stModeSelect" class="mini-select" title="AI 说书人按人数、角色强度与实时局势发身份和信息时追求的目标"></select>
+            </div>
+            <div class="config" id="stIntensityRow" style="display:none">
+              <span>干预强度</span>
+              <select id="stIntensitySelect" class="mini-select" title="越强越贴近目标；越弱越接近随机"></select>
+            </div>
+            <div class="config" id="stSeatingRow" style="display:none">
+              <span>谁拿哪个身份</span>
+              <select id="stSeatingSelect" class="mini-select" title="AI 安排：按真人/AI 分布与玩家历史决定座位；随机：官方流程，配板后随机落座">
+                <option value="ai">AI 按局势安排</option>
+                <option value="random">随机落座（官方流程）</option>
+              </select>
+            </div>
+            <div class="config" id="stRotationRow" style="display:none">
+              <span>身份轮换</span>
+              <label class="tiny" title="参考玩家历史，避免同一人连续拿同阵营。固定车队可以关掉，免得有人据此推理"><input type="checkbox" id="stRotationInput"> 参考历史轮换阵营</label>
+            </div>
+
+            <div class="room-action-stack">
+              <button id="readyBtn" class="outline full">准备就绪</button>
+              <button id="storytellerBtn" class="mini-outline full">📖 入座独立说书人席（不占玩家位）</button>
+              <button id="claimHostBtn" class="mini-outline full" style="display:none">👑 成为房主 / 接管房主</button>
+              <button id="fillBotsBtn" class="mini-outline full" style="display:none">切换：空位由 AI 自动补齐</button>
+              <button id="start" class="primary full" style="display:none">房主开启故事 <span>→</span></button>
+            </div>
+          </div>
+
+          <p class="caption" id="modeCaption">支持多人同房同步 · 国内直连免外部字体依赖</p>
+        </section>
+
+        <section class="smallpanel">
+          <span class="gold">✧</span>
+          <div>
+            <h3>多人同房须知</h3>
+            <p>把 6 位房间号或邀请链接发给朋友即可同桌。每人仅能看见自己的底牌与夜间私密信息。</p>
+          </div>
+        </section>
+      </aside>
+
+      <section class="panel tablepanel">
+        <div class="sectionhead">
+          <h2><span class="gold">◷</span> 小镇广场 <small id="roomSubHeader" class="muted"></small></h2>
+          <span class="badge" id="phaseBadge">等待创建或加入房间</span>
+        </div>
+
+        <div class="storyteller-bar" id="storytellerSeatBar">
+          <div class="st-info">
+            <span class="st-badge">📖 独立说书人席</span>
+            <strong id="stBarName">自动说书人主持（不占用 7 人玩家席位）</strong>
+          </div>
+          <div class="st-actions">
+            <button type="button" id="tableStBtn" class="mini-btn">📖 入座说书人席</button>
+            <button type="button" id="whisperStBtn" class="mini-btn">🤫 私聊说书人</button>
+          </div>
+        </div>
+
+        <div class="tabletop">
+          <div class="orbit"></div>
+          <div class="innerorbit"></div>
+          <div id="seats"></div>
+          <div class="tablecenter">
+            <span class="centericon" id="centerIcon">☾</span>
+            <div class="eyebrow" id="round">THE FIRST CHAPTER</div>
+            <h2 id="centerTitle">静候钟声</h2>
+            <p id="centerSub">创建或加入房间，点击圆桌座位即可入座。</p>
+            <span class="ornament" id="blockBanner">── ◇ ──</span>
+          </div>
+        </div>
+
+        <div class="legend">
+          <span><i class="dot"></i> 存活 <b id="aliveCount">7</b></span>
+          <span>◌ &nbsp; 死亡 <b id="deadCount">0</b></span>
+          <span>◈ &nbsp; 真人 <b id="realCount">0</b></span>
+          <span>⚖ &nbsp; 处决门槛 <b id="thresholdCount">4</b></span>
+        </div>
+
+        <div class="actionbox">
+          <div class="action-copy">
+            <span class="eyebrow" id="actionEyebrow">STORYTELLER</span>
+            <h3 id="actionTitle">欢迎来到午夜镇</h3>
+            <p id="actionText">在左侧创建多人房间，或输入朋友发来的 6 位房间号同桌开局。</p>
+          </div>
+          <div class="action-buttons">
+            <button class="outline" id="advance" disabled>等待开局</button>
+          </div>
+        </div>
+
+        <div id="choices" class="choices"></div>
+
+        <section id="roomNotice" class="room-notice" style="display:none" aria-live="polite"></section>
+
+        <section id="stConsole" class="st-console" style="display:none" aria-label="说书人控制台"></section>
+      </section>
+
+      <aside class="right">
+        <section class="panel identity">
+          <div class="sectionhead">
+            <h2>我的身份</h2>
+            <button class="iconbtn" id="reveal" title="显示或隐藏身份" aria-label="显示或隐藏身份">◉</button>
+          </div>
+          <div id="identityBody">
+            <div class="seal">?</div>
+            <h3>尚未揭晓</h3>
+            <p>钟声响起时，你将知晓自己的命运。</p>
+          </div>
+        </section>
+
+        <section class="panel journal">
+          <div class="sectionhead">
+            <h2>小镇纪事 · 公屏 &amp; 私聊</h2>
+            <button class="iconbtn" id="export" aria-label="导出记录" title="导出记录">↓</button>
+          </div>
+          <div class="tabs">
+            <button class="selected" data-tab="all">全部记录</button>
+            <button data-tab="private">私密线索 <span id="privateBadge">·</span></button>
+            <button data-tab="whisper">私聊悄悄话 <span id="whisperBadge">0</span></button>
+            <button data-tab="chat">公屏发言</button>
+          </div>
+          <div id="logs" aria-live="polite"></div>
+
+          <form id="chatForm" class="chatbar" autocomplete="off">
+            <div class="chat-target-row">
+              <label for="chatTargetSelect" class="tiny">发言频道 / 私聊对象：</label>
+              <select id="chatTargetSelect" class="chat-target-select">
+                <option value="public">📢 全体公屏（所有人可见）</option>
+                <option value="storyteller">🤫 私聊：📖 说书人</option>
+              </select>
+            </div>
+            <div class="chat-input-row">
+              <input id="chatInput" maxlength="160" placeholder="在小镇广场发言（回车发送）…">
+              <button type="submit" id="chatSendBtn" class="primary">发送</button>
+            </div>
+          </form>
+          <div class="quick-chat" id="quickChat">
+            <button type="button" data-msg="大家先报一下昨晚的信息吧？">求报信息</button>
+            <button type="button" data-msg="我是好人，这轮可以先听后置位发言。">表水好人</button>
+            <button type="button" data-msg="注意占卜和共情的信息可能被投毒干扰。">提醒投毒</button>
+            <button type="button" data-msg="这票很关键，建议先上票看看票型！">呼吁上票</button>
+          </div>
+        </section>
+      </aside>
+    </div>
+
+    <footer>
+      <span>✦ 午夜镇 <span class="muted"> / 一场关于信任与谎言的多人圆桌博弈</span></span>
+      <span>支持多人房间联机 &amp; 本地单人演练 · 非官方作品 <button id="about">项目说明 ↗</button></span>
+    </footer>
+  </main>
+
+  <dialog id="modal">
+    <div class="modalhead">
+      <h2 id="modalTitle"></h2>
+      <button id="closeModal" class="iconbtn" aria-label="关闭">✕</button>
+    </div>
+    <div id="modalBody"></div>
+  </dialog>
+
+  <div id="toast" role="status"></div>
+  <div id="cutscene" aria-hidden="true"><div class="cs-fx"></div><div class="cs-icon"></div><h2 class="cs-title"></h2><p class="cs-sub"></p></div>
+  <script type="module" src="app.js"></script>
+</body>
+</html>

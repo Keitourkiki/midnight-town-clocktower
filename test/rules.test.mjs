@@ -1,0 +1,266 @@
+// 规则与防泄露回归测试：每条都对应一条评审意见里被采纳的修正。
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import {
+  createRoomState, applyAction, sanitizeRoomForViewer, getApparentRole, getNightRequiredCount, releaseDawn
+} from '../engine.mjs';
+import { ensureCloudKeys, createCloudSnapshot, decodeCloudSnapshotForViewer, sealCommand, openCommand, keyFingerprint } from '../cloud.mjs';
+import { buildDecisionMessages, buildSummaryMessages } from '../llm.mjs';
+import { ROLE_GROUPS, roleAlign, poisonedSeat, isPoisoned } from '../core.mjs';
+
+const tok = i => `p_rules${String(i).padStart(3, '0')}`;
+const ST = 'p_rules_storyteller';
+const allCands = p => [...p.candidates, ...(p.more || [])];
+
+/** 全真人房间 + 真人说书人，按给定身份发牌。 */
+function rigged(roles, { names = [], code = 'RULES1' } = {}) {
+  const N = roles.length;
+  const room = createRoomState({ code, hostName: names[0] || 'p0', hostToken: tok(0), fillBots: false, seatCount: N });
+  for (let i = 1; i < N; i++) applyAction(room, 'join', { name: names[i] || `p${i}`, preferredSeat: i }, tok(i));
+  applyAction(room, 'claim_storyteller', { name: 'ST' }, ST);
+  applyAction(room, 'start', {}, tok(0));
+  const drunkAs = roles.includes('drunk') ? ROLE_GROUPS.townsfolk.find(r => !roles.includes(r)) : null;
+  const redHerring = roles.findIndex(r => roleAlign(r) === 'good' && r !== 'fortune');
+  applyAction(room, 'st_setup', { op: 'update', roles, drunkAs, redHerring, bluffKeys: [] }, ST);
+  applyAction(room, 'st_setup', { op: 'confirm' }, ST);
+  return room;
+}
+
+/** 所有存活真人提交夜间行动；targets 可按座位指定目标。 */
+function nightActs(room, targets = {}) {
+  for (const s of room.seats) {
+    if (!s.alive || s.nightDone || room.phase !== 'night' || room.night) continue;
+    const need = getNightRequiredCount(getApparentRole(s), room.day);
+    const t = targets[s.index] ?? room.seats.map(x => x.index).filter(x => x !== s.index).slice(0, need);
+    applyAction(room, 'night_action', { targets: t }, tok(s.index));
+  }
+}
+
+/** 逐条裁定；onPending 返回 key 则按它裁定，否则采纳 AI 推荐。 */
+function resolveAll(room, onPending = () => undefined) {
+  let guard = 0;
+  while (room.stPending && guard++ < 60) {
+    const p = room.stPending;
+    applyAction(room, 'st_decide', { pendingId: p.id, key: onPending(p) ?? p.recommended }, ST);
+  }
+}
+
+function toNight2(room) {
+  nightActs(room);
+  resolveAll(room);
+  assert.equal(room.phase, 'day');
+  applyAction(room, 'advance', {}, ST);
+  assert.equal(room.phase, 'night');
+  assert.equal(room.day, 2);
+}
+
+test('厨师：陌客夹在两名邪恶之间时，按相邻对逐对登记，可以得到 1', () => {
+  // 1 号小恶魔、3 号男爵，2 号陌客夹在中间：真实为 0 对，陌客两侧分别登记可得 0/1/2。
+  const room = rigged(['chef', 'imp', 'recluse', 'baron', 'saint', 'washerwoman', 'empath']);
+  nightActs(room);
+  let chef = null;
+  resolveAll(room, p => { if (p.seat === 0 && p.title.includes('厨师')) chef = p; });
+  assert.ok(chef, '厨师有多个合法数字，应停下来等说书人');
+  const legal = allCands(chef).filter(c => c.truthful).map(c => c.key).sort();
+  assert.deepEqual(legal, ['c0', 'c1', 'c2']);
+});
+
+test('图书管理员：唯一的外来者是陌客时，可以得到"没有外来者"', () => {
+  const room = rigged(['librarian', 'imp', 'recluse', 'scarlet', 'chef', 'empath', 'monk']);
+  nightActs(room);
+  let lib = null;
+  resolveAll(room, p => { if (p.seat === 0) lib = p; });
+  const none = allCands(lib).find(c => c.key === 'none');
+  assert.ok(none && none.truthful, '"0" 是合法信息');
+});
+
+test('镇长：死亡转移给已死玩家时无人死亡；转移目标不包含小恶魔本人', () => {
+  const room = rigged(['mayor', 'imp', 'scarlet', 'chef', 'empath', 'monk', 'soldier']);
+  nightActs(room);
+  resolveAll(room);
+  applyAction(room, 'st_tool', { tool: 'kill', seat: 3 }, ST); // 3 号厨师（座位 3）白天死亡
+  applyAction(room, 'advance', {}, ST);
+  assert.equal(room.day, 2);
+  nightActs(room, { 1: [0], 5: [6] }); // 小恶魔刀镇长，僧侣守 6 号
+  let kill = null;
+  resolveAll(room, p => {
+    if (p.kind !== 'kill') return undefined;
+    kill = p;
+    return 'b3';
+  });
+  assert.ok(kill, '袭击镇长时由说书人决定是否转移');
+  const keys = allCands(kill).map(c => c.key);
+  assert.ok(!keys.includes('b1'), '不建议转给小恶魔本人');
+  const toDead = allCands(kill).find(c => c.key === 'b3');
+  assert.deepEqual(toDead.kills, []);
+  assert.equal(room.phase, 'day');
+  assert.deepEqual(room.seats.map(s => s.alive), [true, true, true, false, true, true, true], '平安夜');
+});
+
+test('僧侣保护小恶魔时，小恶魔自刀无效，也不会传位', () => {
+  const room = rigged(['monk', 'imp', 'scarlet', 'chef', 'empath', 'soldier', 'mayor']);
+  toNight2(room);
+  nightActs(room, { 0: [1], 1: [1] });
+  resolveAll(room);
+  assert.equal(room.phase, 'day');
+  assert.equal(room.seats[1].alive, true);
+  assert.equal(room.seats[1].role, 'imp');
+  assert.equal(room.seats[2].role, 'scarlet');
+  assert.ok(room.ledger.some(e => e.t === 'saved' && e.seat === 1 && e.by === 'monk'));
+});
+
+test('投毒者死亡后中毒立即解除；说书人手动设置的中毒不受影响', () => {
+  const room = rigged(['poisoner', 'imp', 'empath', 'chef', 'monk', 'soldier', 'mayor']);
+  toNight2(room);
+  // 第二夜：投毒者毒共情者，小恶魔随后杀死投毒者 → 共情者在之后的步骤里是健康的。
+  nightActs(room, { 0: [2], 1: [0], 4: [6] });
+  let empath = null;
+  resolveAll(room, p => { if (p.seat === 2) empath = p; });
+  assert.equal(room.seats[0].alive, false);
+  assert.equal(room.poisoned, 2);
+  assert.equal(poisonedSeat(room), null, '投毒者已死，中毒失效');
+  if (empath) {
+    assert.ok(!empath.title.includes('中毒'));
+    assert.ok(allCands(empath).every(c => c.truthful), '健康的共情者只能拿到真实数字');
+  }
+  applyAction(room, 'st_tool', { tool: 'poison', seat: 4 }, ST);
+  assert.equal(isPoisoned(room, 4), true, '说书人手动中毒不依赖投毒者存活');
+  applyAction(room, 'advance', {}, ST);
+  assert.equal(room.day, 3);
+  nightActs(room, { 1: [0], 4: [6] }); // 小恶魔刀已死的 0 号（无事发生）
+  resolveAll(room);
+  assert.equal(room.phase, 'day');
+  assert.equal(isPoisoned(room, 4), true, '入夜结算不会清掉手动中毒');
+  applyAction(room, 'st_tool', { tool: 'poison', seat: null }, ST);
+  assert.equal(isPoisoned(room, 4), false);
+});
+
+test('黎明前：玩家看到的生死冻结在入夜时，私密信息在黎明统一送达', () => {
+  const room = rigged(['empath', 'imp', 'poisoner', 'chef', 'monk', 'soldier', 'washerwoman']);
+  toNight2(room);
+  // 投毒者毒共情者（让共情者的信息需要裁定），小恶魔刀 3 号；共情者在小恶魔之后结算。
+  nightActs(room, { 1: [3], 2: [0], 4: [5] });
+  assert.ok(room.stPending, '应停在某个裁定上');
+  while (room.stPending && room.seats[3].alive) applyAction(room, 'st_decide', { pendingId: room.stPending.id, key: room.stPending.recommended }, ST);
+  assert.equal(room.seats[3].alive, false, '魔典里 3 号已死');
+  if (room.phase === 'night') {
+    assert.equal(sanitizeRoomForViewer(room, tok(0)).seats[3].alive, true, '玩家在黎明前仍看到 3 号存活');
+    assert.equal(sanitizeRoomForViewer(room, ST).seats[3].alive, false, '说书人看到真实状态');
+    const before = sanitizeRoomForViewer(room, tok(0)).logs.filter(l => l.kind === 'private' && l.text.includes('共情者第 2 夜')).length;
+    assert.equal(before, 0, '夜里不提前送达私密信息');
+  }
+  resolveAll(room);
+  assert.equal(room.phase, 'day');
+  assert.equal(sanitizeRoomForViewer(room, tok(0)).seats[3].alive, false);
+});
+
+test('统一夜晚时长：到点前不天亮，releaseDawn 之后才公布', async () => {
+  const room = createRoomState({ code: 'DAWN01', hostName: 'h', hostToken: tok(0), fillBots: true, seatCount: 7 });
+  room.nightMinMs = 60;
+  applyAction(room, 'start', {}, tok(0));
+  const need = getNightRequiredCount(getApparentRole(room.seats[0]), 1);
+  applyAction(room, 'night_action', { targets: [1, 2].slice(0, need) }, tok(0));
+  assert.equal(room.phase, 'night');
+  assert.equal(room.night.awaitDawn, true);
+  assert.equal(releaseDawn(room), false, '未到时间');
+  await new Promise(r => setTimeout(r, 120));
+  assert.equal(releaseDawn(room), true);
+  assert.equal(room.phase, 'day');
+});
+
+test('恶魔首夜只得知爪牙座位，不得知爪牙的具体角色', () => {
+  const room = rigged(['imp', 'baron', 'chef', 'saint', 'recluse', 'empath', 'monk']);
+  const log = room.logs.find(l => l.seat === 0 && l.text.includes('【恶魔首夜信息】'));
+  assert.ok(log && log.text.includes('2号'));
+  assert.ok(!/男爵|投毒者|间谍|红唇女郎/.test(log.text));
+});
+
+test('对局进行中不会通过 myHistory 泄露酒鬼的真实身份', () => {
+  const room = rigged(['drunk', 'imp', 'poisoner', 'chef', 'monk', 'soldier', 'mayor']);
+  const v = sanitizeRoomForViewer(room, tok(0));
+  assert.equal(v.seats[0].role, room.seats[0].drunkAs, '酒鬼看到的是自己以为的身份');
+  assert.ok(!JSON.stringify(v).includes('"drunk"'), '视图里没有任何地方出现 drunk');
+});
+
+test('下发的日志不含任何令牌', () => {
+  const room = rigged(['chef', 'imp', 'poisoner', 'empath', 'monk', 'soldier', 'mayor']);
+  applyAction(room, 'whisper', { target: 2, text: '悄悄话' }, tok(1));
+  for (const viewer of [tok(1), tok(2), tok(3), ST]) {
+    const raw = JSON.stringify(sanitizeRoomForViewer(room, viewer).logs);
+    for (let i = 0; i < 7; i++) assert.ok(!raw.includes(tok(i)), `日志里出现了 ${i} 号的令牌`);
+    assert.ok(!raw.includes(ST));
+  }
+});
+
+test('中途加入需要房主批准；对局中只有房主能入座说书人席', () => {
+  const room = createRoomState({ code: 'JOIN01', hostName: 'h', hostToken: tok(0), fillBots: true, seatCount: 7 });
+  applyAction(room, 'join', { name: '早到', preferredSeat: 1 }, tok(1));
+  applyAction(room, 'start', {}, tok(0));
+  applyAction(room, 'join', { name: '新来的' }, 'p_latecomer_1');
+  const late = sanitizeRoomForViewer(room, 'p_latecomer_1');
+  assert.equal(late.viewer.seat, -1, '不会自动顶替 AI 座位');
+  assert.equal(late.viewer.joinPending, true);
+  assert.deepEqual(sanitizeRoomForViewer(room, tok(1)).joinRequests, [], '非房主看不到申请');
+  const [req] = sanitizeRoomForViewer(room, tok(0)).joinRequests;
+  assert.equal(req.name, '新来的');
+  assert.throws(() => applyAction(room, 'join_request', { requestId: req.id, seat: 3 }, tok(1)), /房主/);
+  assert.throws(() => applyAction(room, 'join_request', { requestId: req.id, seat: 1 }, tok(0)), /AI 托管/);
+  applyAction(room, 'join_request', { requestId: req.id, seat: 3 }, tok(0));
+  assert.equal(sanitizeRoomForViewer(room, 'p_latecomer_1').viewer.seat, 3);
+
+  assert.throws(() => applyAction(room, 'claim_storyteller', { name: 'x' }, tok(1)), /房主/);
+  applyAction(room, 'claim_storyteller', { name: '房主说书' }, tok(0));
+  assert.equal(room.storyteller.playerToken, tok(0));
+  applyAction(room, 'claim_storyteller', { leave: true }, tok(0));
+  applyAction(room, 'join', { name: 'h' }, tok(0));
+  assert.equal(sanitizeRoomForViewer(room, tok(0)).viewer.seat, -1, '看过魔典的人终局前不能回到玩家席');
+  assert.equal(sanitizeRoomForViewer(room, tok(0)).viewer.watchOnly, true);
+});
+
+test('云同步：快照有房主签名，指纹固定后拒收冒名快照；命令加密且两分钟后失效', async () => {
+  const room = rigged(['chef', 'imp', 'poisoner', 'empath', 'monk', 'soldier', 'mayor']);
+  await ensureCloudKeys(room);
+  const snap = await createCloudSnapshot(room);
+  const fp = await keyFingerprint(room.cloudKeys.sign.pub);
+  const v = await decodeCloudSnapshotForViewer(snap, tok(3), fp);
+  assert.equal(v.hostKeyFp, fp);
+  assert.ok(!JSON.stringify(snap).includes('"d"'), '快照里没有私钥');
+
+  // 冒名者用自己的密钥签一份同房间号的快照：签名本身有效，但指纹对不上。
+  const fake = structuredClone(room);
+  delete fake.cloudKeys;
+  await ensureCloudKeys(fake);
+  const forged = await createCloudSnapshot(fake);
+  await assert.rejects(decodeCloudSnapshotForViewer(forged, tok(3), fp), /房主密钥与之前不一致/);
+
+  const cmd = { code: room.code, action: 'chat', text: 'hi', playerToken: tok(2) };
+  const pkt = await sealCommand(room.cloudKeys.ecdh.pub, cmd);
+  assert.ok(!JSON.stringify(pkt).includes(tok(2)), '令牌不以明文出现在公共主题上');
+  const opened = await openCommand(room.cloudKeys.ecdh.priv, pkt);
+  assert.equal(opened.playerToken, tok(2));
+  assert.equal(opened.cid, pkt.cid, '命令号用于接收方去重，防止重放');
+  assert.equal(await openCommand(fake.cloudKeys.ecdh.priv, pkt), null, '别的密钥解不开');
+
+  const realNow = Date.now;
+  Date.now = () => realNow() - 5 * 60e3;
+  let stale;
+  try { stale = await sealCommand(room.cloudKeys.ecdh.pub, cmd); } finally { Date.now = realNow; }
+  assert.equal(await openCommand(room.cloudKeys.ecdh.priv, stale), null, '过期命令被拒绝');
+});
+
+test('发给大模型的提示词里没有玩家昵称；代为裁定时不给胜率数字', () => {
+  const names = ['张三丰', '李寻欢', '王语嫣', '赵敏敏', '周芷若', '黄药师', '欧阳锋'];
+  const room = rigged(['washerwoman', 'imp', 'poisoner', 'chef', 'empath', 'monk', 'soldier'], { names });
+  nightActs(room);
+  const p = room.stPending;
+  assert.ok(p);
+  for (const decide of [false, true]) {
+    const text = JSON.stringify(buildDecisionMessages(room, decide ? { ...p, advisorKeys: p.candidates.slice(0, 2).map(c => c.key) } : p, { decide }));
+    for (const n of names) assert.ok(!text.includes(n), `提示词里出现了昵称 ${n}`);
+    assert.equal(text.includes('善良胜率'), !decide);
+  }
+  resolveAll(room);
+  applyAction(room, 'st_tool', { tool: 'end', align: 'good' }, ST);
+  const summary = JSON.stringify(buildSummaryMessages(room));
+  for (const n of names) assert.ok(!summary.includes(n), `终局讲述提示词里出现了昵称 ${n}`);
+});

@@ -1,0 +1,640 @@
+// 跨网云同步：把房间状态经公共 MQTT 服务器中转，供没有服务端可达时联机使用。
+//
+// 安全模型（公共主题任何人都能订阅和发布）：
+//   · 机密性：每名玩家的身份、私密信息、私聊与夜间是否完成都放在按该玩家令牌派生的 AES-GCM 密钥加密的包里，
+//     所有座位的包补齐到相同长度；公开日志里没有任何私密日志的痕迹。说书人的魔典同理。令牌从不明文出现在公共主题上。
+//   · 命令：客户端发给房主的命令用房主公布的 ECDH 公钥做一次性密钥协商后加密（含令牌与时间戳），
+//     旁听者拿不到令牌，也无法篡改；房主按命令编号去重、拒绝过期命令以防重放。
+//   · 完整性：快照由房主的 ECDSA 密钥签名。客户端首次见到某房间时记下房主公钥指纹（或从邀请链接
+//     的 #h= 片段预先得知），之后指纹不符的快照一律拒收，防止有人伪造公开状态。
+// 需要 WebCrypto（HTTPS、localhost 或直接打开本地文件）。
+
+import { ROLES, poisonedSeat } from './core.mjs';
+import { getApparentRole, getNightRequiredCount, buildNightPromptForRole, buildStorytellerView, publicLogFields, randomCode } from './engine.mjs';
+
+const SNAPSHOT_VERSION = 7;
+const COMMAND_MAX_AGE_MS = 120000;
+const te = new TextEncoder();
+const td = new TextDecoder();
+const ECDH = { name: 'ECDH', namedCurve: 'P-256' };
+const ECDSA = { name: 'ECDSA', namedCurve: 'P-256' };
+
+export function cloudCryptoAvailable() {
+  return Boolean(globalThis.crypto?.subtle);
+}
+
+function subtle() {
+  const s = globalThis.crypto?.subtle;
+  if (!s) throw new Error('当前页面不是安全上下文（需 HTTPS、localhost 或直接打开本地文件），无法使用跨网云同步');
+  return s;
+}
+
+function toB64(bytes) {
+  let s = '';
+  for (let i = 0; i < bytes.length; i++) s += String.fromCharCode(bytes[i]);
+  return btoa(s);
+}
+
+function fromB64(str) {
+  const bin = atob(str);
+  const out = new Uint8Array(bin.length);
+  for (let i = 0; i < bin.length; i++) out[i] = bin.charCodeAt(i);
+  return out;
+}
+
+const urlSafe = s => s.replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
+
+const KEY_CACHE = new Map();
+const FP_CACHE = new Map();
+function remember(map, k, v) {
+  map.set(k, v);
+  if (map.size > 500) map.delete(map.keys().next().value);
+  return v;
+}
+
+function keyFor(token) {
+  return KEY_CACHE.get(token) || remember(KEY_CACHE, token,
+    subtle().digest('SHA-256', te.encode(`mt_key_v5:${token}`))
+      .then(raw => subtle().importKey('raw', raw, 'AES-GCM', false, ['encrypt', 'decrypt'])));
+}
+
+/** 公开的玩家指纹：SHA-256 截断 96 位，URL 安全的 base64。 */
+export function tokenFingerprint(token) {
+  if (!token) return Promise.resolve('');
+  return FP_CACHE.get(token) || remember(FP_CACHE, token,
+    subtle().digest('SHA-256', te.encode(`mt_fp_v5:${token}`))
+      .then(h => urlSafe(toB64(new Uint8Array(h).slice(0, 12)))));
+}
+
+async function aesSeal(key, plain) {
+  const iv = globalThis.crypto.getRandomValues(new Uint8Array(12));
+  const ct = new Uint8Array(await subtle().encrypt({ name: 'AES-GCM', iv }, key, te.encode(String(plain))));
+  const out = new Uint8Array(iv.length + ct.length);
+  out.set(iv);
+  out.set(ct, iv.length);
+  return toB64(out);
+}
+
+async function aesOpen(key, b64) {
+  const raw = fromB64(b64);
+  return td.decode(await subtle().decrypt({ name: 'AES-GCM', iv: raw.slice(0, 12) }, key, raw.slice(12)));
+}
+
+export async function sealText(plainText, token) {
+  if (plainText == null || plainText === '' || !token) return '';
+  return aesSeal(await keyFor(token), plainText);
+}
+
+export async function unsealText(cipherB64, token) {
+  if (!cipherB64 || !token) return null;
+  try {
+    return await aesOpen(await keyFor(token), cipherB64);
+  } catch {
+    return null;
+  }
+}
+
+const parseJson = s => {
+  try {
+    return s ? JSON.parse(s) : null;
+  } catch {
+    return null;
+  }
+};
+
+// ───────────────────────── 房主密钥：命令加密（ECDH）与快照签名（ECDSA） ─────────────────────────
+
+/** 为房间（或服务端自身）生成长期密钥对，结果写入 holder.cloudKeys（只保存在房主一侧，永不外发私钥）。 */
+export async function ensureCloudKeys(holder) {
+  if (holder.cloudKeys?.ecdh?.priv && holder.cloudKeys?.sign?.priv) return holder.cloudKeys;
+  const s = subtle();
+  const [dh, sg] = await Promise.all([
+    s.generateKey(ECDH, true, ['deriveKey']),
+    s.generateKey(ECDSA, true, ['sign', 'verify'])
+  ]);
+  const jwk = k => s.exportKey('jwk', k);
+  holder.cloudKeys = {
+    ecdh: { pub: await jwk(dh.publicKey), priv: await jwk(dh.privateKey) },
+    sign: { pub: await jwk(sg.publicKey), priv: await jwk(sg.privateKey) }
+  };
+  return holder.cloudKeys;
+}
+
+const pubOnly = jwk => ({ kty: jwk.kty, crv: jwk.crv, x: jwk.x, y: jwk.y });
+
+/** 公钥指纹（用于邀请链接 #h= 与首次信任固定）。 */
+export async function keyFingerprint(jwk) {
+  if (!jwk?.x || !jwk?.y) return '';
+  const h = new Uint8Array(await subtle().digest('SHA-256', te.encode(`${jwk.crv}:${jwk.x}:${jwk.y}`)));
+  return urlSafe(toB64(h.slice(0, 12)));
+}
+
+const IMPORT_CACHE = new Map();
+function importKey(jwk, algo, usages) {
+  const k = `${algo.name}:${usages.join(',')}:${jwk.x}:${jwk.y}:${jwk.d ? 'p' : ''}`;
+  return IMPORT_CACHE.get(k) || remember(IMPORT_CACHE, k, subtle().importKey('jwk', jwk, algo, false, usages));
+}
+
+/** 客户端：把命令加密给房主（一次性 ECDH 密钥协商 + AES-GCM）。 */
+export async function sealCommand(hostEcdhPub, cmd) {
+  if (!hostEcdhPub?.x) throw new Error('尚未收到房主的公钥，请稍候重试');
+  const s = subtle();
+  const eph = await s.generateKey(ECDH, true, ['deriveKey']);
+  const hostKey = await importKey(pubOnly(hostEcdhPub), ECDH, []);
+  const aes = await s.deriveKey({ name: 'ECDH', public: hostKey }, eph.privateKey, { name: 'AES-GCM', length: 256 }, false, ['encrypt']);
+  const cid = urlSafe(toB64(globalThis.crypto.getRandomValues(new Uint8Array(9))));
+  return { v: SNAPSHOT_VERSION, cid, epk: pubOnly(await s.exportKey('jwk', eph.publicKey)), box: await aesSeal(aes, JSON.stringify({ ...cmd, cid, ts: Date.now() })) };
+}
+
+/** 房主：解开命令。返回 null 表示无法解密、格式错误或已过期。 */
+export async function openCommand(hostEcdhPriv, packet) {
+  try {
+    if (!packet?.epk || !packet.box) return null;
+    const s = subtle();
+    const priv = await importKey(hostEcdhPriv, ECDH, ['deriveKey']);
+    const epk = await s.importKey('jwk', pubOnly(packet.epk), ECDH, false, []);
+    const aes = await s.deriveKey({ name: 'ECDH', public: epk }, priv, { name: 'AES-GCM', length: 256 }, false, ['decrypt']);
+    const cmd = JSON.parse(await aesOpen(aes, packet.box));
+    if (!cmd || cmd.cid !== packet.cid || Math.abs(Date.now() - Number(cmd.ts)) > COMMAND_MAX_AGE_MS) return null;
+    return cmd;
+  } catch {
+    return null;
+  }
+}
+
+async function signSnapshot(signPriv, body) {
+  const key = await importKey(signPriv, ECDSA, ['sign']);
+  const sig = await subtle().sign({ name: 'ECDSA', hash: 'SHA-256' }, key, te.encode(JSON.stringify(body)));
+  return toB64(new Uint8Array(sig));
+}
+
+/** 校验快照签名，返回房主签名公钥指纹；签名无效返回空串。 */
+export async function verifySnapshot(snap) {
+  try {
+    const { sig, ...body } = snap || {};
+    const pub = body.hostKeys?.sign;
+    if (!sig || !pub) return '';
+    const key = await importKey(pubOnly(pub), ECDSA, ['verify']);
+    const ok = await subtle().verify({ name: 'ECDSA', hash: 'SHA-256' }, key, fromB64(sig), te.encode(JSON.stringify(body)));
+    return ok ? keyFingerprint(pub) : '';
+  } catch {
+    return '';
+  }
+}
+
+// ───────────────────────── 主题 ─────────────────────────
+
+/**
+ * 公共 MQTT 上的主题名。ns（命名空间）为空时沿用默认主题，供浏览器房主模式使用；
+ * 服务端云桥必须设置自己的命名空间，避免全世界的部署在同一批主题上互相覆盖。
+ */
+export function cloudTopics(ns = '') {
+  const clean = String(ns || '').replace(/[^A-Za-z0-9_-]/g, '').slice(0, 32);
+  if (!clean) {
+    return { ns: '', state: c => `mt_botc_state/${c}`, cmd: c => `mt_botc_cmd/${c}`, lobby: 'mt_botc_lobby_v3', serverKeys: 'mt_botc_server_keys' };
+  }
+  const p = `mt_botc_ns/${clean}/`;
+  return { ns: clean, state: c => `${p}state/${c}`, cmd: c => `${p}cmd/${c}`, lobby: `${p}lobby`, serverKeys: `${p}server_keys` };
+}
+
+// ───────────────────────── 快照 ─────────────────────────
+// 公开部分只含公开信息。每个座位的身份、私密信息、私聊、夜间是否完成都放进按该座位令牌加密的包里，
+// 所有座位的包补齐到相同长度：否则"首夜谁多收了一条信息（恶魔与爪牙的互认）""谁的包特别大（间谍的魔典）"
+// 这类元数据就能直接认出邪恶阵营。
+
+const PAD_BLOCK = 512;
+const byteLen = s => te.encode(s).length;
+const padTo = (s, n) => s + ' '.repeat(Math.max(0, n - byteLen(s)));
+const logEntry = l => ({ ...publicLogFields(l), at: l.at ?? null });
+const isPublicLog = l => l.kind !== 'private' && l.kind !== 'whisper';
+
+export async function createCloudSnapshot(room) {
+  const keys = room.cloudKeys;
+  if (!keys?.sign?.priv) throw new Error('房间缺少云同步密钥（请先调用 ensureCloudKeys 并保存房间）');
+  const revealAll = room.phase === 'end';
+  const stToken = room.storyteller?.playerToken || '';
+  const [hostFp, stFp] = await Promise.all([tokenFingerprint(room.hostToken), tokenFingerprint(stToken)]);
+  const frozen = room.night?.aliveAtStart;
+
+  const night = room.phase === 'night';
+  const mineOf = (s, i) => {
+    const appRole = getApparentRole(s);
+    const tok = s.playerToken;
+    return JSON.stringify({
+      role: appRole || null,
+      masterSeat: s.masterSeat ?? null,
+      nightTargets: s.nightTargets || [],
+      nightNeed: s.alive && appRole && !room.night ? getNightRequiredCount(appRole, room.day) : 0,
+      nightDone: Boolean(s.nightDone),
+      receivedInfo: revealAll ? (room.ledger || []).some(e => e.t === 'info' && e.seat === i) : null,
+      history: room.playerHistory?.[s.profileId && s.occupantType === 'human' ? `pf_${s.profileId}` : tok] || null,
+      logs: [
+        ...room.logs.filter(l => l.kind === 'private' && l.seat === i).slice(-40),
+        ...room.logs.filter(l => l.kind === 'whisper' && (l.fromToken === tok || l.toToken === tok || l.fromSeat === i || l.toSeat === i)).slice(-30)
+      ].map(logEntry)
+    });
+  };
+  const plain = room.seats.map((s, i) => (s.playerToken ? mineOf(s, i) : ''));
+  const size = Math.ceil(Math.max(PAD_BLOCK, ...plain.map(byteLen)) / PAD_BLOCK) * PAD_BLOCK;
+  const seats = await Promise.all(room.seats.map(async (s, i) => ({
+    index: i,
+    name: s.name,
+    occupantType: s.occupantType,
+    fp: await tokenFingerprint(s.playerToken),
+    isHostSeat: Boolean(s.playerToken && s.playerToken === room.hostToken),
+    ready: s.ready,
+    alive: frozen ? frozen[i] : s.alive,
+    ghostVote: s.ghostVote,
+    nightDone: night ? null : s.nightDone,
+    dayEndReady: s.dayEndReady,
+    slayerUsed: Boolean(s.slayerUsed),
+    publicRole: revealAll ? s.role : null,
+    publicDrunkAs: revealAll ? s.drunkAs : null,
+    sealed: plain[i] ? await sealText(padTo(plain[i], size), s.playerToken) : ''
+  })));
+
+  const logs = room.logs.filter(isPublicLog).slice(-90).map(logEntry);
+
+  const body = {
+    v: SNAPSHOT_VERSION,
+    code: room.code,
+    seatCount: room.seats.length,
+    hostFp,
+    hostKeys: { ecdh: pubOnly(keys.ecdh.pub), sign: pubOnly(keys.sign.pub) },
+    storyteller: room.storyteller ? { name: room.storyteller.name, fp: stFp, isHost: Boolean(stToken && stToken === room.hostToken) } : null,
+    sealedGrimoire: stToken
+      ? await sealText(JSON.stringify({
+          redHerring: room.redHerring,
+          poisoned: poisonedSeat(room),
+          stPoison: room.stPoison ?? null,
+          monkProtected: room.monkProtected,
+          bluffs: room.bluffs || [],
+          view: buildStorytellerView(room),
+          seats: room.seats.map(s => ({ role: s.role, drunkAs: s.drunkAs || null, masterSeat: s.masterSeat ?? null, nightTargets: s.nightTargets || [], alive: s.alive, nightDone: Boolean(s.nightDone) })),
+          logs: room.logs.filter(l => !isPublicLog(l)).slice(-90).map(logEntry)
+        }), stToken)
+      : '',
+    sealedHost: await sealText(JSON.stringify({ stConfig: room.stConfig || null, joinRequests: (room.joinRequests || []).map(r => ({ id: r.id, name: r.name })) }), room.hostToken),
+    phase: room.phase,
+    day: room.day,
+    resolving: Boolean(room.night),
+    nightPending: night && !room.night ? room.seats.filter(s => s.alive && s.occupantType === 'human' && !s.nightDone).length : 0,
+    presetLocks: room.presetLocks || 0,
+    // 只放令牌指纹：申请接管的人、看过魔典的人能在自己的界面上看到对应提示。
+    pendingFps: await Promise.all((room.joinRequests || []).map(r => tokenFingerprint(r.token))),
+    watchFps: room.phase === 'end' ? [] : await Promise.all((room.grimoireSeen || []).filter(t => t !== stToken).map(t => tokenFingerprint(t))),
+    fillBots: room.fillBots,
+    nominated: room.nominated,
+    nominators: room.nominators,
+    voteState: room.voteState,
+    onTheBlock: room.onTheBlock,
+    winner: room.winner,
+    review: room.review || null,
+    updatedAt: room.updatedAt,
+    seats,
+    logs
+  };
+  return { ...body, sig: await signSnapshot(keys.sign.priv, body) };
+}
+
+/**
+ * 解码快照。pin 为该房间已信任的房主签名公钥指纹（空串表示首次见到，由调用方记下返回的 hostKeyFp）。
+ * 签名无效或指纹不符时抛错。
+ */
+export async function decodeCloudSnapshotForViewer(snap, viewerToken, pin = '') {
+  if (snap?.v !== SNAPSHOT_VERSION) throw new Error('对方使用的是旧版本页面，请双方刷新到最新版本');
+  const hostKeyFp = await verifySnapshot(snap);
+  if (!hostKeyFp) throw new Error('收到一份签名无效的房间快照，已忽略');
+  if (pin && pin !== hostKeyFp) throw new Error('房主密钥与之前不一致，可能有人在伪造房间，已忽略');
+  const myFp = await tokenFingerprint(viewerToken);
+  const mySeat = snap.seats.findIndex(s => s.occupantType === 'human' && s.fp && s.fp === myFp);
+  const isHost = Boolean(myFp && snap.hostFp === myFp);
+  const isStoryteller = Boolean(myFp && snap.storyteller?.fp && snap.storyteller.fp === myFp);
+  const revealAll = snap.phase === 'end';
+  const grimoire = isStoryteller ? parseJson(await unsealText(snap.sealedGrimoire, viewerToken)) : null;
+  const hostInfo = isHost ? parseJson(await unsealText(snap.sealedHost, viewerToken)) : null;
+  const stConfig = isStoryteller ? grimoire?.view?.config || null : hostInfo?.stConfig || null;
+  const mine = mySeat !== -1 ? parseJson(String(await unsealText(snap.seats[mySeat].sealed, viewerToken) || '').trim()) : null;
+
+  const seats = snap.seats.map((s, i) => {
+    let roleKey = revealAll ? s.publicRole : null;
+    let drunkAs = revealAll ? s.publicDrunkAs : null;
+    let masterSeat = null;
+    let nightTargets = [];
+    let alive = s.alive;
+    let nightDone = s.nightDone;
+    if (isStoryteller && grimoire?.seats?.[i]) {
+      roleKey = grimoire.seats[i].role || roleKey;
+      drunkAs = grimoire.seats[i].drunkAs || drunkAs;
+      masterSeat = grimoire.seats[i].masterSeat ?? null;
+      nightTargets = grimoire.seats[i].nightTargets || [];
+      if (typeof grimoire.seats[i].alive === 'boolean') alive = grimoire.seats[i].alive;
+      if (typeof grimoire.seats[i].nightDone === 'boolean') nightDone = grimoire.seats[i].nightDone;
+    } else if (i === mySeat && mine) {
+      roleKey = mine.role || roleKey;
+      masterSeat = mine.masterSeat ?? null;
+      nightTargets = mine.nightTargets || [];
+      if (typeof mine.nightDone === 'boolean' && nightDone == null) nightDone = mine.nightDone;
+    }
+    const roleMeta = roleKey && ROLES[roleKey] ? ROLES[roleKey] : null;
+    const roleName = (revealAll || isStoryteller) && roleKey === 'drunk' && drunkAs && ROLES[drunkAs]
+      ? `酒鬼(以为是${ROLES[drunkAs][0]})`
+      : roleMeta ? roleMeta[0] : null;
+    return {
+      index: i, name: s.name, occupantType: s.occupantType, isHostSeat: s.isHostSeat, isMe: i === mySeat,
+      ready: s.ready, alive, ghostVote: s.ghostVote, nightDone, dayEndReady: s.dayEndReady,
+      slayerUsed: Boolean(s.slayerUsed), masterSeat, role: roleKey, roleName,
+      roleTeam: roleMeta ? roleMeta[1] : null, roleDesc: roleMeta ? roleMeta[2] : null,
+      roleSymbol: roleMeta ? roleMeta[3] : null, roleAlign: roleMeta ? roleMeta[4] : null, nightTargets
+    };
+  });
+
+  // 公开日志 + 自己的私密日志（说书人：全部私密日志），按创建时间合并。
+  const own = isStoryteller ? grimoire?.logs || [] : mine?.logs || [];
+  const logs = [...(snap.logs || []).filter(l => l.text), ...own.filter(l => l?.text)]
+    .map((l, k) => [l, k])
+    .sort((a, b) => (a[0].at ?? 0) - (b[0].at ?? 0) || a[1] - b[1])
+    .map(x => x[0]);
+
+  let myNightPrompt = '';
+  if (snap.phase === 'night') {
+    if (isStoryteller) myNightPrompt = buildNightPromptForRole(null, snap.day, true, false, true, Boolean(snap.resolving));
+    else if (mySeat !== -1) myNightPrompt = buildNightPromptForRole(mine?.role || null, snap.day, seats[mySeat].alive, seats[mySeat].nightDone, false, Boolean(snap.resolving));
+  }
+
+  return {
+    code: snap.code,
+    seatCount: snap.seatCount || seats.length,
+    phase: snap.phase,
+    day: snap.day,
+    fillBots: snap.fillBots,
+    hostKeyFp,
+    storyteller: snap.storyteller ? { name: snap.storyteller.name, isMe: isStoryteller, isHost: Boolean(snap.storyteller.isHost) } : null,
+    grimoire: isStoryteller && grimoire
+      ? { redHerring: grimoire.redHerring, poisoned: grimoire.poisoned, stPoison: grimoire.stPoison ?? null, monkProtected: grimoire.monkProtected, bluffs: grimoire.bluffs || [] }
+      : null,
+    seats,
+    logs,
+    nominated: snap.nominated || [],
+    nominators: snap.nominators || [],
+    voteState: snap.voteState || null,
+    onTheBlock: snap.onTheBlock || null,
+    winner: snap.winner || null,
+    review: snap.review || null,
+    presetLocks: snap.presetLocks || 0,
+    joinRequests: hostInfo?.joinRequests || [],
+    myHistory: mine?.history || null,
+    myFeedback: null,
+    stConfig,
+    storytellerView: isStoryteller ? grimoire?.view || null : null,
+    updatedAt: snap.updatedAt,
+    viewer: {
+      seat: mySeat, isHost, isStoryteller, nightNeed: mine?.nightNeed || 0, nightPrompt: myNightPrompt,
+      joinPending: Boolean(myFp && mySeat === -1 && (snap.pendingFps || []).includes(myFp)),
+      nightPending: snap.nightPending || 0,
+      receivedInfo: mine?.receivedInfo ?? null,
+      watchOnly: Boolean(myFp && !isStoryteller && (snap.watchFps || []).includes(myFp))
+    }
+  };
+}
+
+// ───────────────────────── 极简 MQTT over WebSocket 客户端 ─────────────────────────
+
+
+function mqttEncodeLen(len) {
+  const out = [];
+  do {
+    let b = len % 128;
+    len = Math.floor(len / 128);
+    if (len > 0) b |= 128;
+    out.push(b);
+  } while (len > 0);
+  return out;
+}
+
+function mqttEncodeStr(s) {
+  const b = new TextEncoder().encode(s);
+  return [b.length >> 8, b.length & 0xff, ...b];
+}
+
+function mqttConnectPacket(clientId) {
+  const body = [0, 4, 77, 81, 84, 84, 4, 2, 0, 60, ...mqttEncodeStr(clientId)];
+  return new Uint8Array([0x10, ...mqttEncodeLen(body.length), ...body]);
+}
+
+function mqttSubPacket(pktId, topic) {
+  const body = [pktId >> 8, pktId & 0xff, ...mqttEncodeStr(topic), 0];
+  return new Uint8Array([0x82, ...mqttEncodeLen(body.length), ...body]);
+}
+
+function mqttPubPacket(topic, payloadStr, retain = false) {
+  const t = mqttEncodeStr(topic);
+  const p = new TextEncoder().encode(payloadStr);
+  const body = [...t, ...p];
+  return new Uint8Array([0x30 | (retain ? 1 : 0), ...mqttEncodeLen(body.length), ...body]);
+}
+
+export class MqttRoomBus {
+  // urls 只供服务端测试或自建 broker 使用；浏览器端始终连公共 broker（双方必须连同一个）。
+  constructor(onStatusChange = null, { urls = null } = {}) {
+    this.urls = urls?.length ? urls : [
+      'wss://broker-cn.emqx.io:8084/mqtt',
+      'wss://broker.emqx.io:8084/mqtt'
+    ];
+    this.conns = new Map();
+    this.subs = new Map();
+    this.retainedCache = new Map();
+    this.retainedTopics = new Set();
+    this.outbox = [];
+    this.pktId = 1;
+    this.onStatusChange = onStatusChange;
+    for (const url of this.urls) {
+      this.connectOne(url);
+    }
+  }
+
+  get connected() {
+    for (const c of this.conns.values()) {
+      if (c.connected) return true;
+    }
+    return false;
+  }
+
+  /** 断开所有连接且不再重连（服务端关闭、测试结束时调用）。 */
+  close() {
+    this.closed = true;
+    for (const c of this.conns.values()) {
+      clearTimeout(c.reconnectTimer);
+      clearInterval(c.pingTimer);
+      try { c.ws?.close(); } catch {}
+    }
+  }
+
+  connectOne(url) {
+    if (typeof WebSocket === 'undefined' || this.closed) return;
+    const prev = this.conns.get(url);
+    if (prev) {
+      clearTimeout(prev.reconnectTimer);
+      clearInterval(prev.pingTimer);
+      try { prev.ws?.close(); } catch {}
+    }
+
+    const state = { ws: null, connected: false, pingTimer: null, reconnectTimer: null };
+    this.conns.set(url, state);
+
+    try {
+      const ws = new WebSocket(url, 'mqtt');
+      ws.binaryType = 'arraybuffer';
+      state.ws = ws;
+
+      const connTimeout = setTimeout(() => {
+        if (!state.connected) {
+          try { ws.close(); } catch {}
+        }
+      }, 4500);
+
+      ws.onopen = () => {
+        if (state.ws !== ws) return;
+        const cid = 'mt_' + randomCode(10) + '_' + Date.now().toString(36).slice(-4);
+        ws.send(mqttConnectPacket(cid));
+      };
+
+      ws.onmessage = ev => {
+        if (state.ws !== ws) return;
+        const u = new Uint8Array(ev.data);
+        let offset = 0;
+        while (offset < u.length) {
+          const header = u[offset];
+          const type = header >> 4;
+          const qos = (header >> 1) & 0x03;
+          let pos = offset + 1;
+          let mult = 1;
+          let rem = 0;
+          while (pos < u.length) {
+            const b = u[pos++];
+            rem += (b & 127) * mult;
+            mult *= 128;
+            if (!(b & 128)) break;
+          }
+          const pktEnd = pos + rem;
+          if (type === 2) {
+            clearTimeout(connTimeout);
+            state.connected = true;
+            this.onStatusChange?.(true, url);
+            for (const topic of this.subs.keys()) {
+              ws.send(mqttSubPacket((this.pktId++ & 0x7fff) || 1, topic));
+            }
+            for (const topic of this.retainedTopics) {
+              const cached = this.retainedCache.get(topic);
+              if (cached) {
+                ws.send(mqttPubPacket(topic, JSON.stringify(cached), true));
+              }
+            }
+            while (this.outbox.length > 0) {
+              const item = this.outbox.shift();
+              this.publishRaw(item.pkt);
+            }
+            clearInterval(state.pingTimer);
+            state.pingTimer = setInterval(() => {
+              if (state.connected && state.ws === ws && ws.readyState === 1) {
+                try { ws.send(new Uint8Array([0xc0, 0x00])); } catch {}
+              }
+            }, 25000);
+          } else if (type === 3) {
+            const tLen = (u[pos] << 8) | u[pos + 1];
+            pos += 2;
+            const topic = new TextDecoder().decode(u.slice(pos, pos + tLen));
+            pos += tLen;
+            if (qos > 0) pos += 2;
+            const msgStr = new TextDecoder().decode(u.slice(pos, pktEnd));
+            try {
+              const data = JSON.parse(msgStr);
+              const prevData = this.retainedCache.get(topic);
+              if (data && data.updatedAt && prevData && prevData.updatedAt && data.updatedAt < prevData.updatedAt) {
+                offset = pktEnd;
+                continue;
+              }
+              this.retainedCache.set(topic, data);
+              for (const [subFilter, set] of this.subs.entries()) {
+                if (
+                  subFilter === topic ||
+                  (subFilter.endsWith('/+') && topic.startsWith(subFilter.slice(0, -1)))
+                ) {
+                  for (const fn of set) {
+                    try { fn(data, topic); } catch {}
+                  }
+                }
+              }
+            } catch {}
+          }
+          offset = pktEnd;
+        }
+      };
+
+      ws.onclose = () => {
+        clearTimeout(connTimeout);
+        if (state.ws !== ws) return;
+        state.connected = false;
+        clearInterval(state.pingTimer);
+        this.onStatusChange?.(this.connected, url);
+        if (!this.closed) state.reconnectTimer = setTimeout(() => this.connectOne(url), 2500);
+      };
+
+      ws.onerror = () => {
+        try { ws.close(); } catch {}
+      };
+    } catch {
+      if (!this.closed) state.reconnectTimer = setTimeout(() => this.connectOne(url), 2500);
+    }
+  }
+
+  publishRaw(pkt) {
+    let sent = false;
+    for (const c of this.conns.values()) {
+      if (c.connected && c.ws?.readyState === 1) {
+        try {
+          c.ws.send(pkt);
+          sent = true;
+        } catch {}
+      }
+    }
+    return sent;
+  }
+
+  subscribe(topic, fn) {
+    if (!this.subs.has(topic)) {
+      this.subs.set(topic, new Set());
+      for (const c of this.conns.values()) {
+        if (c.connected && c.ws?.readyState === 1) {
+          try {
+            c.ws.send(mqttSubPacket((this.pktId++ & 0x7fff) || 1, topic));
+          } catch {}
+        }
+      }
+    }
+    this.subs.get(topic).add(fn);
+    if (this.retainedCache.has(topic)) {
+      setTimeout(() => {
+        if (this.subs.get(topic)?.has(fn)) {
+          try { fn(this.retainedCache.get(topic), topic); } catch {}
+        }
+      }, 0);
+    }
+    return () => {
+      this.subs.get(topic)?.delete(fn);
+    };
+  }
+
+  publish(topic, obj, retain = false) {
+    const str = JSON.stringify(obj);
+    if (retain) {
+      this.retainedCache.set(topic, obj);
+      this.retainedTopics.add(topic);
+    }
+    const pkt = mqttPubPacket(topic, str, retain);
+    if (!this.publishRaw(pkt)) {
+      this.outbox.push({ pkt });
+      if (this.outbox.length > 50) this.outbox.shift();
+    }
+  }
+}

@@ -1,0 +1,193 @@
+// 自对局模拟：所有座位由简单策略的"真人"代理操作，走真实引擎接口。
+// 用途：① 回归测试整套流程不崩；② 比较不同说书人风格下的善良胜率；③ 校准实时局势估算。
+//
+//   node scripts/simulate.mjs --games 300 --players 7 --mode balanced --intensity 0.7
+//   node scripts/simulate.mjs --compare          # 所有风格 × 多个人数对比
+
+import { pathToFileURL } from 'node:url';
+import { createRoomState, applyAction, getApparentRole, getNightRequiredCount } from '../engine.mjs';
+import { publicDemonBelief, analyzeRoom } from '../storyteller.mjs';
+import { roleAlign, pick, shuffle } from '../core.mjs';
+
+const tok = i => `sim_${i}`;
+
+function nightTargets(room, i, need) {
+  if (!need) return [];
+  const s = room.seats[i];
+  const role = getApparentRole(s);
+  const N = room.seats.length;
+  const alive = room.seats.filter(x => x.alive).map(x => x.index);
+  const othersAlive = alive.filter(x => x !== i);
+  const everyoneElse = Array.from({ length: N }, (_, x) => x).filter(x => x !== i);
+  const goodAlive = othersAlive.filter(x => roleAlign(room.seats[x].role) === 'good');
+  if (role === 'imp' || role === 'poisoner') return [pick(goodAlive.length ? goodAlive : othersAlive)];
+  if (role === 'fortune') {
+    const bel = publicDemonBelief(room);
+    const top = [...othersAlive].sort((a, b) => bel[b] - bel[a])[0] ?? everyoneElse[0];
+    return [top, pick(everyoneElse.filter(x => x !== top))];
+  }
+  return [pick(othersAlive.length ? othersAlive : everyoneElse)];
+}
+
+function playDay(room) {
+  const alive = room.seats.filter(s => s.alive).map(s => s.index);
+  const bel = publicDemonBelief(room);
+  const ranked = [...alive].sort((a, b) => bel[b] - bel[a]);
+
+  const slayer = room.seats.find(s => s.alive && getApparentRole(s) === 'slayer' && !s.slayerUsed);
+  if (slayer && room.day >= 2) {
+    const t = ranked.find(x => x !== slayer.index);
+    if (t != null) applyAction(room, 'slayer_shot', { targetSeat: t }, tok(slayer.index));
+    if (room.phase !== 'day') return;
+  }
+
+  const target = ranked[0];
+  const nominators = alive.filter(x => x !== target && roleAlign(room.seats[x].role) === 'good');
+  const nominator = pick(nominators.length ? nominators : alive.filter(x => x !== target));
+  if (nominator == null) return;
+  try {
+    applyAction(room, 'nominate', { targetSeat: target }, tok(nominator));
+  } catch {
+    return;
+  }
+  if (room.phase !== 'vote') return;
+
+  const A = alive.length;
+  const confident = bel[target] > 1.4 / A || A <= 4;
+  castVotes(room, target, confident, A);
+
+  // 邪恶占到半数时会主动推一名善良玩家上处决台。
+  if (room.phase !== 'day') return;
+  const evil = alive.filter(x => roleAlign(room.seats[x].role) === 'evil');
+  const goodLeft = alive.filter(x => roleAlign(room.seats[x].role) === 'good' && !room.nominated.includes(x));
+  if (evil.length * 2 >= A && goodLeft.length) {
+    const nom = evil.find(x => !room.nominators.includes(x));
+    if (nom == null) return;
+    try {
+      applyAction(room, 'nominate', { targetSeat: pick(goodLeft) }, tok(nom));
+    } catch {
+      return;
+    }
+    if (room.phase === 'vote') castVotes(room, room.voteState.target, false, A);
+  }
+}
+
+function castVotes(room, target, confident, A) {
+  const targetGood = roleAlign(room.seats[target].role) === 'good';
+  for (const s of shuffle(room.seats)) {
+    if (room.phase !== 'vote') break;
+    if (!s.alive && !s.ghostVote) continue;
+    let yes = roleAlign(s.role) === 'evil' ? targetGood : confident;
+    if (!s.alive) yes = yes && A <= 5;
+    try {
+      applyAction(room, 'vote', { yes }, tok(s.index));
+    } catch {
+      try { applyAction(room, 'vote', { yes: false }, tok(s.index)); } catch {}
+    }
+  }
+}
+
+export function playGame({ players = 7, mode = 'balanced', intensity = 0.7, storyteller = false, onDay = null, code = 'SIM' } = {}) {
+  const room = createRoomState({ code, hostName: 'p0', hostToken: tok(0), fillBots: false, seatCount: players });
+  for (let i = 1; i < players; i++) applyAction(room, 'join', { name: `p${i}`, preferredSeat: i }, tok(i));
+  if (storyteller) applyAction(room, 'claim_storyteller', { name: 'ST' }, 'sim_st');
+  applyAction(room, 'st_config', { mode, intensity }, tok(0));
+  applyAction(room, 'start', {}, tok(0));
+  if (storyteller) applyAction(room, 'st_setup', { op: 'confirm' }, 'sim_st');
+
+  const forecasts = [];
+  let guard = 0;
+  while (room.phase !== 'end' && guard++ < 400) {
+    if (room.phase === 'night') {
+      if (room.stPending) {
+        applyAction(room, 'st_decide', { key: room.stPending.recommended }, 'sim_st');
+        continue;
+      }
+      const s = room.seats.find(x => x.alive && !x.nightDone && x.occupantType === 'human');
+      if (!s) throw new Error(`夜晚卡住：day ${room.day}`);
+      applyAction(room, 'night_action', { targets: nightTargets(room, s.index, getNightRequiredCount(getApparentRole(s), room.day)) }, tok(s.index));
+    } else if (room.phase === 'day') {
+      forecasts.push({ day: room.day, p: analyzeRoom(room).pGood });
+      onDay?.(room);
+      playDay(room);
+      if (room.phase === 'vote') applyAction(room, 'advance', { force: true }, tok(0));
+      if (room.phase === 'day') applyAction(room, 'advance', { force: true }, tok(0));
+    } else if (room.phase === 'vote') {
+      applyAction(room, 'advance', { force: true }, tok(0));
+    } else {
+      throw new Error(`意外阶段 ${room.phase}`);
+    }
+  }
+  if (room.phase !== 'end') {
+    const err = new Error('对局未在 400 步内结束');
+    err.stalled = true;
+    err.room = room;
+    throw err;
+  }
+  return { goodWin: room.winner.includes('善良'), days: room.day, forecasts, setupP: room.setupSummary?.pGood ?? null, winner: room.winner, room };
+}
+
+// 模拟玩家偶尔会陷入僵局（例如只剩 3 人、夜里杀不死人、白天票数又不够），这种局不计入统计。
+export function playGameSafe(opts) {
+  try {
+    return playGame(opts);
+  } catch (e) {
+    if (e.stalled) return null;
+    throw e;
+  }
+}
+
+export function runBatch(opts, games) {
+  const res = [];
+  let stalled = 0;
+  for (let g = 0; g < games; g++) {
+    const r = playGameSafe(opts);
+    if (r) res.push(r);
+    else stalled++;
+  }
+  const n = Math.max(1, res.length);
+  const goodRate = res.filter(r => r.goodWin).length / n;
+  const days = res.reduce((a, r) => a + r.days, 0) / n;
+  return { goodRate, days, res, stalled };
+}
+
+function calibration(res) {
+  const buckets = Array.from({ length: 10 }, () => ({ n: 0, win: 0 }));
+  for (const r of res) {
+    for (const f of r.forecasts) {
+      const b = buckets[Math.min(9, Math.floor(f.p * 10))];
+      b.n++;
+      b.win += r.goodWin ? 1 : 0;
+    }
+  }
+  return buckets.map((b, i) => (b.n ? `${i * 10}-${i * 10 + 10}%: 实际 ${Math.round((b.win / b.n) * 100)}% (n=${b.n})` : null)).filter(Boolean);
+}
+
+if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
+  const arg = (k, d) => {
+    const i = process.argv.indexOf(`--${k}`);
+    return i === -1 ? d : process.argv[i + 1];
+  };
+  const games = Number(arg('games', 200));
+  if (process.argv.includes('--compare')) {
+    // 每格同时列出：善良胜 / 邪恶胜 / 僵局（模拟玩家打不完、被排除的局）/ 开局总数。胜率只按打完的局计算，
+    // 所以要看僵局数是否在某种风格下明显增多（那样胜率会被"筛"过）。
+    for (const players of [5, 7, 10, 13]) {
+      const line = [];
+      for (const mode of ['random', 'balanced', 'newbie', 'hard']) {
+        const b = runBatch({ players, mode, intensity: 0.7 }, games);
+        const good = b.res.filter(r => r.goodWin).length;
+        line.push(`${mode} 善良胜率 ${Math.round(b.goodRate * 100)}%（善 ${good} / 恶 ${b.res.length - good} / 僵局 ${b.stalled} / 共 ${games}）· 平均 ${b.days.toFixed(1)} 天`);
+      }
+      console.log(`${players} 人局 | ${line.join(' | ')}`);
+    }
+  } else {
+    const opts = { players: Number(arg('players', 7)), mode: arg('mode', 'balanced'), intensity: Number(arg('intensity', 0.7)), storyteller: process.argv.includes('--st') };
+    const t0 = Date.now();
+    const b = runBatch(opts, games);
+    console.log(`${opts.players} 人局 · ${opts.mode} · 强度 ${opts.intensity}${opts.storyteller ? ' · 真人说书人(全部采纳AI)' : ''}`);
+    console.log(`善良胜率 ${Math.round(b.goodRate * 100)}% · 平均 ${b.days.toFixed(1)} 天 · ${((Date.now() - t0) / games).toFixed(0)} ms/局`);
+    console.log('实时估算校准（白天开始时的预测 → 实际善良胜率）：');
+    for (const line of calibration(b.res)) console.log('  ' + line);
+  }
+}

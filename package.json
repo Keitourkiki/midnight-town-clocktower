@@ -1,0 +1,17 @@
+{
+  "name": "midnight-town-clocktower",
+  "version": "2.0.0",
+  "private": true,
+  "type": "module",
+  "description": "午夜镇 · 血染钟楼 多人同房联机版（零外部依赖，支持国内免代理直连部署）",
+  "scripts": {
+    "start": "node server.mjs",
+    "test": "node --test test/",
+    "build": "node scripts/build.mjs",
+    "simulate": "node scripts/simulate.mjs --compare",
+    "calibrate": "node scripts/calibrate.mjs"
+  },
+  "engines": {
+    "node": ">=20.0.0"
+  }
+}

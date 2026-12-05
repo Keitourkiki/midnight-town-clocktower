@@ -1,0 +1,567 @@
+// 午夜镇联机服务端：REST + SSE、房间持久化、对局记录、玩家档案、大模型顾问、可选的跨网云桥。
+// 直接运行：node server.mjs（配置见 .env.example）；测试中通过 createAppServer() 启动。
+
+import http from 'node:http';
+import fs from 'node:fs';
+import path from 'node:path';
+import os from 'node:os';
+import crypto from 'node:crypto';
+import { fileURLToPath, pathToFileURL } from 'node:url';
+import {
+  randomCode, createRoomState, applyAction, sanitizeRoomForViewer, buildGameRecord, applyAdvisorResult, ensureRoomFields, releaseDawn, addLog
+} from './engine.mjs';
+import { analyzeRoom } from './storyteller.mjs';
+import { createCloudSnapshot, MqttRoomBus, ensureCloudKeys, openCommand, cloudTopics } from './cloud.mjs';
+import { LlmClient, llmConfigFromEnv, publicLlmInfo, buildDecisionMessages, parseDecision, buildNarrationMessages, buildSummaryMessages } from './llm.mjs';
+import { readRecordLines, joinRecords, summarizeGames } from './records.mjs';
+
+const ROOT = path.dirname(fileURLToPath(import.meta.url));
+const SHARED_MODULES = ['/core.mjs', '/knowledge.mjs', '/storyteller.mjs', '/engine.mjs', '/cloud.mjs'];
+const MIME = { '.html': 'text/html', '.css': 'text/css', '.js': 'application/javascript', '.mjs': 'application/javascript', '.json': 'application/json', '.svg': 'image/svg+xml', '.png': 'image/png', '.ico': 'image/x-icon' };
+const CSP = [
+  "default-src 'self'",
+  "script-src 'self'",
+  "style-src 'self' 'unsafe-inline'",
+  "img-src 'self' data:",
+  "connect-src 'self' wss://broker-cn.emqx.io:8084 wss://broker.emqx.io:8084",
+  "frame-ancestors 'self'",
+  "base-uri 'self'"
+].join('; ');
+// 无真人说书人、由大模型代为裁定时，夜晚至少持续这么久：否则"天亮得慢"就说明夜里出现了分歧裁定（例如有醉酒/中毒的信息位）。
+const DEFAULT_DECIDE_NIGHT_MS = 8000;
+
+export function configFromEnv(env = process.env) {
+  const flag = (v, d) => (v == null || v === '' ? d : !['0', 'false', 'off', 'no'].includes(String(v).toLowerCase()));
+  const int = (v, d) => (v == null || v === '' || !Number.isFinite(Number(v)) ? d : Math.max(0, Number(v)));
+  return {
+    port: Number(env.PORT || 3000),
+    host: env.HOST || '0.0.0.0',
+    dataDir: env.DATA_DIR || path.join(ROOT, '.data'),
+    distDir: path.join(ROOT, 'dist'),
+    // 公共 MQTT 云桥默认关闭；开启时必须设置自己的命名空间，否则不同部署会在同一批公共主题上互相覆盖。
+    cloudBridge: flag(env.CLOUD_BRIDGE, false),
+    cloudNamespace: String(env.CLOUD_NAMESPACE || ''),
+    adminToken: env.ADMIN_TOKEN || '',
+    trustProxy: flag(env.TRUST_PROXY, false),
+    corsOrigin: env.CORS_ORIGIN || '*',
+    maxRooms: int(env.MAX_ROOMS, 2000),
+    recordGames: flag(env.RECORD_GAMES, true),
+    recordMinHumans: int(env.RECORD_MIN_HUMANS, 3),
+    recordMinMinutes: int(env.RECORD_MIN_MINUTES, 5),
+    enablePresets: flag(env.ENABLE_PRESETS, false),
+    nightMinMs: int(env.NIGHT_MIN_MS, null),
+    llm: llmConfigFromEnv(env)
+  };
+}
+
+function rateLimiter(limit, windowMs) {
+  const hits = new Map();
+  const timer = setInterval(() => {
+    const now = Date.now();
+    for (const [k, arr] of hits) if (!arr.length || now - arr[arr.length - 1] > windowMs) hits.delete(k);
+  }, windowMs);
+  timer.unref?.();
+  return key => {
+    const now = Date.now();
+    const arr = (hits.get(key) || []).filter(t => now - t < windowMs);
+    const ok = arr.length < limit;
+    if (ok) arr.push(now);
+    hits.set(key, arr);
+    return ok;
+  };
+}
+
+const safeEqual = (a, b) => {
+  const x = crypto.createHash('sha256').update(String(a)).digest();
+  const y = crypto.createHash('sha256').update(String(b)).digest();
+  return crypto.timingSafeEqual(x, y) && String(a).length === String(b).length;
+};
+
+// 先写临时文件再改名：进程在写入中途被杀也不会留下半截 JSON。
+function writeAtomic(file, data) {
+  const tmp = `${file}.${process.pid}.tmp`;
+  fs.writeFileSync(tmp, data, { mode: 0o600 });
+  fs.renameSync(tmp, file);
+}
+
+const pubOnly = jwk => ({ kty: jwk.kty, crv: jwk.crv, x: jwk.x, y: jwk.y });
+
+export async function createAppServer(options = {}) {
+  const cfg = { ...configFromEnv(), ...options, llm: { ...llmConfigFromEnv(), ...(options.llm || {}) } };
+  const DATA = cfg.dataDir;
+  const ROOMS_FILE = path.join(DATA, 'rooms.json');
+  const PROFILES_FILE = path.join(DATA, 'profiles.json');
+  const USAGE_FILE = path.join(DATA, 'llm-usage.json');
+  const KEYS_FILE = path.join(DATA, 'cloud-keys.json');
+  const RECORD_DIR = path.join(DATA, 'records');
+  fs.mkdirSync(RECORD_DIR, { recursive: true });
+  const readJson = (file, d) => { try { return JSON.parse(fs.readFileSync(file, 'utf8')) ?? d; } catch { return d; } };
+
+  // 匿名化对局记录里的档案号：HMAC(服务器密钥, 档案号)，不可逆、同一玩家跨局一致。
+  const secretFile = path.join(DATA, 'record-secret');
+  const secret = process.env.RECORD_SECRET || (fs.existsSync(secretFile)
+    ? fs.readFileSync(secretFile, 'utf8').trim()
+    : (() => { const s = crypto.randomBytes(24).toString('base64url'); fs.writeFileSync(secretFile, s, { mode: 0o600 }); return s; })());
+  const anonId = id => (id ? crypto.createHmac('sha256', secret).update(String(id)).digest('base64url').slice(0, 16) : null);
+
+  const rooms = new Map();
+  const sseClients = new Map();
+  const cmdSubs = new Set();
+  const seenCmds = new Set();
+  const writtenRecords = new Set();
+  const keptRecords = new Set();
+  const dawnTimers = new Map();
+  const unlockTries = new Map();
+  const profiles = readJson(PROFILES_FILE, {});
+  const usage = readJson(USAGE_FILE, { day: '', count: 0 });
+
+  const llm = cfg.llm.enabled ? new LlmClient({ ...cfg.llm, fetchImpl: options.fetchImpl || globalThis.fetch }) : null;
+  const llmInfo = publicLlmInfo(cfg.llm);
+  const inflight = new Set();
+  const log = (...a) => options.quiet || console.log(...a);
+  const nightMinMs = cfg.nightMinMs ?? (llm && cfg.llm.mode === 'decide' ? DEFAULT_DECIDE_NIGHT_MS : 0);
+
+  // ── 持久化 ──
+  let saveTimer = null;
+  function persist() {
+    if (saveTimer) return;
+    saveTimer = setTimeout(flush, 500);
+  }
+  function flush() {
+    clearTimeout(saveTimer);
+    saveTimer = null;
+    try {
+      const cutoff = Date.now() - 864e5;
+      for (const [k, r] of rooms) if ((r.updatedAt || 0) < cutoff) rooms.delete(k);
+      writeAtomic(ROOMS_FILE, JSON.stringify(Object.fromEntries(rooms)));
+      writeAtomic(PROFILES_FILE, JSON.stringify(profiles));
+      if (llm) writeAtomic(USAGE_FILE, JSON.stringify(usage));
+    } catch (e) {
+      log('  ⚠ 保存失败：', e.message);
+    }
+  }
+  function appendRecord(obj) {
+    if (!cfg.recordGames) return;
+    const file = path.join(RECORD_DIR, `${new Date().toISOString().slice(0, 7)}.jsonl`);
+    try { fs.appendFileSync(file, JSON.stringify(obj) + '\n'); } catch (e) { log('  ⚠ 写入对局记录失败：', e.message); }
+  }
+
+  // ── 云桥（公共 MQTT）──
+  // 服务端自己有一对长期密钥：公钥公布在（命名空间下的）server_keys 主题，浏览器用它加密"创建房间"命令；
+  // 每个房间另有一对密钥，用来解开发给该房间的命令、给快照签名。私钥只存在服务器的 .data 里。
+  const serverKeys = readJson(KEYS_FILE, {});
+  const topics = cloudTopics(cfg.cloudNamespace);
+  if (cfg.cloudBridge && !topics.ns) {
+    log('  ⚠ CLOUD_BRIDGE=1 但没有设置 CLOUD_NAMESPACE（4–32 位字母数字），云桥未启动');
+    cfg.cloudBridge = false;
+  }
+  const bus = cfg.cloudBridge ? new MqttRoomBus((online, url) => {
+    if (!online) return;
+    log(`  ☁ 跨网云同步已连接 (${url})`);
+    announceKeys();
+    rooms.forEach(publish);
+  }, { urls: options.mqttUrls }) : null;
+  if (bus) {
+    const had = Boolean(serverKeys.cloudKeys);
+    await ensureCloudKeys(serverKeys);
+    if (!had) writeAtomic(KEYS_FILE, JSON.stringify(serverKeys));
+    const t = setInterval(announceKeys, 60e3);
+    t.unref?.();
+  }
+  function announceKeys() {
+    if (!bus || !serverKeys.cloudKeys) return;
+    const k = serverKeys.cloudKeys;
+    bus.publish(topics.serverKeys, { v: 7, ecdh: pubOnly(k.ecdh.pub), sign: pubOnly(k.sign.pub), at: Date.now() }, true);
+  }
+  const publish = r => {
+    if (!bus || !r.cloudKeys) return;
+    createCloudSnapshot(r).then(s => bus.publish(topics.state(r.code), s, true)).catch(() => {});
+  };
+
+  function broadcast(room) {
+    persist();
+    publish(room);
+    for (const c of sseClients.get(room.code) || []) {
+      try { c.res.write(`data: ${JSON.stringify(sanitizeRoomForViewer(room, c.token))}\n\n`); } catch { sseClients.get(room.code).delete(c); }
+    }
+  }
+
+  // ── 大模型的开关：每日调用上限、房间解锁码、最少真人数 ──
+  function budgetOk() {
+    const d = new Date().toISOString().slice(0, 10);
+    if (usage.day !== d) Object.assign(usage, { day: d, count: 0 });
+    return !cfg.llm.dailyLimit || usage.count < cfg.llm.dailyLimit;
+  }
+  function llmCall(messages, opts) {
+    if (!budgetOk()) return Promise.reject(new Error('今日大模型调用次数已达上限（LLM_DAILY_LIMIT）'));
+    usage.count++;
+    persist();
+    return llm.complete(messages, opts);
+  }
+  const peopleIn = room => room.seats.filter(s => s.occupantType === 'human').length + (room.storyteller ? 1 : 0);
+  function llmAllowed(room) {
+    if (!llm || !budgetOk()) return false;
+    if (room.llmUnlocked) return true;
+    return !cfg.llm.roomCode && peopleIn(room) >= cfg.llm.minHumans;
+  }
+  function refreshLlm(room) {
+    const ok = llmAllowed(room);
+    room.llm = llmInfo ? { ...llmInfo, enabled: ok, locked: Boolean(cfg.llm.roomCode) } : null;
+    room.llmPaused = !ok;
+    room.advisor = ok && cfg.llm.mode === 'decide' ? 'llm' : null;
+    // 大模型不可用时，挂起中的大模型裁定退回统计推荐。
+    if (!room.advisor && room.stPending?.awaiting === 'advisor') {
+      applyAdvisorResult(room, { pendingId: room.stPending.id, error: '大模型当前不可用' });
+    }
+  }
+
+  function prepareRoom(room) {
+    ensureRoomFields(room);
+    room.nightMinMs = nightMinMs;
+    refreshLlm(room);
+  }
+
+  async function addRoom(room) {
+    prepareRoom(room);
+    if (bus) await ensureCloudKeys(room);
+    rooms.set(room.code, room);
+    if (bus && !cmdSubs.has(room.code)) {
+      cmdSubs.add(room.code);
+      bus.subscribe(topics.cmd(room.code), pkt => onCloudPacket(pkt, room.code));
+    }
+    broadcast(room);
+    scheduleDawn(room);
+    llmTick(room);
+  }
+
+  // 统一夜晚时长：引擎在 holdUntil 之前不会天亮，到点由这里放行。
+  function scheduleDawn(room) {
+    if (!room.night?.awaitDawn || dawnTimers.has(room.code)) return;
+    const ms = Math.max(0, (room.night.holdUntil || 0) - Date.now()) + 20;
+    const t = setTimeout(() => {
+      dawnTimers.delete(room.code);
+      if (rooms.get(room.code) !== room) return;
+      const before = { phase: room.phase, day: room.day };
+      if (releaseDawn(room)) afterChange(room, before);
+      else scheduleDawn(room);
+    }, ms);
+    t.unref?.();
+    dawnTimers.set(room.code, t);
+  }
+
+  // ── 玩家档案：开局前把服务端累积的历史注入房间，终局后写回 ──
+  function injectProfiles(room) {
+    room.playerHistory = room.playerHistory || {};
+    for (const s of room.seats) {
+      if (s.occupantType !== 'human' || !s.profileId) continue;
+      const p = profiles[`pf_${s.profileId}`];
+      if (p) room.playerHistory[`pf_${s.profileId}`] = structuredClone(p);
+    }
+  }
+  function saveProfiles(room) {
+    for (const s of room.seats) {
+      const k = `pf_${s.profileId}`;
+      if (s.occupantType === 'human' && s.profileId && room.playerHistory?.[k]) profiles[k] = room.playerHistory[k];
+    }
+  }
+
+  // 只有够格的对局才进入记录：真人太少（主要是 AI 在玩）、太短或用了测试预设的局会污染校准数据。
+  function recordable(rec) {
+    return rec.humans >= cfg.recordMinHumans && (rec.durationMin ?? 0) >= cfg.recordMinMinutes && !rec.presetLocks;
+  }
+
+  function afterChange(room, before) {
+    if (room.phase === 'end' && room.recordId && !writtenRecords.has(room.recordId)) {
+      writtenRecords.add(room.recordId);
+      const rec = buildGameRecord(room);
+      rec.seats.forEach(s => { s.profileId = anonId(s.profileId); });
+      // 玩家档案（历史胜率、身份轮换）也只从够格的对局累积：测试预设局、单人带 AI 秒退的局不算。
+      if (recordable(rec)) {
+        keptRecords.add(room.recordId);
+        appendRecord(rec);
+        saveProfiles(room);
+      }
+      if (llm && cfg.llm.summary && before.phase !== 'end' && llmAllowed(room)) llmSummary(room);
+    }
+    if (llm && cfg.llm.narration && before.phase === 'night' && room.phase === 'day' && llmAllowed(room)) llmNarrate(room);
+    refreshLlm(room);
+    broadcast(room);
+    scheduleDawn(room);
+    llmTick(room);
+  }
+
+  function unlockLlm(room, body, token) {
+    if (room.hostToken !== token) throw new Error('只有房主可以解锁大模型');
+    if (!cfg.llm.roomCode) throw new Error('本站未设置大模型解锁码');
+    const now = Date.now();
+    const tries = (unlockTries.get(room.code) || []).filter(t => now - t < 10 * 60e3);
+    if (tries.length >= 5) throw new Error('尝试次数过多，请 10 分钟后再试');
+    if (!safeEqual(String(body.code || ''), cfg.llm.roomCode)) {
+      unlockTries.set(room.code, [...tries, now]);
+      throw new Error('解锁码错误');
+    }
+    room.llmUnlocked = true;
+    room.updatedAt = now;
+  }
+
+  function runAction(room, action, body, token) {
+    const before = { phase: room.phase, day: room.day, feedback: JSON.stringify(room.feedback || {}) };
+    if (action === 'llm_unlock') unlockLlm(room, body, token);
+    else {
+      if (action === 'start' || (action === 'advance' && room.phase === 'end')) injectProfiles(room);
+      applyAction(room, action, body, token);
+    }
+    if (action === 'feedback' && keptRecords.has(room.recordId) && JSON.stringify(room.feedback) !== before.feedback) {
+      const key = Object.entries(room.feedback).sort((a, b) => b[1].at - a[1].at)[0];
+      if (key) appendRecord({ type: 'feedback', recordId: room.recordId, ...key[1] });
+    }
+    afterChange(room, before);
+  }
+
+  // ── 大模型 ──
+  function llmTick(room) {
+    const p = room.stPending;
+    if (!llm || !p || p.advice || inflight.has(p.id)) return;
+    const decide = p.awaiting === 'advisor';
+    if (!decide && p.awaiting !== 'storyteller') return;
+    if (!llmAllowed(room)) {
+      if (!decide) return;
+      const before = { phase: room.phase, day: room.day };
+      applyAdvisorResult(room, { pendingId: p.id, error: '大模型当前不可用' });
+      return afterChange(room, before);
+    }
+    if (decide && room.night && (room.night.llmMs || 0) > cfg.llm.nightBudgetMs) {
+      const before = { phase: room.phase, day: room.day };
+      applyAdvisorResult(room, { pendingId: p.id, error: '本夜大模型用时超出预算' });
+      return afterChange(room, before);
+    }
+    inflight.add(p.id);
+    const t0 = Date.now();
+    const messages = buildDecisionMessages(room, p, { decide, analysis: analyzeRoom(room) });
+    llmCall(messages, { json: true, maxTokens: 200, temperature: 0.3 })
+      .then(text => parseDecision(text, p, { decide }))
+      .then(r => r, e => ({ error: e.message }))
+      .then(r => {
+        inflight.delete(p.id);
+        if (room.night) room.night.llmMs = (room.night.llmMs || 0) + (Date.now() - t0);
+        if (r.error) log(`  ⚠ 大模型裁定失败（房间 ${room.code}）：${r.error}`);
+        const before = { phase: room.phase, day: room.day };
+        if (applyAdvisorResult(room, { pendingId: p.id, model: cfg.llm.model, ...r })) afterChange(room, before);
+      });
+  }
+
+  // 旁白与终局讲述只发座位号，不发昵称。
+  function llmNarrate(room) {
+    const deaths = (room.ledger || []).filter(e => e.t === 'death' && e.cause === 'night' && e.day === room.day).map(e => `${e.seat + 1}号`);
+    const ex = (room.ledger || []).find(e => e.t === 'death' && e.cause === 'exec' && e.day === room.day - 1);
+    const facts = { day: room.day, deaths, executed: ex ? `${ex.seat + 1}号` : null, alive: room.seats.filter(s => s.alive).length };
+    const day = room.day;
+    llmCall(buildNarrationMessages(facts), { maxTokens: 150, temperature: 0.9 })
+      .then(text => {
+        if (!text || room.day !== day || room.phase === 'end') return;
+        addLog(room, `🕯 ${text.slice(0, 120)}`);
+        broadcast(room);
+      })
+      .catch(e => log(`  ⚠ 大模型旁白失败：${e.message}`));
+  }
+
+  function llmSummary(room) {
+    const id = room.recordId;
+    llmCall(buildSummaryMessages(room), { maxTokens: 700, temperature: 0.8, timeoutMs: Math.max(cfg.llm.timeoutMs, 20000) })
+      .then(text => {
+        if (!text || room.recordId !== id || !room.review) return;
+        room.review.story = text.slice(0, 1200);
+        room.updatedAt = Date.now();
+        broadcast(room);
+      })
+      .catch(e => log(`  ⚠ 大模型终局讲述失败：${e.message}`));
+  }
+
+  // ── 云命令：只接受用服务端/房间公钥加密、两分钟内的命令；同一命令号只执行一次 ──
+  const limitCloud = rateLimiter(240, 60e3);
+  async function onCloudPacket(pkt, code = '') {
+    const holder = code ? rooms.get(code) : serverKeys;
+    const priv = holder?.cloudKeys?.ecdh?.priv;
+    if (!priv) return;
+    const cmd = await openCommand(priv, pkt);
+    if (!cmd?.action || !cmd.playerToken || !cmd.cid || seenCmds.has(cmd.cid)) return;
+    seenCmds.add(cmd.cid);
+    // 逐个淘汰最旧的命令号（整表清空会在那一瞬间放开两分钟有效期内的全部命令）。
+    while (seenCmds.size > 20000) seenCmds.delete(seenCmds.values().next().value);
+    const token = String(cmd.playerToken);
+    if (!limitCloud(token)) return;
+    if (!code) {
+      if (cmd.action !== 'create') return;
+      const c = String(cmd.code || '').toUpperCase().replace(/[^A-Z0-9_-]/g, '').slice(0, 10);
+      if (c.length < 2 || rooms.has(c) || rooms.size >= cfg.maxRooms) return;
+      const room = createRoomState({ code: c, hostName: cmd.name, hostToken: token, fillBots: cmd.fillBots !== false, seatCount: cmd.seatCount, allowPresets: cfg.enablePresets });
+      await addRoom(room);
+      if (cmd.profileId) try { runAction(room, 'join', { name: cmd.name, profileId: cmd.profileId }, token); } catch {}
+      return;
+    }
+    const room = rooms.get(code);
+    if (!room || cmd.action === 'create' || String(cmd.code || code).toUpperCase() !== code) return;
+    try { runAction(room, cmd.action, cmd, token); } catch {}
+  }
+
+  if (bus) bus.subscribe(topics.lobby, pkt => onCloudPacket(pkt));
+  for (const r of Object.values(readJson(ROOMS_FILE, {}))) if (r?.code) await addRoom(r).catch(e => log(`  ⚠ 恢复房间失败：${e.message}`));
+
+  // ── HTTP ──
+  // 限流按"令牌 + IP"计：同一校园网/NAT 后面的多名玩家互不影响；再加一个宽松的单 IP 总上限。
+  const limitCreate = rateLimiter(6, 60e3);
+  const limitCreateIp = rateLimiter(30, 60e3);
+  const limitAction = rateLimiter(240, 60e3);
+  const limitRead = rateLimiter(600, 60e3);
+  const limitIp = rateLimiter(6000, 60e3);
+  const adminFails = new Map();
+  const sseByIp = new Map();
+  const cors = { 'Access-Control-Allow-Origin': cfg.corsOrigin, 'Access-Control-Allow-Headers': 'Content-Type, X-Player-Token, Authorization', 'Access-Control-Allow-Methods': 'GET, POST, OPTIONS' };
+  const json = (res, status, data) => {
+    res.writeHead(status, { 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'no-store', 'X-Content-Type-Options': 'nosniff', ...cors });
+    res.end(JSON.stringify(data));
+  };
+  const readBody = req => new Promise((ok, fail) => {
+    let s = '';
+    req.on('data', c => { s += c; if (s.length > 65536) { fail(new Error('请求体过大')); req.destroy(); } });
+    req.on('end', () => { try { ok(s ? JSON.parse(s) : {}); } catch { fail(new Error('JSON 格式错误')); } });
+  });
+  const clientIp = req => (cfg.trustProxy && String(req.headers['x-forwarded-for'] || '').split(',')[0].trim()) || req.socket.remoteAddress || '?';
+  // 管理口令只认 Authorization 头（不接受 URL 参数，避免落进访问日志）；同一 IP 连续输错 5 次锁 10 分钟。
+  const adminCheck = (req, ip) => {
+    const now = Date.now();
+    const f = adminFails.get(ip) || { n: 0, until: 0 };
+    if (f.until > now) return 429;
+    const h = String(req.headers.authorization || '');
+    if (h.startsWith('Bearer ') && safeEqual(h.slice(7), cfg.adminToken)) { adminFails.delete(ip); return 200; }
+    f.n += 1;
+    if (f.n >= 5) Object.assign(f, { n: 0, until: now + 10 * 60e3 });
+    adminFails.set(ip, f);
+    return 401;
+  };
+
+  const server = http.createServer(async (req, res) => {
+    try {
+      if (req.method === 'OPTIONS') { res.writeHead(204, cors); return res.end(); }
+      const url = new URL(req.url || '/', 'http://x');
+      const p = url.pathname;
+      const ip = clientIp(req);
+      const token = String(req.headers['x-player-token'] || '');
+
+      if (p === '/api/health') return json(res, 200, { ok: true, rooms: rooms.size, llm: Boolean(llm), cloudBridge: Boolean(bus) });
+
+      if (p.startsWith('/api/admin/')) {
+        if (!cfg.adminToken) return json(res, 404, { ok: false, error: '未启用管理接口（设置 ADMIN_TOKEN 后开启）' });
+        const st = adminCheck(req, ip);
+        if (st === 429) return json(res, 429, { ok: false, error: '口令错误次数过多，请 10 分钟后再试' });
+        if (st !== 200) return json(res, 401, { ok: false, error: '管理口令错误' });
+        if (p === '/api/admin/records') {
+          res.writeHead(200, { 'Content-Type': 'application/x-ndjson; charset=utf-8', 'Content-Disposition': 'attachment; filename="midnight-town-records.jsonl"', 'Cache-Control': 'no-store' });
+          for (const f of fs.readdirSync(RECORD_DIR).filter(f => f.endsWith('.jsonl')).sort()) res.write(fs.readFileSync(path.join(RECORD_DIR, f)));
+          return res.end();
+        }
+        if (p === '/api/admin/stats') return json(res, 200, { ok: true, stats: summarizeGames(joinRecords(readRecordLines(RECORD_DIR))), llmUsage: llm ? { ...usage, limit: cfg.llm.dailyLimit } : null });
+        return json(res, 404, { ok: false, error: '未知管理接口' });
+      }
+
+      if (p.startsWith('/api/') && !limitIp(ip)) return json(res, 429, { ok: false, error: '请求过于频繁，请稍后再试' });
+
+      if (p === '/api/rooms' && req.method === 'POST') {
+        const b = await readBody(req);
+        const pt = String(b.playerToken || token || randomCode(16));
+        if (!limitCreateIp(ip) || !limitCreate(`${ip}|${pt}`)) return json(res, 429, { ok: false, error: '创建房间过于频繁，请稍后再试' });
+        if (rooms.size >= cfg.maxRooms) return json(res, 503, { ok: false, error: '服务器房间已满，请稍后再试' });
+        const custom = String(b.customCode || '').trim().toUpperCase().replace(/[^A-Z0-9_-]/g, '').slice(0, 10);
+        if (custom.length >= 2 && rooms.has(custom)) return json(res, 409, { ok: false, error: `房间号 ${custom} 已被占用` });
+        let code = custom.length >= 2 ? custom : randomCode(6);
+        if (!custom) while (rooms.has(code)) code = randomCode(6);
+        const room = createRoomState({ code, hostName: b.name, hostToken: pt, fillBots: b.fillBots !== false, seatCount: b.seatCount, allowPresets: cfg.enablePresets });
+        await addRoom(room);
+        if (b.profileId) runAction(room, 'join', { name: b.name, profileId: b.profileId }, pt);
+        return json(res, 200, { ok: true, room: sanitizeRoomForViewer(room, pt) });
+      }
+
+      const m = p.match(/^\/api\/rooms\/([A-Za-z0-9_-]{2,10})(\/events)?$/);
+      if (m) {
+        const code = m[1].toUpperCase();
+        const room = rooms.get(code);
+        const key = `${ip}|${token}`;
+        if (req.method === 'POST' ? !limitAction(key) : !limitRead(key)) return json(res, 429, { ok: false, error: '请求过于频繁，请稍后再试' });
+        if (!room) return json(res, 404, { ok: false, error: `未找到房间 ${code}` });
+        if (m[2]) {
+          if ((sseByIp.get(ip) || 0) >= 60) return json(res, 429, { ok: false, error: '连接数过多' });
+          sseByIp.set(ip, (sseByIp.get(ip) || 0) + 1);
+          res.writeHead(200, { 'Content-Type': 'text/event-stream; charset=utf-8', 'Cache-Control': 'no-cache', Connection: 'keep-alive', 'X-Accel-Buffering': 'no', ...cors });
+          const c = { res, token };
+          if (!sseClients.has(code)) sseClients.set(code, new Set());
+          sseClients.get(code).add(c);
+          res.write(`data: ${JSON.stringify(sanitizeRoomForViewer(room, token))}\n\n`);
+          const hb = setInterval(() => res.write(': ping\n\n'), 15000);
+          return req.on('close', () => {
+            clearInterval(hb);
+            sseClients.get(code)?.delete(c);
+            sseByIp.set(ip, Math.max(0, (sseByIp.get(ip) || 1) - 1));
+          });
+        }
+        if (req.method === 'GET') return json(res, 200, { ok: true, room: sanitizeRoomForViewer(room, token) });
+        const b = await readBody(req);
+        const pt = String(b.playerToken || token);
+        try {
+          runAction(room, b.action, b, pt);
+          return json(res, 200, { ok: true, room: sanitizeRoomForViewer(room, pt) });
+        } catch (e) {
+          return json(res, 400, { ok: false, error: e.message || '操作失败' });
+        }
+      }
+
+      if (p.startsWith('/api/')) return json(res, 404, { ok: false, error: '未知接口' });
+
+      const shared = SHARED_MODULES.includes(p) ? path.join(ROOT, p.slice(1)) : null;
+      const file = shared || path.resolve(cfg.distDir, '.' + (p === '/' ? '/index.html' : p));
+      const ok = (shared || file.startsWith(cfg.distDir + path.sep)) && fs.existsSync(file) && fs.statSync(file).isFile();
+      const f = ok ? file : path.join(cfg.distDir, 'index.html');
+      res.writeHead(200, {
+        'Content-Type': `${MIME[path.extname(f)] || 'application/octet-stream'}; charset=utf-8`,
+        'Cache-Control': 'no-cache',
+        'X-Content-Type-Options': 'nosniff',
+        'Referrer-Policy': 'no-referrer',
+        ...(path.extname(f) === '.html' ? { 'Content-Security-Policy': CSP } : {})
+      });
+      fs.createReadStream(f).pipe(res);
+    } catch (e) {
+      json(res, 500, { ok: false, error: e.message });
+    }
+  });
+
+  await new Promise(r => server.listen(cfg.port, cfg.host, r));
+  const port = server.address().port;
+  return {
+    server,
+    port,
+    rooms,
+    config: cfg,
+    async close() {
+      flush();
+      bus?.close();
+      for (const t of dawnTimers.values()) clearTimeout(t);
+      dawnTimers.clear();
+      for (const set of sseClients.values()) for (const c of set) try { c.res.end(); } catch {}
+      server.closeAllConnections?.();
+      await new Promise(r => server.close(r));
+    }
+  };
+}
+
+if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
+  const app = await createAppServer();
+  const c = app.config;
+  console.log(`\n♜ 午夜镇 · 血染钟楼 联机服务端已启动\n  ➜ 本机: http://localhost:${app.port}`);
+  if (c.host === '0.0.0.0') for (const n of Object.values(os.networkInterfaces()).flat()) if (n?.family === 'IPv4' && !n.internal) console.log(`  ➜ 内网: http://${n.address}:${app.port}`);
+  const gate = c.llm.roomCode ? '需房间解锁码' : `至少 ${c.llm.minHumans} 名真人`;
+  console.log(`  ➜ 大模型：${c.llm.enabled ? `${c.llm.model}（${c.llm.mode === 'decide' ? '无真人说书人时代为裁定' : '仅给真人说书人建议'}；${gate}；每日上限 ${c.llm.dailyLimit || '不限'} 次）` : '未配置'}`);
+  console.log(`  ➜ 跨网云桥：${c.cloudBridge ? `开启（命名空间 ${c.cloudNamespace}）` : '关闭'} · 对局记录：${c.recordGames ? `${path.join(c.dataDir, 'records')}（≥${c.recordMinHumans} 名真人、≥${c.recordMinMinutes} 分钟）` : '关闭'} · 管理接口：${c.adminToken ? '开启' : '关闭'}`);
+  if (c.enablePresets) console.log('  ➜ 测试预设房间号（IMP001 等）：开启');
+  const stop = async () => { await app.close(); process.exit(0); };
+  process.on('SIGINT', stop);
+  process.on('SIGTERM', stop);
+}

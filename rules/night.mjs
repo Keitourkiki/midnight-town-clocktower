@@ -8,6 +8,7 @@ import { settleDecision } from './decision.mjs';
 import { recordForecast } from './history.mjs';
 import { addLog } from './log.mjs';
 import { roleAlign } from './registry.mjs';
+import { expireReminders, setMaster } from './reminders.mjs';
 import { findSeatByToken } from './room.mjs';
 import { getApparentRole } from './seats.mjs';
 import { checkWin } from './win.mjs';
@@ -87,7 +88,7 @@ export function submitNightActionState(room, { playerToken, targets = [] }) {
   } else if (appRole === 'imp' && room.day >= 2) {
     addLog(room, `第 ${room.day} 夜：你选择在暗夜中袭击 ${tl}。`, { seat: idx });
   } else if (appRole === 'butler') {
-    s.masterSeat = t;
+    setMaster(room, idx, t);
     addLog(room, `第 ${room.day} 夜：你选择 ${tl}作为明天白天的主人（只有他举手时你才能举手）。`, { seat: idx });
   } else if (appRole === 'ravenkeeper' && room.day >= 2) {
     addLog(room, `第 ${room.day} 夜：你已预设若今夜不幸遇害，将临终查验 ${tl}的身份。`, { seat: idx });
@@ -132,9 +133,7 @@ function beginNightResolution(room) {
     const app = getApparentRole(s);
     if (s.alive && s.nightTargets?.length) room.ledger.push({ t: 'act', day: room.day, seat: s.index, role: app, targets: [...s.nightTargets] });
   }
-  room.poisoned = null;
-  room.poisonedBy = null;
-  room.monkProtected = null;
+  expireReminders(room, 'night'); // 上一夜投毒者的毒、僧侣的保护
   // 入夜时也记一次特征：只有这时"今夜待发的真人信息"不为 0，校准脚本才能学到这一项的系数。
   recordForecast(room, 'night');
   runNightQueue(room);

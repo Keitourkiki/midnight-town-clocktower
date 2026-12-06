@@ -9,4 +9,5 @@ export { cleanPlayerName } from './core/text.mjs';
 export { ROLES, ROLE_GROUPS } from './editions/tb/roles.mjs';
 export { roleTeam, roleAlign, roleName } from './rules/registry.mjs';
 export { SETUP_TABLE, clampSeatCount, getBaseSetup } from './rules/setup-counts.mjs';
-export { poisonedSeat, isPoisoned } from './rules/status.mjs';
+export { isPoisoned } from './rules/status.mjs';
+export { poisonedSeat } from './rules/reminders.mjs';

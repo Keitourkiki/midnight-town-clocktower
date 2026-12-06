@@ -2,7 +2,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
-  createRoomState, applyAction, sanitizeRoomForViewer, getApparentRole, getNightRequiredCount, releaseDawn
+  createRoomState, applyAction, sanitizeRoomForViewer, getApparentRole, getNightRequiredCount, releaseDawn, reminders
 } from '../engine.mjs';
 import { ensureCloudKeys, createCloudSnapshot, decodeCloudSnapshotForViewer, sealCommand, openCommand, keyFingerprint } from '../cloud.mjs';
 import { buildDecisionMessages, buildSummaryMessages } from '../llm.mjs';
@@ -117,7 +117,7 @@ test('投毒者死亡后中毒立即解除；说书人手动设置的中毒不�
   let empath = null;
   resolveAll(room, p => { if (p.seat === 2) empath = p; });
   assert.equal(room.seats[0].alive, false);
-  assert.equal(room.poisoned, 2);
+  assert.equal(reminders(room).find(r => r.key === 'poisoned' && r.source === 'poisoner')?.seat, 2);
   assert.equal(poisonedSeat(room), null, '投毒者已死，中毒失效');
   if (empath) {
     assert.ok(!empath.title.includes('中毒'));
@@ -316,4 +316,37 @@ test('发给大模型的提示词里没有玩家昵称；代为裁定时不给�
   applyAction(room, 'st_tool', { tool: 'end', align: 'good' }, ST);
   const summary = JSON.stringify(buildSummaryMessages(room));
   for (const n of names) assert.ok(!summary.includes(n), `终局讲述提示词里出现了昵称 ${n}`);
+});
+
+test('旧版房间里的中毒、僧侣保护、红鲱鱼、管家主人字段迁移成提醒标记后，各视角与中毒判定不变', () => {
+  const room = rigged(['poisoner', 'imp', 'butler', 'fortune', 'monk', 'empath', 'chef'], { code: 'RULES9' });
+  toNight2(room);
+  nightActs(room, { 0: [5], 1: [6], 2: [4], 3: [1, 2], 4: [3] });
+  resolveAll(room);
+  assert.equal(room.phase, 'day');
+  applyAction(room, 'st_tool', { tool: 'poison', seat: 6 }, ST);
+  const rs = reminders(room);
+  for (const key of ['poisoned', 'protected', 'red_herring', 'master']) assert.ok(rs.some(r => r.key === key), `应有 ${key} 标记`);
+
+  // 还原成旧版字段：房间上的 poisoned/poisonedBy/stPoison/monkProtected/redHerring，座位上的 masterSeat。
+  const legacy = structuredClone(room);
+  const find = pred => legacy.reminders.find(pred) || null;
+  const pp = find(r => r.key === 'poisoned' && r.source === 'poisoner');
+  Object.assign(legacy, {
+    poisoned: pp?.seat ?? null, poisonedBy: pp?.by ?? null,
+    stPoison: find(r => r.key === 'poisoned' && r.source === 'st')?.seat ?? null,
+    monkProtected: find(r => r.key === 'protected')?.seat ?? null,
+    redHerring: find(r => r.key === 'red_herring')?.seat ?? null
+  });
+  for (const s of legacy.seats) s.masterSeat = find(r => r.key === 'master' && r.by === s.index)?.seat ?? null;
+  delete legacy.reminders;
+
+  for (const t of [...room.seats.map((_, i) => tok(i)), ST, null]) {
+    assert.deepEqual(sanitizeRoomForViewer(legacy, t), sanitizeRoomForViewer(room, t), `视角 ${t} 不变`);
+  }
+  for (let i = 0; i < room.seats.length; i++) assert.equal(isPoisoned(legacy, i), isPoisoned(room, i));
+  for (const k of ['poisoned', 'poisonedBy', 'stPoison', 'monkProtected', 'redHerring']) assert.ok(!(k in legacy), `旧字段 ${k} 已移除`);
+  assert.ok(legacy.seats.every(s => !('masterSeat' in s)));
+  const norm = list => list.map(r => JSON.stringify([r.key, r.seat, r.source, r.until])).sort();
+  assert.deepEqual(norm(legacy.reminders), norm(rs));
 });

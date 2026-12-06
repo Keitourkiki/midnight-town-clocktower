@@ -3,13 +3,11 @@
 import { clamp01, logistic } from './math.mjs';
 import { ONGOING_INFO } from './strength.mjs';
 import { roleAlign } from '../rules/registry.mjs';
+import { poisonedIn } from '../rules/reminders.mjs';
 
+// 假设的角色数组下某座位是否健康：投毒者换了角色（例如传位成小恶魔）时，他的毒按假设失效。
 function isHealthyIn(room, i, roles) {
-  if (roles[i] === 'drunk') return false;
-  if (room.stPoison != null && room.stPoison === i) return false;
-  const p = room.poisonedBy;
-  const active = room.poisoned != null && (p == null || (room.seats[p]?.alive && roles[p] === 'poisoner'));
-  return !(active && room.poisoned === i);
+  return roles[i] !== 'drunk' && !poisonedIn(room, i, roles);
 }
 
 // 实时局势特征。系数 WIN_COEF 由 scripts/calibrate.mjs 用自对局结果拟合（带方向约束的逻辑回归）。

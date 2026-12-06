@@ -9,7 +9,7 @@
 
 import { roleName, isPoisoned } from './core.mjs';
 import { KNOWLEDGE } from './knowledge.mjs';
-import { getTrueRoleDisplayName, scrubNames } from './engine.mjs';
+import { getTrueRoleDisplayName, scrubNames, redHerringSeat } from './engine.mjs';
 
 export const LLM_PRESETS = {
   deepseek: { baseUrl: 'https://api.deepseek.com/v1', model: 'deepseek-chat' },
@@ -139,7 +139,7 @@ function grimoireText(room) {
   const seats = room.seats.map((s, i) => {
     const flags = [s.occupantType === 'human' ? '真人' : 'AI', s.alive ? '存活' : '死亡'];
     if (isPoisoned(room, i)) flags.push('中毒');
-    if (room.redHerring === i) flags.push('红鲱鱼');
+    if (redHerringSeat(room) === i) flags.push('红鲱鱼');
     return `${i + 1}号 ${getTrueRoleDisplayName(s)}（${flags.join('·')}）`;
   });
   const cw = room.coverWorld;

@@ -8,6 +8,7 @@ import { addLog } from './log.mjs';
 import { setupNight } from './night.mjs';
 import { miscChance } from './random.mjs';
 import { roleAlign, roleTeam } from './registry.mjs';
+import { masterOf } from './reminders.mjs';
 import { findSeatByToken, isStorytellerToken } from './room.mjs';
 import { getApparentRole } from './seats.mjs';
 import { startGameState } from './setup.mjs';
@@ -178,8 +179,9 @@ export function nominateState(room, { playerToken, targetSeat }) {
   });
 
   room.seats.forEach((s, i) => {
-    if (s.occupantType === 'bot' && s.alive && getApparentRole(s) === 'butler' && s.masterSeat != null) {
-      if (room.voteState.votes[s.masterSeat] === false) {
+    const master = masterOf(room, i);
+    if (s.occupantType === 'bot' && s.alive && getApparentRole(s) === 'butler' && master != null) {
+      if (room.voteState.votes[master] === false) {
         room.voteState.votes[i] = false;
       }
     }
@@ -203,10 +205,11 @@ export function castVoteState(room, { playerToken, yes }) {
   }
 
   // 管家的限制是自愿遵守的能力：死去的管家失去能力，可以自由使用亡灵票。
-  if (yes && me.alive && getApparentRole(me) === 'butler' && me.masterSeat != null) {
-    const masterVote = room.voteState.votes[me.masterSeat];
+  const master = masterOf(room, idx);
+  if (yes && me.alive && getApparentRole(me) === 'butler' && master != null) {
+    const masterVote = room.voteState.votes[master];
     if (masterVote !== true) {
-      throw new Error(`【管家规则】只有你的主人（${me.masterSeat + 1}号「${room.seats[me.masterSeat]?.name}」）已举手赞成时，你才能投赞成票！`);
+      throw new Error(`【管家规则】只有你的主人（${master + 1}号「${room.seats[master]?.name}」）已举手赞成时，你才能投赞成票！`);
     }
   }
 

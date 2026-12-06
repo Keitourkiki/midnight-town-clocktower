@@ -10,7 +10,10 @@
 // 需要 WebCrypto（HTTPS、localhost 或直接打开本地文件）。
 
 import { ROLES, poisonedSeat } from './core.mjs';
-import { getApparentRole, getNightRequiredCount, buildNightPromptForRole, buildStorytellerView, publicLogFields, randomCode } from './engine.mjs';
+import {
+  getApparentRole, getNightRequiredCount, buildNightPromptForRole, buildStorytellerView, publicLogFields, randomCode,
+  redHerringSeat, stPoisonSeat, protectedSeat, masterOf
+} from './engine.mjs';
 
 const SNAPSHOT_VERSION = 7;
 const COMMAND_MAX_AGE_MS = 120000;
@@ -222,7 +225,7 @@ export async function createCloudSnapshot(room) {
     const tok = s.playerToken;
     return JSON.stringify({
       role: appRole || null,
-      masterSeat: s.masterSeat ?? null,
+      masterSeat: masterOf(room, i),
       nightTargets: s.nightTargets || [],
       nightNeed: s.alive && appRole && !room.night ? getNightRequiredCount(appRole, room.day) : 0,
       nightDone: Boolean(s.nightDone),
@@ -264,13 +267,13 @@ export async function createCloudSnapshot(room) {
     storyteller: room.storyteller ? { name: room.storyteller.name, fp: stFp, isHost: Boolean(stToken && stToken === room.hostToken) } : null,
     sealedGrimoire: stToken
       ? await sealText(JSON.stringify({
-          redHerring: room.redHerring,
+          redHerring: redHerringSeat(room),
           poisoned: poisonedSeat(room),
-          stPoison: room.stPoison ?? null,
-          monkProtected: room.monkProtected,
+          stPoison: stPoisonSeat(room),
+          monkProtected: protectedSeat(room),
           bluffs: room.bluffs || [],
           view: buildStorytellerView(room),
-          seats: room.seats.map(s => ({ role: s.role, drunkAs: s.drunkAs || null, masterSeat: s.masterSeat ?? null, nightTargets: s.nightTargets || [], alive: s.alive, nightDone: Boolean(s.nightDone) })),
+          seats: room.seats.map(s => ({ role: s.role, drunkAs: s.drunkAs || null, masterSeat: masterOf(room, s.index), nightTargets: s.nightTargets || [], alive: s.alive, nightDone: Boolean(s.nightDone) })),
           logs: room.logs.filter(l => !isPublicLog(l)).slice(-90).map(logEntry)
         }), stToken)
       : '',

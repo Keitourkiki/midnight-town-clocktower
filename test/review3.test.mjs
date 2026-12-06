@@ -1,7 +1,7 @@
 // 第三轮评审（6-2Astra、Gemini 4 Carbon）的回归测试：每条对应一个被采纳的修正。
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { createRoomState, applyAction, sanitizeRoomForViewer, getApparentRole, getNightRequiredCount } from '../engine.mjs';
+import { createRoomState, applyAction, sanitizeRoomForViewer, getApparentRole, getNightRequiredCount, masterOf } from '../engine.mjs';
 import { publicDemonBelief, worldExplains, sampleBag, washerwomanStranded } from '../storyteller.mjs';
 import { ensureCloudKeys, createCloudSnapshot, decodeCloudSnapshotForViewer } from '../cloud.mjs';
 import { ROLE_GROUPS, roleAlign } from '../core.mjs';
@@ -161,7 +161,7 @@ test('投票：每人只能表决一次；死去的管家可以自由使用亡�
   const room = rigged(['butler', 'imp', 'poisoner', 'chef', 'empath', 'monk', 'soldier']);
   nightActs(room, { 0: [3], 2: [6] });
   resolveAll(room);
-  assert.equal(room.seats[0].masterSeat, 3);
+  assert.equal(masterOf(room, 0), 3);
   applyAction(room, 'nominate', { targetSeat: 5 }, tok(4));
   assert.throws(() => applyAction(room, 'vote', { yes: true }, tok(0)), /管家规则/, '活着的管家：主人没举手不能赞成');
   applyAction(room, 'vote', { yes: false }, tok(3));

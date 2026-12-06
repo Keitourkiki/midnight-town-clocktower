@@ -9,6 +9,7 @@ import { resumeAutoStoryteller } from './decision.mjs';
 import { addLog } from './log.mjs';
 import { botNightAct, checkNightComplete } from './night.mjs';
 import { randomCode } from './random.mjs';
+import { reminders } from './reminders.mjs';
 import { getApparentRole } from './seats.mjs';
 import { clampSeatCount, getBaseSetup } from './setup-counts.mjs';
 
@@ -30,7 +31,6 @@ function makeDefaultSeat(i, fillBots) {
     ghostVote: true,
     role: null,
     drunkAs: null,
-    masterSeat: null,
     virginUsed: false,
     slayerUsed: false,
     nightDone: false,
@@ -66,9 +66,7 @@ export function createRoomState({ code, hostName, hostToken, fillBots = true, se
     seats,
     logs: [],
     logSeq: 0,
-    redHerring: null,
-    poisoned: null,
-    monkProtected: null,
+    reminders: [],
     lastExecutedSeat: null,
     nominated: [],
     nominators: [],
@@ -396,7 +394,8 @@ export function claimStorytellerState(room, { playerToken, name, leave = false }
 export function ensureRoomFields(room) {
   room.stConfig = normalizeStConfig(room.stConfig);
   for (const k of ['ledger', 'stLog', 'bluffKeys', 'forecasts', 'joinRequests', 'grimoireSeen']) if (!Array.isArray(room[k])) room[k] = [];
-  for (const k of ['stPending', 'setupDraft', 'night', 'recordId', 'advisor', 'coverWorld', 'poisonedBy', 'stPoison']) if (room[k] === undefined) room[k] = null;
+  for (const k of ['stPending', 'setupDraft', 'night', 'recordId', 'advisor', 'coverWorld']) if (room[k] === undefined) room[k] = null;
+  reminders(room); // 旧版的中毒、保护、红鲱鱼、管家主人字段迁移成提醒标记
   if (!room.feedback || typeof room.feedback !== 'object') room.feedback = {};
   if (!room.seatHistory || typeof room.seatHistory !== 'object') room.seatHistory = {};
   delete room.coverWorlds;

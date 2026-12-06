@@ -8,6 +8,7 @@ import { ROLES, ROLE_GROUPS } from '../editions/tb/roles.mjs';
 import { anonText, findCandidate, resolvePending } from './decision.mjs';
 import { addLog, pushStLog } from './log.mjs';
 import { checkNightComplete } from './night.mjs';
+import { setStPoison } from './reminders.mjs';
 import { isStorytellerToken } from './room.mjs';
 import { getApparentRole, getTrueRoleDisplayName, seatLabel } from './seats.mjs';
 import { checkWin } from './win.mjs';
@@ -92,8 +93,7 @@ export function storytellerToolState(room, { playerToken, tool, seat, text, role
     }
   } else if (tool === 'poison') {
     // 手动中毒单独存放：不会在入夜结算时被清掉，也不会被投毒者当晚的选择覆盖；直到说书人清除。
-    if (s) room.stPoison = i;
-    else Object.assign(room, { stPoison: null, poisoned: null, poisonedBy: null });
+    setStPoison(room, s ? i : null);
     desc = s ? `将 ${i + 1}号 设为中毒（持续到手动清除）` : '清除中毒状态';
   } else if (tool === 'role') {
     needSeat();

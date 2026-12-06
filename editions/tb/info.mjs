@@ -7,6 +7,7 @@ import {
   registrableAs, revealCandidates
 } from '../../rules/info.mjs';
 import { ruleChance, sample } from '../../rules/random.mjs';
+import { redHerringSeat } from '../../rules/reminders.mjs';
 import { roleAlign, roleName, roleTeam } from '../../rules/registry.mjs';
 import { getTrueRoleDisplayName, livingNeighbors, othersOf, seatLabel } from '../../rules/seats.mjs';
 import { isHealthy } from '../../rules/status.mjs';
@@ -162,7 +163,8 @@ export function fortuneDecision(room, idx) {
   const [a, b] = s.nightTargets;
   // 死去的恶魔仍是恶魔；健康陌客即使已死也可以登记为恶魔；红鲱鱼始终登记为恶魔。
   const hasDemon = [a, b].some(t => room.seats[t]?.role === 'imp');
-  const real = hasDemon || [a, b].includes(room.redHerring);
+  const rh = redHerringSeat(room);
+  const real = hasDemon || [a, b].includes(rh);
   const legal = new Set([real]);
   if (!real && [a, b].some(t => room.seats[t]?.role === 'recluse' && canMisregister(room, t))) legal.add(true);
   const healthy = isHealthy(room, idx);
@@ -170,7 +172,7 @@ export function fortuneDecision(room, idx) {
   let coverYes = null;
   if (!healthy) {
     const cw = coverWorldFor(room, idx);
-    if (cw) coverYes = [a, b].includes(cw.demon) || [a, b].includes(room.redHerring);
+    if (cw) coverYes = [a, b].includes(cw.demon) || [a, b].includes(rh);
   }
   const cands = opts.map(yes => ({
     key: yes ? 'yes' : 'no',
@@ -181,7 +183,7 @@ export function fortuneDecision(room, idx) {
     msg: `你占卜了 ${seatLabel(room, a)}与 ${seatLabel(room, b)}——结果：${yes ? '【是】其中存在恶魔气息！' : '【否】两人均无恶魔气息。'}`,
     evidence: { k: 'ft', a, b, yes }
   }));
-  return infoDecision(room, idx, `✧ 【占卜师第 ${room.day} 夜结果】`, cands, `目标：${[a, b].map(t => `${t + 1}号${roleName(room.seats[t].role)}`).join('、')}${room.redHerring != null ? ` · 红鲱鱼 ${room.redHerring + 1}号` : ''}`);
+  return infoDecision(room, idx, `✧ 【占卜师第 ${room.day} 夜结果】`, cands, `目标：${[a, b].map(t => `${t + 1}号${roleName(room.seats[t].role)}`).join('、')}${rh != null ? ` · 红鲱鱼 ${rh + 1}号` : ''}`);
 }
 
 export function undertakerDecision(room, idx) {

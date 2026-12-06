@@ -7,6 +7,7 @@ import {
 import { addLog } from '../../rules/log.mjs';
 import { killAtNight, nightPrivate } from '../../rules/night.mjs';
 import { roleName, roleTeam } from '../../rules/registry.mjs';
+import { protectedSeat, setMaster, setMonkProtection, setPoisonerPoison } from '../../rules/reminders.mjs';
 import { isHealthy } from '../../rules/status.mjs';
 
 export function getNightRequiredCount(apparentRole, day) {
@@ -47,7 +48,7 @@ export const NIGHT_ORDER_OTHER = ['poisoner', 'monk', 'imp', 'ravenkeeper', 'emp
 // 保护成功只记入魔典账本（复盘可见），不给任何玩家发回执：真实游戏里僧侣、士兵、镇长都不会得知自己挡下了袭击。
 export function markSaved(room, i) {
   const s = room.seats[i];
-  const by = room.monkProtected === i ? 'monk' : s?.role === 'soldier' ? 'soldier' : !s?.alive ? 'dead' : null;
+  const by = protectedSeat(room) === i ? 'monk' : s?.role === 'soldier' ? 'soldier' : !s?.alive ? 'dead' : null;
   if (by) room.ledger.push({ t: 'saved', day: room.day, seat: i, by });
 }
 
@@ -64,7 +65,7 @@ function impDecision(room, idx) {
   const target = room.seats[t];
   if (!target) return null;
   // 僧侣保护的目标（包括小恶魔自己）当晚不会因恶魔死亡：保护小恶魔时自刀无效，也不传位。
-  if (room.monkProtected === t) {
+  if (protectedSeat(room) === t) {
     markSaved(room, t);
     return null;
   }
@@ -98,7 +99,7 @@ function impDecision(room, idx) {
     for (const s of room.seats) {
       const v = s.index;
       if (v === t || v === idx) continue;
-      const saved = !s.alive || room.monkProtected === v || (s.role === 'soldier' && isHealthy(room, v));
+      const saved = !s.alive || protectedSeat(room) === v || (s.role === 'soldier' && isHealthy(room, v));
       cands.push({
         key: `b${v}`,
         label: `转移给 ${v + 1}号「${s.name}」（${roleName(s.role)}${s.alive ? '' : '·已死'}）${saved ? '，无人死亡' : ''}`,
@@ -123,15 +124,14 @@ export const NIGHT_STEPS = {
   poisoner(room, idx) {
     const s = room.seats[idx];
     if (s.role === 'poisoner' && s.nightTargets.length === 1) {
-      room.poisoned = s.nightTargets[0];
-      room.poisonedBy = idx;
+      setPoisonerPoison(room, idx, s.nightTargets[0]);
     }
     return null;
   },
   monk(room, idx) {
     const s = room.seats[idx];
     const t = s.nightTargets[0];
-    if (s.role === 'monk' && isHealthy(room, idx) && t != null && t !== idx) room.monkProtected = t;
+    if (s.role === 'monk' && isHealthy(room, idx) && t != null && t !== idx) setMonkProtection(room, idx, t);
     return null;
   },
   imp: impDecision,
@@ -145,7 +145,7 @@ export const NIGHT_STEPS = {
   undertaker: undertakerDecision,
   butler(room, idx) {
     const s = room.seats[idx];
-    if (s.nightTargets.length === 1) s.masterSeat = s.nightTargets[0];
+    if (s.nightTargets.length === 1) setMaster(room, idx, s.nightTargets[0]);
     return null;
   },
   spy(room, idx) {

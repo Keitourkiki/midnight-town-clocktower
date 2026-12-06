@@ -2,6 +2,7 @@
 
 import { pick, ruleRand, shuffle } from '../../core/random.mjs';
 import { roleAlign, roleName } from '../../rules/registry.mjs';
+import { masterOf, protectedSeat, redHerringSeat, stPoisonSeat } from '../../rules/reminders.mjs';
 import { getApparentRole } from '../../rules/seats.mjs';
 import { isPoisoned } from '../../rules/status.mjs';
 
@@ -11,9 +12,9 @@ export function grimoireView(room) {
     roles: room.seats.map(s => s.role),
     drunkAs: room.seats.map(s => s.drunkAs || null),
     poisoned: room.seats.map((_, i) => isPoisoned(room, i)),
-    redHerring: room.redHerring,
-    monk: room.monkProtected,
-    masters: room.seats.filter(s => getApparentRole(s) === 'butler' && s.masterSeat != null).map(s => s.masterSeat)
+    redHerring: redHerringSeat(room),
+    monk: protectedSeat(room),
+    masters: room.seats.filter(s => getApparentRole(s) === 'butler' && masterOf(room, s.index) != null).map(s => masterOf(room, s.index))
   };
 }
 
@@ -32,7 +33,7 @@ export function poisonedSpyView(room) {
   const aliveGood = good.filter(alive);
   const holder = r => roles.findIndex(x => x === r);
   const poisonerAlive = room.seats.some(s => s.alive && s.role === 'poisoner');
-  const poisonedAt = poisonerAlive || room.stPoison != null ? pick(aliveGood, ruleRand) : null;
+  const poisonedAt = poisonerAlive || stPoisonSeat(room) != null ? pick(aliveGood, ruleRand) : null;
   const monkSeat = holder('monk');
   const monk = room.day >= 2 && monkSeat !== -1 && alive(monkSeat) ? pick(room.seats.map(s => s.index).filter(i => i !== monkSeat && alive(i)), ruleRand) : null;
   const butlerSeat = roles.findIndex((r, i) => (r === 'butler' || (r === 'drunk' && drunkAs[i] === 'butler')));

@@ -800,23 +800,139 @@ function getBaseSetup(seatCount) {
   return { ...(SETUP_TABLE[c] || SETUP_TABLE[7]) };
 }
 
-// ── rules/status.mjs ──
-// 座位状态：中毒、健康（未醉未毒）。
+// ── rules/reminders.mjs ──
+// 提醒标记（魔典上的 reminder token）：中毒、僧侣保护、红鲱鱼、管家主人等附着在座位上的状态。
+//
+// room.reminders = [{ key, seat, by, source, until }]
+//   key    标记种类：'poisoned' | 'protected' | 'red_herring' | 'master'（后续剧本再加 'drunk'、'mad' 等）
+//   seat   标记放在哪个座位上
+//   by     施加者的座位（没有时为 null）
+//   source 来源：施加者的角色，或 'st'（说书人用魔典工具手动设置）
+//   until  何时自动移除：'night' = 下一个夜晚开始结算时；null = 一直保留，直到被替换或手动清除
+//
+// 旧版本房间把这些状态存在 room.poisoned / poisonedBy / stPoison / monkProtected / redHerring 与座位的 masterSeat 上，
+// 第一次读取时原地迁移过来（视图、对局记录、云快照里的字段名和取值不变）。
 
-/**
- * 投毒者的毒当前落在哪个座位。投毒者死亡或不再是投毒者（例如自刀传位后成了小恶魔）时，毒立即解除。
- * （旧版本房间里 poisonedBy 为空的手动中毒也按此返回；新版本的手动中毒存放在 room.stPoison。）
- */
-function poisonedSeat(room) {
-  if (room.poisoned == null) return null;
-  const p = room.poisonedBy;
-  if (p != null && !(room.seats[p]?.alive && room.seats[p].role === 'poisoner')) return null;
-  return room.poisoned;
+const LEGACY_ROOM_FIELDS = ['poisoned', 'poisonedBy', 'stPoison', 'monkProtected', 'redHerring'];
+
+function migrateReminders(room) {
+  const list = [];
+  // 旧版的 poisonedBy 为空表示更早版本的手动中毒：仍按投毒者的毒处理（入夜结算时清掉），与旧逻辑一致。
+  if (room.poisoned != null) list.push({ key: 'poisoned', seat: room.poisoned, by: room.poisonedBy ?? null, source: 'poisoner', until: 'night' });
+  if (room.stPoison != null) list.push({ key: 'poisoned', seat: room.stPoison, by: null, source: 'st', until: null });
+  if (room.monkProtected != null) list.push({ key: 'protected', seat: room.monkProtected, by: null, source: 'monk', until: 'night' });
+  if (room.redHerring != null) list.push({ key: 'red_herring', seat: room.redHerring, by: null, source: 'fortune', until: null });
+  for (const s of room.seats || []) {
+    if (s.masterSeat != null) list.push({ key: 'master', seat: s.masterSeat, by: s.index, source: 'butler', until: null });
+    delete s.masterSeat;
+  }
+  for (const k of LEGACY_ROOM_FIELDS) delete room[k];
+  room.reminders = list;
 }
 
-/** 某座位此刻是否中毒：投毒者的毒（随投毒者失效）或说书人手动设置的毒（room.stPoison，直到说书人清除）。 */
+/** 房间的全部提醒标记（必要时先从旧字段迁移）。 */
+function reminders(room) {
+  if (!Array.isArray(room.reminders)) migrateReminders(room);
+  return room.reminders;
+}
+
+function addReminder(room, { key, seat, by = null, source = null, until = null }) {
+  reminders(room).push({ key, seat, by, source, until });
+}
+
+function clearReminders(room, pred) {
+  room.reminders = reminders(room).filter(r => !pred(r));
+}
+
+/** 入夜结算开始时移除 until = 'night' 的标记（投毒者的毒、僧侣的保护）。 */
+function expireReminders(room, when) {
+  clearReminders(room, r => r.until === when);
+}
+
+const first = (room, pred) => reminders(room).find(pred) || null;
+
+// ── 中毒 ──
+
+/**
+ * 能力来源的毒是否仍然生效。投毒者死亡或不再是投毒者（例如自刀传位后成了小恶魔）时，毒立即解除。
+ * roles 可传入假设的角色数组（AI 推演角色变化时用），生死始终按房间当前状态。
+ */
+function reminderActive(room, r, roles = null) {
+  if (r.source !== 'poisoner' || r.by == null) return true;
+  const s = room.seats[r.by];
+  return Boolean(s?.alive && (roles ? roles[r.by] : s.role) === 'poisoner');
+}
+
+/** 投毒者的毒当前落在哪个座位（失效或没有时为 null）。 */
+function poisonedSeat(room) {
+  const r = first(room, x => x.key === 'poisoned' && x.source !== 'st');
+  return r && reminderActive(room, r) ? r.seat : null;
+}
+
+/** 说书人手动设置的毒落在哪个座位（没有时为 null）。 */
+function stPoisonSeat(room) {
+  return first(room, x => x.key === 'poisoned' && x.source === 'st')?.seat ?? null;
+}
+
+/** 投毒者今夜下毒：替换上一份投毒者的毒。 */
+function setPoisonerPoison(room, by, seat) {
+  clearReminders(room, r => r.key === 'poisoned' && r.source !== 'st');
+  addReminder(room, { key: 'poisoned', seat, by, source: 'poisoner', until: 'night' });
+}
+
+/** 说书人手动设置中毒（不会在入夜时清掉，也不会被投毒者的选择覆盖）；seat 为 null 时清除全部中毒。 */
+function setStPoison(room, seat) {
+  if (seat == null) {
+    clearReminders(room, r => r.key === 'poisoned');
+    return;
+  }
+  clearReminders(room, r => r.key === 'poisoned' && r.source === 'st');
+  addReminder(room, { key: 'poisoned', seat, source: 'st' });
+}
+
+/** 某座位此刻是否中毒（roles 见 reminderActive）。 */
+function poisonedIn(room, i, roles = null) {
+  return reminders(room).some(r => r.key === 'poisoned' && r.seat === i && reminderActive(room, r, roles));
+}
+
+// ── 保护、红鲱鱼、管家主人 ──
+
+/** 僧侣今夜保护的座位（没有时为 null）。 */
+function protectedSeat(room) {
+  return first(room, x => x.key === 'protected')?.seat ?? null;
+}
+
+function setMonkProtection(room, by, seat) {
+  clearReminders(room, r => r.key === 'protected');
+  addReminder(room, { key: 'protected', seat, by, source: 'monk', until: 'night' });
+}
+
+function redHerringSeat(room) {
+  return first(room, x => x.key === 'red_herring')?.seat ?? null;
+}
+
+function setRedHerring(room, seat) {
+  clearReminders(room, r => r.key === 'red_herring');
+  if (seat != null) addReminder(room, { key: 'red_herring', seat, source: 'fortune' });
+}
+
+/** 管家 butlerSeat 选的主人（没有时为 null）。 */
+function masterOf(room, butlerSeat) {
+  return first(room, x => x.key === 'master' && x.by === butlerSeat)?.seat ?? null;
+}
+
+function setMaster(room, butlerSeat, seat) {
+  clearReminders(room, r => r.key === 'master' && r.by === butlerSeat);
+  if (seat != null) addReminder(room, { key: 'master', seat, by: butlerSeat, source: 'butler' });
+}
+
+// ── rules/status.mjs ──
+// 座位状态：中毒、健康（未醉未毒）。中毒本身存放在提醒标记里（rules/reminders.mjs）。
+
+
+/** 某座位此刻是否中毒：投毒者的毒（随投毒者失效）或说书人手动设置的毒（直到说书人清除）。 */
 function isPoisoned(room, i) {
-  return poisonedSeat(room) === i || (room.stPoison != null && room.stPoison === i);
+  return poisonedIn(room, i);
 }
 
 function isHealthy(room, idx) {
@@ -871,9 +987,9 @@ function grimoireView(room) {
     roles: room.seats.map(s => s.role),
     drunkAs: room.seats.map(s => s.drunkAs || null),
     poisoned: room.seats.map((_, i) => isPoisoned(room, i)),
-    redHerring: room.redHerring,
-    monk: room.monkProtected,
-    masters: room.seats.filter(s => getApparentRole(s) === 'butler' && s.masterSeat != null).map(s => s.masterSeat)
+    redHerring: redHerringSeat(room),
+    monk: protectedSeat(room),
+    masters: room.seats.filter(s => getApparentRole(s) === 'butler' && masterOf(room, s.index) != null).map(s => masterOf(room, s.index))
   };
 }
 
@@ -892,7 +1008,7 @@ function poisonedSpyView(room) {
   const aliveGood = good.filter(alive);
   const holder = r => roles.findIndex(x => x === r);
   const poisonerAlive = room.seats.some(s => s.alive && s.role === 'poisoner');
-  const poisonedAt = poisonerAlive || room.stPoison != null ? pick(aliveGood, ruleRand) : null;
+  const poisonedAt = poisonerAlive || stPoisonSeat(room) != null ? pick(aliveGood, ruleRand) : null;
   const monkSeat = holder('monk');
   const monk = room.day >= 2 && monkSeat !== -1 && alive(monkSeat) ? pick(room.seats.map(s => s.index).filter(i => i !== monkSeat && alive(i)), ruleRand) : null;
   const butlerSeat = roles.findIndex((r, i) => (r === 'butler' || (r === 'drunk' && drunkAs[i] === 'butler')));
@@ -1668,7 +1784,8 @@ function fortuneDecision(room, idx) {
   const [a, b] = s.nightTargets;
   // 死去的恶魔仍是恶魔；健康陌客即使已死也可以登记为恶魔；红鲱鱼始终登记为恶魔。
   const hasDemon = [a, b].some(t => room.seats[t]?.role === 'imp');
-  const real = hasDemon || [a, b].includes(room.redHerring);
+  const rh = redHerringSeat(room);
+  const real = hasDemon || [a, b].includes(rh);
   const legal = new Set([real]);
   if (!real && [a, b].some(t => room.seats[t]?.role === 'recluse' && canMisregister(room, t))) legal.add(true);
   const healthy = isHealthy(room, idx);
@@ -1676,7 +1793,7 @@ function fortuneDecision(room, idx) {
   let coverYes = null;
   if (!healthy) {
     const cw = coverWorldFor(room, idx);
-    if (cw) coverYes = [a, b].includes(cw.demon) || [a, b].includes(room.redHerring);
+    if (cw) coverYes = [a, b].includes(cw.demon) || [a, b].includes(rh);
   }
   const cands = opts.map(yes => ({
     key: yes ? 'yes' : 'no',
@@ -1687,7 +1804,7 @@ function fortuneDecision(room, idx) {
     msg: `你占卜了 ${seatLabel(room, a)}与 ${seatLabel(room, b)}——结果：${yes ? '【是】其中存在恶魔气息！' : '【否】两人均无恶魔气息。'}`,
     evidence: { k: 'ft', a, b, yes }
   }));
-  return infoDecision(room, idx, `✧ 【占卜师第 ${room.day} 夜结果】`, cands, `目标：${[a, b].map(t => `${t + 1}号${roleName(room.seats[t].role)}`).join('、')}${room.redHerring != null ? ` · 红鲱鱼 ${room.redHerring + 1}号` : ''}`);
+  return infoDecision(room, idx, `✧ 【占卜师第 ${room.day} 夜结果】`, cands, `目标：${[a, b].map(t => `${t + 1}号${roleName(room.seats[t].role)}`).join('、')}${rh != null ? ` · 红鲱鱼 ${rh + 1}号` : ''}`);
 }
 
 function undertakerDecision(room, idx) {
@@ -1902,12 +2019,9 @@ const bluffValue = k => KNOWLEDGE.bluffValue?.[k] ?? 0.5;
 // 实时胜率模型：局势特征与逻辑回归系数。
 
 
+// 假设的角色数组下某座位是否健康：投毒者换了角色（例如传位成小恶魔）时，他的毒按假设失效。
 function isHealthyIn(room, i, roles) {
-  if (roles[i] === 'drunk') return false;
-  if (room.stPoison != null && room.stPoison === i) return false;
-  const p = room.poisonedBy;
-  const active = room.poisoned != null && (p == null || (room.seats[p]?.alive && roles[p] === 'poisoner'));
-  return !(active && room.poisoned === i);
+  return roles[i] !== 'drunk' && !poisonedIn(room, i, roles);
 }
 
 // 实时局势特征。系数 WIN_COEF 由 scripts/calibrate.mjs 用自对局结果拟合（带方向约束的逻辑回归）。
@@ -2322,7 +2436,7 @@ function buildGameRecord(room) {
     })),
     setup: {
       roles,
-      redHerring: room.redHerring,
+      redHerring: redHerringSeat(room),
       bluffKeys: room.bluffKeys,
       ...(room.setupSummary || {})
     },
@@ -2904,8 +3018,7 @@ function storytellerToolState(room, { playerToken, tool, seat, text, role, notif
     }
   } else if (tool === 'poison') {
     // 手动中毒单独存放：不会在入夜结算时被清掉，也不会被投毒者当晚的选择覆盖；直到说书人清除。
-    if (s) room.stPoison = i;
-    else Object.assign(room, { stPoison: null, poisoned: null, poisonedBy: null });
+    setStPoison(room, s ? i : null);
     desc = s ? `将 ${i + 1}号 设为中毒（持续到手动清除）` : '清除中毒状态';
   } else if (tool === 'role') {
     needSeat();
@@ -2967,15 +3080,15 @@ function startGameState(room, { playerToken, clientHistory }) {
       s.name = BOT_NAMES[i] || `旅人${i + 1}`;
     }
     Object.assign(s, {
-      ready: true, alive: true, ghostVote: true, role: null, drunkAs: null, masterSeat: null,
+      ready: true, alive: true, ghostVote: true, role: null, drunkAs: null,
       virginUsed: false, slayerUsed: false, slayerHit: false, nightDone: false, nightTargets: [], dayEndReady: false
     });
   });
   Object.assign(room, {
-    review: null, winner: null, day: 0, poisoned: null, monkProtected: null, lastExecutedSeat: null,
-    nominated: [], nominators: [], voteState: null, onTheBlock: null, redHerring: null, bluffs: [], bluffKeys: [],
+    review: null, winner: null, day: 0, reminders: [], lastExecutedSeat: null,
+    nominated: [], nominators: [], voteState: null, onTheBlock: null, bluffs: [], bluffKeys: [],
     ledger: [], stLog: [], stPending: null, night: null, setupDraft: null, setupSummary: null, setupRoles: null,
-    forecasts: [], coverWorld: null, feedback: {}, recordId: null, poisonedBy: null, stPoison: null, joinRequests: [], midGameHost: false,
+    forecasts: [], coverWorld: null, feedback: {}, recordId: null, joinRequests: [], midGameHost: false,
     grimoireSeen: room.storyteller ? [room.storyteller.playerToken] : [],
     seatHistory: Object.fromEntries(room.seats.filter(s => s.occupantType === 'human').map(s => [s.playerToken, s.index])),
     startedAt: clockNow(),
@@ -3054,7 +3167,7 @@ function applySetupPlan(room, plan, by) {
     s.role = plan.roles[i];
     s.drunkAs = s.role === 'drunk' ? plan.drunkAs : null;
   });
-  room.redHerring = plan.redHerring ?? null;
+  setRedHerring(room, plan.redHerring ?? null);
   room.bluffKeys = [...(plan.bluffKeys || [])];
   room.bluffs = room.bluffKeys.map(roleName);
   room.setupSummary = {
@@ -3278,8 +3391,9 @@ function nominateState(room, { playerToken, targetSeat }) {
   });
 
   room.seats.forEach((s, i) => {
-    if (s.occupantType === 'bot' && s.alive && getApparentRole(s) === 'butler' && s.masterSeat != null) {
-      if (room.voteState.votes[s.masterSeat] === false) {
+    const master = masterOf(room, i);
+    if (s.occupantType === 'bot' && s.alive && getApparentRole(s) === 'butler' && master != null) {
+      if (room.voteState.votes[master] === false) {
         room.voteState.votes[i] = false;
       }
     }
@@ -3303,10 +3417,11 @@ function castVoteState(room, { playerToken, yes }) {
   }
 
   // 管家的限制是自愿遵守的能力：死去的管家失去能力，可以自由使用亡灵票。
-  if (yes && me.alive && getApparentRole(me) === 'butler' && me.masterSeat != null) {
-    const masterVote = room.voteState.votes[me.masterSeat];
+  const master = masterOf(room, idx);
+  if (yes && me.alive && getApparentRole(me) === 'butler' && master != null) {
+    const masterVote = room.voteState.votes[master];
     if (masterVote !== true) {
-      throw new Error(`【管家规则】只有你的主人（${me.masterSeat + 1}号「${room.seats[me.masterSeat]?.name}」）已举手赞成时，你才能投赞成票！`);
+      throw new Error(`【管家规则】只有你的主人（${master + 1}号「${room.seats[master]?.name}」）已举手赞成时，你才能投赞成票！`);
     }
   }
 
@@ -3495,7 +3610,6 @@ function makeDefaultSeat(i, fillBots) {
     ghostVote: true,
     role: null,
     drunkAs: null,
-    masterSeat: null,
     virginUsed: false,
     slayerUsed: false,
     nightDone: false,
@@ -3531,9 +3645,7 @@ function createRoomState({ code, hostName, hostToken, fillBots = true, seatCount
     seats,
     logs: [],
     logSeq: 0,
-    redHerring: null,
-    poisoned: null,
-    monkProtected: null,
+    reminders: [],
     lastExecutedSeat: null,
     nominated: [],
     nominators: [],
@@ -3861,7 +3973,8 @@ function claimStorytellerState(room, { playerToken, name, leave = false }) {
 function ensureRoomFields(room) {
   room.stConfig = normalizeStConfig(room.stConfig);
   for (const k of ['ledger', 'stLog', 'bluffKeys', 'forecasts', 'joinRequests', 'grimoireSeen']) if (!Array.isArray(room[k])) room[k] = [];
-  for (const k of ['stPending', 'setupDraft', 'night', 'recordId', 'advisor', 'coverWorld', 'poisonedBy', 'stPoison']) if (room[k] === undefined) room[k] = null;
+  for (const k of ['stPending', 'setupDraft', 'night', 'recordId', 'advisor', 'coverWorld']) if (room[k] === undefined) room[k] = null;
+  reminders(room); // 旧版的中毒、保护、红鲱鱼、管家主人字段迁移成提醒标记
   if (!room.feedback || typeof room.feedback !== 'object') room.feedback = {};
   if (!room.seatHistory || typeof room.seatHistory !== 'object') room.seatHistory = {};
   delete room.coverWorlds;
@@ -4188,7 +4301,7 @@ function submitNightActionState(room, { playerToken, targets = [] }) {
   } else if (appRole === 'imp' && room.day >= 2) {
     addLog(room, `第 ${room.day} 夜：你选择在暗夜中袭击 ${tl}。`, { seat: idx });
   } else if (appRole === 'butler') {
-    s.masterSeat = t;
+    setMaster(room, idx, t);
     addLog(room, `第 ${room.day} 夜：你选择 ${tl}作为明天白天的主人（只有他举手时你才能举手）。`, { seat: idx });
   } else if (appRole === 'ravenkeeper' && room.day >= 2) {
     addLog(room, `第 ${room.day} 夜：你已预设若今夜不幸遇害，将临终查验 ${tl}的身份。`, { seat: idx });
@@ -4233,9 +4346,7 @@ function beginNightResolution(room) {
     const app = getApparentRole(s);
     if (s.alive && s.nightTargets?.length) room.ledger.push({ t: 'act', day: room.day, seat: s.index, role: app, targets: [...s.nightTargets] });
   }
-  room.poisoned = null;
-  room.poisonedBy = null;
-  room.monkProtected = null;
+  expireReminders(room, 'night'); // 上一夜投毒者的毒、僧侣的保护
   // 入夜时也记一次特征：只有这时"今夜待发的真人信息"不为 0，校准脚本才能学到这一项的系数。
   recordForecast(room, 'night');
   runNightQueue(room);
@@ -4376,7 +4487,7 @@ const NIGHT_ORDER_OTHER = ['poisoner', 'monk', 'imp', 'ravenkeeper', 'empath', '
 // 保护成功只记入魔典账本（复盘可见），不给任何玩家发回执：真实游戏里僧侣、士兵、镇长都不会得知自己挡下了袭击。
 function markSaved(room, i) {
   const s = room.seats[i];
-  const by = room.monkProtected === i ? 'monk' : s?.role === 'soldier' ? 'soldier' : !s?.alive ? 'dead' : null;
+  const by = protectedSeat(room) === i ? 'monk' : s?.role === 'soldier' ? 'soldier' : !s?.alive ? 'dead' : null;
   if (by) room.ledger.push({ t: 'saved', day: room.day, seat: i, by });
 }
 
@@ -4393,7 +4504,7 @@ function impDecision(room, idx) {
   const target = room.seats[t];
   if (!target) return null;
   // 僧侣保护的目标（包括小恶魔自己）当晚不会因恶魔死亡：保护小恶魔时自刀无效，也不传位。
-  if (room.monkProtected === t) {
+  if (protectedSeat(room) === t) {
     markSaved(room, t);
     return null;
   }
@@ -4427,7 +4538,7 @@ function impDecision(room, idx) {
     for (const s of room.seats) {
       const v = s.index;
       if (v === t || v === idx) continue;
-      const saved = !s.alive || room.monkProtected === v || (s.role === 'soldier' && isHealthy(room, v));
+      const saved = !s.alive || protectedSeat(room) === v || (s.role === 'soldier' && isHealthy(room, v));
       cands.push({
         key: `b${v}`,
         label: `转移给 ${v + 1}号「${s.name}」（${roleName(s.role)}${s.alive ? '' : '·已死'}）${saved ? '，无人死亡' : ''}`,
@@ -4452,15 +4563,14 @@ const NIGHT_STEPS = {
   poisoner(room, idx) {
     const s = room.seats[idx];
     if (s.role === 'poisoner' && s.nightTargets.length === 1) {
-      room.poisoned = s.nightTargets[0];
-      room.poisonedBy = idx;
+      setPoisonerPoison(room, idx, s.nightTargets[0]);
     }
     return null;
   },
   monk(room, idx) {
     const s = room.seats[idx];
     const t = s.nightTargets[0];
-    if (s.role === 'monk' && isHealthy(room, idx) && t != null && t !== idx) room.monkProtected = t;
+    if (s.role === 'monk' && isHealthy(room, idx) && t != null && t !== idx) setMonkProtection(room, idx, t);
     return null;
   },
   imp: impDecision,
@@ -4474,7 +4584,7 @@ const NIGHT_STEPS = {
   undertaker: undertakerDecision,
   butler(room, idx) {
     const s = room.seats[idx];
-    if (s.nightTargets.length === 1) s.masterSeat = s.nightTargets[0];
+    if (s.nightTargets.length === 1) setMaster(room, idx, s.nightTargets[0]);
     return null;
   },
   spy(room, idx) {
@@ -4735,7 +4845,7 @@ function sanitizeRoomForViewer(room, viewerToken) {
       nightDone: room.phase !== 'night' || isStoryteller || i === mySeat ? s.nightDone : null,
       dayEndReady: s.dayEndReady,
       slayerUsed: Boolean(s.slayerUsed),
-      masterSeat: (i === mySeat || isStoryteller) ? s.masterSeat : null,
+      masterSeat: (i === mySeat || isStoryteller) ? masterOf(room, i) : null,
       role: shownKey,
       roleName,
       roleTeam: roleMeta ? roleMeta[1] : null,
@@ -4788,10 +4898,10 @@ function sanitizeRoomForViewer(room, viewerToken) {
       : null,
     grimoire: isStoryteller
       ? {
-          redHerring: room.redHerring,
+          redHerring: redHerringSeat(room),
           poisoned: poisonedSeat(room),
-          stPoison: room.stPoison ?? null,
-          monkProtected: room.monkProtected,
+          stPoison: stPoisonSeat(room),
+          monkProtected: protectedSeat(room),
           bluffs: room.bluffs || []
         }
       : null,
@@ -5052,7 +5162,7 @@ async function createCloudSnapshot(room) {
     const tok = s.playerToken;
     return JSON.stringify({
       role: appRole || null,
-      masterSeat: s.masterSeat ?? null,
+      masterSeat: masterOf(room, i),
       nightTargets: s.nightTargets || [],
       nightNeed: s.alive && appRole && !room.night ? getNightRequiredCount(appRole, room.day) : 0,
       nightDone: Boolean(s.nightDone),
@@ -5094,13 +5204,13 @@ async function createCloudSnapshot(room) {
     storyteller: room.storyteller ? { name: room.storyteller.name, fp: stFp, isHost: Boolean(stToken && stToken === room.hostToken) } : null,
     sealedGrimoire: stToken
       ? await sealText(JSON.stringify({
-          redHerring: room.redHerring,
+          redHerring: redHerringSeat(room),
           poisoned: poisonedSeat(room),
-          stPoison: room.stPoison ?? null,
-          monkProtected: room.monkProtected,
+          stPoison: stPoisonSeat(room),
+          monkProtected: protectedSeat(room),
           bluffs: room.bluffs || [],
           view: buildStorytellerView(room),
-          seats: room.seats.map(s => ({ role: s.role, drunkAs: s.drunkAs || null, masterSeat: s.masterSeat ?? null, nightTargets: s.nightTargets || [], alive: s.alive, nightDone: Boolean(s.nightDone) })),
+          seats: room.seats.map(s => ({ role: s.role, drunkAs: s.drunkAs || null, masterSeat: masterOf(room, s.index), nightTargets: s.nightTargets || [], alive: s.alive, nightDone: Boolean(s.nightDone) })),
           logs: room.logs.filter(l => !isPublicLog(l)).slice(-90).map(logEntry)
         }), stToken)
       : '',

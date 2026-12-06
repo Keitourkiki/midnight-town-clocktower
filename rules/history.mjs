@@ -7,6 +7,7 @@ import { clockNow } from '../core/clock.mjs';
 import { KNOWLEDGE } from '../editions/tb/knowledge.mjs';
 import { ROLES } from '../editions/tb/roles.mjs';
 import { roleAlign, roleTeam } from './registry.mjs';
+import { redHerringSeat } from './reminders.mjs';
 import { findSeatByToken, isStorytellerToken } from './room.mjs';
 import { getBaseSetup } from './setup-counts.mjs';
 
@@ -131,7 +132,7 @@ export function buildGameRecord(room) {
     })),
     setup: {
       roles,
-      redHerring: room.redHerring,
+      redHerring: redHerringSeat(room),
       bluffKeys: room.bluffKeys,
       ...(room.setupSummary || {})
     },

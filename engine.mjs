@@ -2,6 +2,7 @@
 // 这里只做转发，导出名字与 v1 相同。服务端与浏览器共用。
 export { getNightRequiredCount } from './editions/tb/night.mjs';
 export { isHealthy } from './rules/status.mjs';
+export { reminders, stPoisonSeat, protectedSeat, redHerringSeat, masterOf } from './rules/reminders.mjs';
 export { getApparentRole, getTrueRoleDisplayName } from './rules/seats.mjs';
 export { randomCode, secureCode } from './rules/random.mjs';
 export { addLog } from './rules/log.mjs';

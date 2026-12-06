@@ -9,6 +9,7 @@ import { isStandardSetup, mergeClientHistory, seatInfoOf } from './history.mjs';
 import { addLog, pushStLog } from './log.mjs';
 import { setupNight } from './night.mjs';
 import { resolvePreset } from './presets.mjs';
+import { setRedHerring } from './reminders.mjs';
 import { roleAlign, roleName, roleTeam } from './registry.mjs';
 import { BOT_NAMES, findSeatByToken, isStorytellerToken } from './room.mjs';
 import { getApparentRole } from './seats.mjs';
@@ -35,15 +36,15 @@ export function startGameState(room, { playerToken, clientHistory }) {
       s.name = BOT_NAMES[i] || `旅人${i + 1}`;
     }
     Object.assign(s, {
-      ready: true, alive: true, ghostVote: true, role: null, drunkAs: null, masterSeat: null,
+      ready: true, alive: true, ghostVote: true, role: null, drunkAs: null,
       virginUsed: false, slayerUsed: false, slayerHit: false, nightDone: false, nightTargets: [], dayEndReady: false
     });
   });
   Object.assign(room, {
-    review: null, winner: null, day: 0, poisoned: null, monkProtected: null, lastExecutedSeat: null,
-    nominated: [], nominators: [], voteState: null, onTheBlock: null, redHerring: null, bluffs: [], bluffKeys: [],
+    review: null, winner: null, day: 0, reminders: [], lastExecutedSeat: null,
+    nominated: [], nominators: [], voteState: null, onTheBlock: null, bluffs: [], bluffKeys: [],
     ledger: [], stLog: [], stPending: null, night: null, setupDraft: null, setupSummary: null, setupRoles: null,
-    forecasts: [], coverWorld: null, feedback: {}, recordId: null, poisonedBy: null, stPoison: null, joinRequests: [], midGameHost: false,
+    forecasts: [], coverWorld: null, feedback: {}, recordId: null, joinRequests: [], midGameHost: false,
     grimoireSeen: room.storyteller ? [room.storyteller.playerToken] : [],
     seatHistory: Object.fromEntries(room.seats.filter(s => s.occupantType === 'human').map(s => [s.playerToken, s.index])),
     startedAt: clockNow(),
@@ -122,7 +123,7 @@ export function applySetupPlan(room, plan, by) {
     s.role = plan.roles[i];
     s.drunkAs = s.role === 'drunk' ? plan.drunkAs : null;
   });
-  room.redHerring = plan.redHerring ?? null;
+  setRedHerring(room, plan.redHerring ?? null);
   room.bluffKeys = [...(plan.bluffKeys || [])];
   room.bluffs = room.bluffKeys.map(roleName);
   room.setupSummary = {

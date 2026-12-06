@@ -5,9 +5,9 @@ import { getNightRequiredCount } from '../editions/tb/night.mjs';
 import { ROLES } from '../editions/tb/roles.mjs';
 import { historyKey } from './history.mjs';
 import { roleName } from './registry.mjs';
+import { masterOf, poisonedSeat, protectedSeat, redHerringSeat, stPoisonSeat } from './reminders.mjs';
 import { findSeatByToken, isStorytellerToken } from './room.mjs';
 import { getApparentRole, getTrueRoleDisplayName } from './seats.mjs';
-import { poisonedSeat } from './status.mjs';
 
 export function buildStorytellerView(room) {
   const draft = room.setupDraft;
@@ -113,7 +113,7 @@ export function sanitizeRoomForViewer(room, viewerToken) {
       nightDone: room.phase !== 'night' || isStoryteller || i === mySeat ? s.nightDone : null,
       dayEndReady: s.dayEndReady,
       slayerUsed: Boolean(s.slayerUsed),
-      masterSeat: (i === mySeat || isStoryteller) ? s.masterSeat : null,
+      masterSeat: (i === mySeat || isStoryteller) ? masterOf(room, i) : null,
       role: shownKey,
       roleName,
       roleTeam: roleMeta ? roleMeta[1] : null,
@@ -166,10 +166,10 @@ export function sanitizeRoomForViewer(room, viewerToken) {
       : null,
     grimoire: isStoryteller
       ? {
-          redHerring: room.redHerring,
+          redHerring: redHerringSeat(room),
           poisoned: poisonedSeat(room),
-          stPoison: room.stPoison ?? null,
-          monkProtected: room.monkProtected,
+          stPoison: stPoisonSeat(room),
+          monkProtected: protectedSeat(room),
           bluffs: room.bluffs || []
         }
       : null,

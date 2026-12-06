@@ -6,6 +6,7 @@
 // 说书人用魔典工具改身份、复活、手动下毒时，这些变化不进账本，无法重建，整局跳过（返回 skipped）。
 
 import { ROLES, roleTeam, roleAlign } from '../../core.mjs';
+import { redHerringSeat } from '../../engine.mjs';
 
 const NAME_TO_KEY = Object.fromEntries(Object.entries(ROLES).map(([k, v]) => [v[0], k]));
 const PAIR_TEAM = { pair_tf: 'townsfolk', pair_out: 'outsider', pair_min: 'minion' };
@@ -87,7 +88,7 @@ export function auditLedger(room) {
       if (!sums(nb.map(i => evilOptions(day, i))).has(ev.n)) bad(e, 'empath', `${ev.n} 名邪恶不在可能的取值里`);
     } else if (ev.k === 'ft') {
       const pair = [ev.a, ev.b];
-      const yesForSure = pair.some(x => roleOf(x) === 'imp' || x === room.redHerring);
+      const yesForSure = pair.some(x => roleOf(x) === 'imp' || x === redHerringSeat(room));
       const yesPossible = yesForSure || pair.some(x => roleOf(x) === 'recluse' && canReg(day, x));
       if (ev.yes && !yesPossible) bad(e, 'ft', '两人都不可能被当作恶魔，却得到"是"');
       if (!ev.yes && yesForSure) bad(e, 'ft', '两人中有恶魔或红鲱鱼，却得到"否"');

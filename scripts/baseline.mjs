@@ -1,18 +1,23 @@
-// 基线报表：用带种子的自对局给当前版本拍一张"体检照"，供之后每个算法改动做配对比较。
+// 基线报表：用带种子的自对局给当前版本拍一张"体检照"，之后每个算法改动都和它逐局配对比较。
 //
-//   node scripts/baseline.mjs                         # 默认：5/7/10/13 人 × 4 种风格 × 每格 300 局，种子 v1，另跑 1650 局校准
-//   node scripts/baseline.mjs --games 100 --calibrate 0 --out docs/baseline/试跑
+//   node scripts/baseline.mjs                                   # 5/7/10/13 人 × 4 种风格 × 每格每个种子 300 局，另跑 1650 局校准
+//   node scripts/baseline.mjs --seeds v1,v1b,v1c --out docs/baseline/tb-v1
+//   node scripts/baseline.mjs --compare docs/baseline/tb-v1.json   # 用同样的种子跑当前代码，与旧报表逐局配对比较
+//   node scripts/baseline.mjs --perf                            # 只测单次裁定耗时（请在机器空闲时单独运行）
 //
-// 第 g 局的种子 = 种子:人数:g，同一份代码重跑结果完全相同；换一个版本用同一个种子，就是逐局配对的比较。
-// 输出 <out>.json（全部数字）与 <out>.md（表格）。数字只反映"简单档"模拟玩家，不代表真人桌。
+// 第 g 局的种子 = 种子:人数:g。引擎四条随机流与模拟玩家各用独立种子（见 simulate.mjs 的 seedGame）。
+// 报表保存每一局的结果，比较时不需要再跑旧代码。数字只反映"简单档"模拟玩家，不代表真人桌。
 
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { spawnSync } from 'node:child_process';
+import crypto from 'node:crypto';
+import { spawnSync, execFileSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
-import { playGameSafe, warmSetupBaselines } from './simulate.mjs';
-import { setRandomSource, seededRandom } from '../core.mjs';
+import { playGameSafe, warmSetupBaselines, seedGame, unseedGame } from './simulate.mjs';
+import { auditLedger } from './lib/oracle-tb.mjs';
+import { seededRandom } from '../core.mjs';
+import { setDecisionProbe, ST_MODES } from '../storyteller.mjs';
 import { KNOWLEDGE } from '../knowledge.mjs';
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
@@ -20,18 +25,14 @@ const arg = (k, d = null) => {
   const i = process.argv.indexOf(`--${k}`);
   return i === -1 ? d : process.argv[i + 1];
 };
-const games = Number(arg('games', 300));
-const seed = arg('seed', 'v1');
-const sizes = String(arg('sizes', '5,7,10,13')).split(',').map(Number);
-const modes = String(arg('modes', 'random,balanced,newbie,hard')).split(',');
-const calN = Number(arg('calibrate', 1650));
-const out = path.resolve(ROOT, arg('out', 'docs/baseline/tb-v1'));
-const intensity = Number(arg('intensity', 0.7));
-
+const flag = k => process.argv.includes(`--${k}`);
 const mean = xs => (xs.length ? xs.reduce((a, b) => a + b, 0) / xs.length : null);
 const r3 = x => (x == null ? null : Math.round(x * 1000) / 1000);
 const r4 = x => (x == null || !Number.isFinite(Number(x)) ? null : Math.round(Number(x) * 10000) / 10000);
 const pct = x => (x == null ? '—' : `${Math.round(x * 100)}%`);
+const pp = x => (x == null ? '—' : `${x >= 0 ? '+' : ''}${(x * 100).toFixed(1)}`);
+const TARGETS = Object.fromEntries(Object.entries(ST_MODES).map(([k, v]) => [k, v.target]));
+
 function wilson(k, n, z = 1.96) {
   if (!n) return [null, null];
   const p = k / n;
@@ -41,108 +42,270 @@ function wilson(k, n, z = 1.96) {
   return [r3(c - h), r3(c + h)];
 }
 
+function gitInfo() {
+  try {
+    return {
+      commit: execFileSync('git', ['rev-parse', 'HEAD'], { cwd: ROOT, encoding: 'utf8' }).trim(),
+      dirty: execFileSync('git', ['status', '--porcelain', '--', '*.mjs'], { cwd: ROOT, encoding: 'utf8' }).trim().length > 0
+    };
+  } catch {
+    return { commit: null, dirty: null };
+  }
+}
+const machine = () => ({ cpu: os.cpus()[0]?.model || '?', cores: os.cpus().length, os: `${os.type()} ${os.release()}`, node: process.version });
+
+/** 跑一格：返回逐局结果。 */
+function runCell(players, mode, seeds, games, intensity) {
+  const out = [];
+  for (const seed of seeds) {
+    for (let g = 0; g < games; g++) {
+      seedGame(`${seed}:${players}:${g}`);
+      let r;
+      try {
+        r = playGameSafe({ players, mode, intensity });
+      } finally {
+        unseedGame();
+      }
+      if (!r) { out.push({ seed, g, stalled: 1 }); continue; }
+      const audit = auditLedger(r.room);
+      const st = (r.room.stLog || []).filter(d => d.title !== '开局配板与发身份');
+      out.push({
+        seed, g, stalled: 0,
+        y: r.goodWin ? 1 : 0,
+        days: r.days,
+        setupP: r.setupP,
+        setup: crypto.createHash('sha256').update((r.room.setupRoles || []).join(',')).digest('hex').slice(0, 8),
+        day1: r.forecasts.find(f => f.day === 1)?.p ?? null,
+        brier: mean(r.forecasts.map(f => (f.p - (r.goodWin ? 1 : 0)) ** 2)), // 每局等权
+        branching: st.filter(d => (d.options || 0) > 1).length,
+        checked: audit.checked,
+        violations: audit.violations.length
+      });
+    }
+  }
+  return out;
+}
+
+function summarizeCell(players, mode, rows) {
+  const fin = rows.filter(r => !r.stalled);
+  const wins = fin.filter(r => r.y).length;
+  const rate = fin.length ? wins / fin.length : null;
+  const day1 = mean(fin.map(r => r.day1).filter(x => x != null));
+  const target = TARGETS[mode] ?? null;
+  return {
+    players, mode, target, games: rows.length, finished: fin.length, stalled: rows.length - fin.length,
+    goodWins: wins, goodRate: r3(rate), ci95: wilson(wins, fin.length),
+    balanceError: target == null || rate == null ? null : r3(Math.abs(rate - target)),
+    avgDays: r3(mean(fin.map(r => r.days))),
+    setupP: r3(mean(fin.map(r => r.setupP).filter(x => x != null))),
+    day1Forecast: r3(day1),
+    day1Bias: day1 == null || rate == null ? null : r3(day1 - rate),
+    brier: r4(mean(fin.map(r => r.brier).filter(x => x != null))),
+    branchingPerGame: r3(mean(fin.map(r => r.branching))),
+    oracleChecked: fin.reduce((a, r) => a + r.checked, 0),
+    oracleViolations: fin.reduce((a, r) => a + r.violations, 0),
+    // 逐局结果（列式存储）：配对比较用。
+    perGame: {
+      key: rows.map(r => `${r.seed}:${r.g}`),
+      y: rows.map(r => (r.stalled ? 's' : String(r.y))).join(''),
+      days: rows.map(r => r.days ?? null),
+      day1: rows.map(r => (r.day1 == null ? null : r3(r.day1))),
+      setup: rows.map(r => r.setup ?? null)
+    }
+  };
+}
+
+// ── 配对比较 ──
+// 每一格用同一批种子比较两个版本。"变差"= 平衡误差 |善良胜率 − 目标| 变大。
+// 单格：配对 bootstrap 估计"变差"的单侧 p 值，12 个有目标的格子做 Holm 校正，α = 0.05。
+// 合并：所有有目标的格子平衡误差变化的平均值，配对 bootstrap 95% 上界不超过 margin（默认 2 个百分点）。
+function compareReports(oldR, newR, { alpha = 0.05, margin = 0.02, reps = 4000 } = {}) {
+  const rand = seededRandom('baseline-compare');
+  const cells = [];
+  for (const nc of newR.cells) {
+    const oc = oldR.cells.find(c => c.players === nc.players && c.mode === nc.mode);
+    if (!oc) continue;
+    const pairs = [];
+    nc.perGame.key.forEach((k, i) => {
+      const j = oc.perGame.key.indexOf(k);
+      const a = oc.perGame.y[j];
+      const b = nc.perGame.y[i];
+      if (j !== -1 && a !== 's' && b !== 's') pairs.push([Number(a), Number(b), oc.perGame.setup[j] === nc.perGame.setup[i]]);
+    });
+    const n = pairs.length;
+    const tau = nc.target;
+    const rate = (xs, k) => xs.reduce((s, p) => s + p[k], 0) / xs.length;
+    const err = (xs, k) => (tau == null ? null : Math.abs(rate(xs, k) - tau));
+    const dErr = tau == null ? null : err(pairs, 1) - err(pairs, 0);
+    let worseP = null;
+    const boot = [];
+    if (n && tau != null) {
+      let le = 0;
+      for (let r = 0; r < reps; r++) {
+        const s = Array.from({ length: n }, () => pairs[Math.floor(rand() * n)]);
+        const d = err(s, 1) - err(s, 0);
+        boot.push(d);
+        if (d <= 0) le++;
+      }
+      worseP = (le + 1) / (reps + 1); // "其实没有变差"的单侧 p 值：越小越说明真的变差了
+    }
+    cells.push({
+      players: nc.players, mode: nc.mode, n,
+      sameSetup: n ? r3(pairs.filter(p => p[2]).length / n) : null,
+      sameOutcome: n ? r3(pairs.filter(p => p[0] === p[1]).length / n) : null,
+      oldRate: n ? r3(rate(pairs, 0)) : null, newRate: n ? r3(rate(pairs, 1)) : null,
+      dErr: r4(dErr), worseP: r4(worseP), boot
+    });
+  }
+  const styled = cells.filter(c => c.worseP != null).sort((a, b) => a.worseP - b.worseP);
+  styled.forEach((c, i) => { c.holm = r4(Math.min(1, c.worseP * (styled.length - i))); });
+  for (let i = 1; i < styled.length; i++) styled[i].holm = Math.max(styled[i].holm, styled[i - 1].holm);
+  const worse = styled.filter(c => c.holm < alpha);
+  const pooledBoot = styled.length ? styled[0].boot.map((_, r) => mean(styled.map(c => c.boot[r]))) : [];
+  pooledBoot.sort((a, b) => a - b);
+  const pooled = styled.length ? mean(styled.map(c => c.dErr)) : null;
+  const upper = pooledBoot.length ? pooledBoot[Math.floor(0.975 * pooledBoot.length)] : null;
+  for (const c of cells) delete c.boot;
+  return {
+    alpha, margin, cells, pooledDErr: r4(pooled), pooledUpper95: r4(upper),
+    pass: !worse.length && (upper == null || upper <= margin),
+    worseCells: worse.map(c => `${c.players} 人 ${c.mode}`)
+  };
+}
+
+// ── 单次裁定耗时 ──
+function perfRun({ sizes, games, reps, seed }) {
+  const ms = new Map(sizes.map(n => [n, []]));
+  let current = null;
+  setDecisionProbe(x => current?.push(x.ms));
+  try {
+    for (let w = 0; w < 30; w++) { seedGame(`perf-warm:${w}`); try { playGameSafe({ players: 7 + (w % 7), mode: 'balanced' }); } finally { unseedGame(); } }
+    for (let r = 0; r < reps; r++) {
+      for (const players of sizes) {
+        current = ms.get(players);
+        for (let g = 0; g < games; g++) {
+          seedGame(`${seed}:perf:${players}:${g}`);
+          try { playGameSafe({ players, mode: 'balanced' }); } finally { unseedGame(); }
+        }
+      }
+    }
+  } finally {
+    setDecisionProbe(null);
+  }
+  const q = (xs, p) => (xs.length ? xs[Math.min(xs.length - 1, Math.floor(p * xs.length))] : null);
+  return sizes.map(players => {
+    const xs = ms.get(players).sort((a, b) => a - b);
+    return { players, decisions: xs.length, p50: r3(q(xs, 0.5)), p95: r3(q(xs, 0.95)), max: r3(xs.at(-1) ?? null) };
+  });
+}
+
+// ───────────────────────── 入口 ─────────────────────────
+
+const games = Number(arg('games', 300));
+const seeds = String(arg('seeds', arg('seed', 'v1'))).split(',');
+const sizes = String(arg('sizes', '5,7,10,13')).split(',').map(Number);
+const modes = String(arg('modes', 'random,balanced,newbie,hard')).split(',');
+const calN = Number(arg('calibrate', 1650));
+const intensity = Number(arg('intensity', 0.7));
+
+if (flag('perf')) {
+  const out = path.resolve(ROOT, arg('out', 'docs/baseline/tb-v1-perf'));
+  const t0 = Date.now();
+  const rows = perfRun({ sizes: String(arg('sizes', '5,7,10,13,15')).split(',').map(Number), games: Number(arg('games', 12)), reps: Number(arg('reps', 3)), seed: seeds[0] });
+  const report = { generatedAt: new Date().toISOString(), ...gitInfo(), machine: machine(), knowledge: KNOWLEDGE.version, rows, seconds: Math.round((Date.now() - t0) / 1000) };
+  fs.mkdirSync(path.dirname(out), { recursive: true });
+  fs.writeFileSync(`${out}.json`, JSON.stringify(report, null, 2) + '\n');
+  for (const r of rows) console.log(`${String(r.players).padStart(2)} 人：${r.decisions} 次裁定，p50 ${r.p50} ms，p95 ${r.p95} ms，最长 ${r.max} ms`);
+  console.log(`已写入 ${path.relative(ROOT, out)}.json（${machine().cpu}）`);
+  process.exit(0);
+}
+
+const oldFile = arg('compare');
+const oldReport = oldFile ? JSON.parse(fs.readFileSync(path.resolve(ROOT, oldFile), 'utf8')) : null;
+const useSeeds = oldReport ? oldReport.seeds : seeds;
+const useGames = oldReport ? oldReport.games : games;
+const useSizes = oldReport ? [...new Set(oldReport.cells.map(c => c.players))] : sizes;
+const useModes = oldReport ? [...new Set(oldReport.cells.map(c => c.mode))] : modes;
+
 warmSetupBaselines();
 const t0 = Date.now();
 const cells = [];
-for (const players of sizes) {
-  for (const mode of modes) {
-    const res = [];
-    let stalled = 0;
-    let ms = 0;
-    for (let g = 0; g < games; g++) {
-      setRandomSource(seededRandom(`${seed}:${players}:${g}`));
-      const t = performance.now();
-      const r = playGameSafe({ players, mode, intensity });
-      ms += performance.now() - t;
-      if (!r) { stalled++; continue; }
-      const y = r.goodWin ? 1 : 0;
-      const ledger = r.room.ledger || [];
-      res.push({
-        y,
-        days: r.days,
-        setupP: r.setupP,
-        day1: r.forecasts.find(f => f.day === 1)?.p ?? null,
-        brier: r.forecasts.map(f => (f.p - y) ** 2),
-        decisions: (r.room.stLog || []).filter(d => d.title !== '开局配板与发身份').length,
-        branching: (r.room.stLog || []).filter(d => d.title !== '开局配板与发身份' && (d.options || 0) > 1).length,
-        illegal: ledger.filter(e => e.t === 'info' && !e.custom && e.healthy && e.truthful === false).length,
-        healthyInfo: ledger.filter(e => e.t === 'info' && !e.custom && e.healthy).length
-      });
-    }
-    setRandomSource(null);
-    const wins = res.filter(x => x.y).length;
-    const cell = {
-      players, mode, games, finished: res.length, stalled,
-      goodWins: wins,
-      goodRate: r3(wins / Math.max(1, res.length)),
-      ci95: wilson(wins, res.length),
-      avgDays: r3(mean(res.map(x => x.days))),
-      setupP: r3(mean(res.map(x => x.setupP).filter(x => x != null))),
-      day1Forecast: r3(mean(res.map(x => x.day1).filter(x => x != null))),
-      day1Bias: null,
-      brier: r3(mean(res.flatMap(x => x.brier))),
-      decisionsPerGame: r3(mean(res.map(x => x.decisions))),
-      branchingPerGame: r3(mean(res.map(x => x.branching))),
-      msPerGame: r3(ms / games),
-      healthyInfo: res.reduce((a, x) => a + x.healthyInfo, 0),
-      illegalHealthyInfo: res.reduce((a, x) => a + x.illegal, 0)
-    };
-    cell.day1Bias = cell.day1Forecast == null ? null : r3(cell.day1Forecast - cell.goodRate);
-    cells.push(cell);
-    console.log(`${String(players).padStart(2)} 人 ${mode.padEnd(8)} 善良 ${pct(cell.goodRate)} [${pct(cell.ci95[0])}, ${pct(cell.ci95[1])}]  第一天预测 ${pct(cell.day1Forecast)}  僵局 ${stalled}  ${cell.msPerGame.toFixed(0)} ms/局  ${cell.branchingPerGame} 次分歧裁定/局`);
+for (const players of useSizes) {
+  for (const mode of useModes) {
+    const c = summarizeCell(players, mode, runCell(players, mode, useSeeds, useGames, intensity));
+    cells.push(c);
+    console.log(`${String(players).padStart(2)} 人 ${mode.padEnd(8)} 善良 ${pct(c.goodRate)} [${pct(c.ci95[0])}, ${pct(c.ci95[1])}]  第一天预测 ${pct(c.day1Forecast)}  僵局 ${c.stalled}  合法性违规 ${c.oracleViolations}/${c.oracleChecked}`);
   }
 }
-const simSeconds = (Date.now() - t0) / 1000;
+const simSeconds = Math.round((Date.now() - t0) / 1000);
+
+if (oldReport) {
+  const cmp = compareReports(oldReport, { cells });
+  console.log(`\n与 ${oldFile} 逐局配对比较（Holm 校正 α=${cmp.alpha}，合并上界 ≤ ${pp(cmp.margin)} 个百分点）：`);
+  for (const c of cmp.cells) {
+    console.log(`  ${String(c.players).padStart(2)} 人 ${c.mode.padEnd(8)} ${pct(c.oldRate)} → ${pct(c.newRate)}  平衡误差 ${pp(c.dErr)}  配板相同 ${pct(c.sameSetup)}  结局相同 ${pct(c.sameOutcome)}${c.holm != null ? `  Holm p=${c.holm}` : ''}`);
+  }
+  console.log(`  合并：平衡误差平均变化 ${pp(cmp.pooledDErr)}，95% 上界 ${pp(cmp.pooledUpper95)}`);
+  const violations = cells.reduce((a, c) => a + c.oracleViolations, 0);
+  console.log(cmp.pass && !violations ? '结论：通过（没有统计上显著变差的格子，合并变化在容差内，合法性零违规）'
+    : `结论：不通过${cmp.worseCells.length ? `（显著变差：${cmp.worseCells.join('、')}）` : ''}${cmp.pooledUpper95 > cmp.margin ? `（合并变化的 95% 上界 ${pp(cmp.pooledUpper95)} 超过容差 ${pp(cmp.margin)}：确实变差，或局数不够）` : ''}${violations ? `（合法性违规 ${violations} 条）` : ''}`);
+  process.exit(cmp.pass && !violations ? 0 : 1);
+}
 
 let calibration = null;
+let calFailed = false;
 if (calN > 0) {
-  console.log(`\n校准：自对局 ${calN} 局（种子 ${seed}）…`);
+  console.log(`\n校准：自对局 ${calN} 局（种子 ${seeds[0]}）…`);
   const tmp = path.join(os.tmpdir(), `mt-baseline-cal-${process.pid}.json`);
   const t1 = Date.now();
-  const r = spawnSync(process.execPath, [path.join(ROOT, 'scripts', 'calibrate.mjs'), '--sim', String(calN), '--seed', seed, '--out', tmp], { encoding: 'utf8', maxBuffer: 64 * 1024 * 1024 });
+  const r = spawnSync(process.execPath, [path.join(ROOT, 'scripts', 'calibrate.mjs'), '--sim', String(calN), '--seed', seeds[0], '--out', tmp], { encoding: 'utf8', maxBuffer: 64 * 1024 * 1024 });
   if (r.status === 0 && fs.existsSync(tmp)) {
     const s = JSON.parse(fs.readFileSync(tmp, 'utf8'));
     fs.rmSync(tmp, { force: true });
-    calibration = { games: calN, seconds: Math.round((Date.now() - t1) / 1000), cvBrierCurrent: r4(s.cvBrier?.current), cvBrierRefit: r4(s.cvBrier?.fitted), refitCoef: s.WIN_COEF || null };
+    calibration = { games: calN, seed: seeds[0], seconds: Math.round((Date.now() - t1) / 1000), cvBrierCurrent: r4(s.cvBrier?.current), cvBrierRefit: r4(s.cvBrier?.fitted), cvBrierDiffCI: s.cvBrier?.diffCI || null, refitCoef: s.WIN_COEF || null };
     console.log(`  按整局分组的 5 折交叉验证 Brier：当前系数 ${calibration.cvBrierCurrent} → 重新拟合 ${calibration.cvBrierRefit}`);
   } else {
+    calFailed = true;
     console.log(`  校准失败：${(r.stderr || '').slice(-400)}`);
   }
 }
 
+const out = path.resolve(ROOT, arg('out', 'docs/baseline/tb-v1'));
 const report = {
-  generatedAt: new Date().toISOString(),
-  node: process.version,
-  knowledge: KNOWLEDGE.version,
-  seed, games, intensity, simulator: 'simple',
-  simSeconds: Math.round(simSeconds),
-  cells,
-  calibration
+  generatedAt: new Date().toISOString(), ...gitInfo(), machine: machine(), knowledge: KNOWLEDGE.version,
+  seeds, games, intensity, simulator: 'simple', simSeconds, cells, calibration
 };
 fs.mkdirSync(path.dirname(out), { recursive: true });
-fs.writeFileSync(`${out}.json`, JSON.stringify(report, null, 2) + '\n');
+fs.writeFileSync(`${out}.json`, JSON.stringify(report) + '\n');
 
 const md = [];
 md.push(`# 基线报表（${path.basename(out)}）`, '');
-md.push(`由 \`node scripts/baseline.mjs\` 生成：种子 \`${seed}\`，每格 ${games} 局，干预强度 ${intensity}，简单档模拟玩家（scripts/simulate.mjs），Node ${process.version}，知识库 ${KNOWLEDGE.version}。`);
-md.push('第 g 局的种子为 `种子:人数:g`。数字只反映模拟玩家，不代表真人桌。', '');
+md.push(`由 \`node scripts/baseline.mjs\` 生成：提交 \`${(report.commit || '?').slice(0, 8)}\`${report.dirty ? '（有未提交改动）' : ''}，种子 \`${seeds.join('、')}\`，每格每个种子 ${games} 局（每格共 ${games * seeds.length} 局），干预强度 ${intensity}，简单档模拟玩家，知识库 ${KNOWLEDGE.version}。`);
+md.push('第 g 局的种子为 `种子:人数:g`，引擎四条随机流与模拟玩家各用独立种子。逐局结果在同名 .json 里，`--compare` 用它做配对比较。数字只反映模拟玩家，不代表真人桌。', '');
 md.push('## 善良胜率（95% Wilson 区间）', '');
 md.push(`| 人数 | ${modes.join(' | ')} |`, `|---|${modes.map(() => '---').join('|')}|`);
-for (const players of sizes) {
-  md.push(`| ${players} | ${modes.map(m => { const c = cells.find(x => x.players === players && x.mode === m); return `${pct(c.goodRate)}（${pct(c.ci95[0])}–${pct(c.ci95[1])}）`; }).join(' | ')} |`);
+for (const players of sizes) md.push(`| ${players} | ${modes.map(m => { const c = cells.find(x => x.players === players && x.mode === m); return `${pct(c.goodRate)}（${pct(c.ci95[0])}–${pct(c.ci95[1])}）`; }).join(' | ')} |`);
+md.push('', '## 每个种子单独看（善良胜率）', '');
+md.push(`| 人数 | 风格 | ${seeds.join(' | ')} |`, `|---|---|${seeds.map(() => '---').join('|')}|`);
+for (const c of cells) {
+  const bySeed = seeds.map(s => {
+    const idx = c.perGame.key.map((k, i) => (k.startsWith(`${s}:`) ? i : -1)).filter(i => i !== -1);
+    const ys = idx.map(i => c.perGame.y[i]).filter(y => y !== 's');
+    return pct(ys.length ? ys.filter(y => y === '1').length / ys.length : null);
+  });
+  md.push(`| ${c.players} | ${c.mode} | ${bySeed.join(' | ')} |`);
 }
 md.push('', '## 第一天白天的平均预测与实际（偏差 = 预测 − 实际）', '');
 md.push(`| 人数 | ${modes.join(' | ')} |`, `|---|${modes.map(() => '---').join('|')}|`);
-for (const players of sizes) {
-  md.push(`| ${players} | ${modes.map(m => { const c = cells.find(x => x.players === players && x.mode === m); return `${pct(c.day1Forecast)} / ${pct(c.goodRate)}（${c.day1Bias >= 0 ? '+' : ''}${Math.round(c.day1Bias * 100)}）`; }).join(' | ')} |`);
-}
+for (const players of sizes) md.push(`| ${players} | ${modes.map(m => { const c = cells.find(x => x.players === players && x.mode === m); return `${pct(c.day1Forecast)} / ${pct(c.goodRate)}（${pp(c.day1Bias)}）`; }).join(' | ')} |`);
 md.push('', '## 其他', '');
-md.push('| 人数 | 风格 | 打完 / 僵局 | 平均天数 | 开局估计 | 白天预测 Brier | 分歧裁定 / 局 | 毫秒 / 局 | 健康信息 / 其中非法 |', '|---|---|---|---|---|---|---|---|---|');
-for (const c of cells) md.push(`| ${c.players} | ${c.mode} | ${c.finished} / ${c.stalled} | ${c.avgDays} | ${pct(c.setupP)} | ${c.brier} | ${c.branchingPerGame} | ${Math.round(c.msPerGame)} | ${c.healthyInfo} / ${c.illegalHealthyInfo} |`);
+md.push('| 人数 | 风格 | 打完 / 僵局 | 平均天数 | 开局估计 | 白天预测 Brier（每局等权） | 分歧裁定 / 局 | 独立合法性检查：违规 / 检查条数 |', '|---|---|---|---|---|---|---|---|');
+for (const c of cells) md.push(`| ${c.players} | ${c.mode} | ${c.finished} / ${c.stalled} | ${c.avgDays} | ${pct(c.setupP)} | ${c.brier} | ${c.branchingPerGame} | ${c.oracleViolations} / ${c.oracleChecked} |`);
 if (calibration) {
   md.push('', '## 胜率模型', '');
-  md.push(`\`calibrate --sim ${calibration.games} --seed ${seed}\`：按整局分组的 5 折交叉验证 Brier，当前系数 ${calibration.cvBrierCurrent}，重新拟合 ${calibration.cvBrierRefit}（0.25 = 瞎猜）。`);
+  md.push(`\`calibrate --sim ${calibration.games} --seed ${calibration.seed}\`：按整局分组的 5 折交叉验证 Brier，当前系数 ${calibration.cvBrierCurrent}，重新拟合 ${calibration.cvBrierRefit}${calibration.cvBrierDiffCI ? `（重新拟合 − 当前的 95% 区间 ${calibration.cvBrierDiffCI.map(x => x.toFixed(4)).join(' ~ ')}）` : ''}。0.25 = 瞎猜。`);
 }
-md.push('', `自对局用时 ${Math.round(simSeconds)} 秒${calibration ? `，校准 ${calibration.seconds} 秒` : ''}。`, '');
+md.push('', `自对局用时 ${simSeconds} 秒${calibration ? `，校准 ${calibration.seconds} 秒` : ''}。单次裁定耗时见 \`--perf\` 的单独报表。`, '');
 fs.writeFileSync(`${out}.md`, md.join('\n'));
 console.log(`\n已写入 ${path.relative(ROOT, out)}.json / .md`);
+process.exit(calFailed ? 1 : 0);

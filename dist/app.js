@@ -1,5 +1,5 @@
 import { ROLES, ROLE_GROUPS, SETUP_TABLE, clampSeatCount, getBaseSetup, roleAlign } from './core.mjs';
-import { BOT_NAMES, SEAT_SYMBOLS, randomCode, createRoomState, applyAction, sanitizeRoomForViewer } from './engine.mjs';
+import { BOT_NAMES, SEAT_SYMBOLS, randomCode, secureCode, createRoomState, applyAction, sanitizeRoomForViewer } from './engine.mjs';
 import {
   createCloudSnapshot, decodeCloudSnapshotForViewer, cloudCryptoAvailable, MqttRoomBus,
   ensureCloudKeys, sealCommand, openCommand, keyFingerprint, cloudTopics
@@ -14,12 +14,12 @@ const myName = () => ($('playerName').value || '旅人').trim() || '旅人';
 const distText = n => { const d = getBaseSetup(n); return `${d.townsfolk}镇民 · ${d.outsider}外来 · ${d.minion}爪牙 · ${d.demon}恶魔`; };
 
 const TOKEN = (() => {
-  try { return sessionStorage.getItem('mt-token') || (sessionStorage.setItem('mt-token', 'p_' + randomCode(14)), sessionStorage.getItem('mt-token')); }
-  catch { return 'p_' + randomCode(14); }
+  try { return sessionStorage.getItem('mt-token') || (sessionStorage.setItem('mt-token', 'p_' + secureCode(14)), sessionStorage.getItem('mt-token')); }
+  catch { return 'p_' + secureCode(14); }
 })();
 // 长期匿名档案号：跨场次统计玩家水平（只用于发身份参考与对局记录，不含任何个人信息）。
 const PROFILE_ID = (() => {
-  try { return localStorage.getItem('mt-profile-id') || (localStorage.setItem('mt-profile-id', 'u' + randomCode(15)), localStorage.getItem('mt-profile-id')); }
+  try { return localStorage.getItem('mt-profile-id') || (localStorage.setItem('mt-profile-id', 'u' + secureCode(15)), localStorage.getItem('mt-profile-id')); }
   catch { return null; }
 })();
 const LS = 'midnight-town-room-';

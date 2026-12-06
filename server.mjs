@@ -9,8 +9,9 @@ import os from 'node:os';
 import crypto from 'node:crypto';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import {
-  randomCode, createRoomState, applyAction, sanitizeRoomForViewer, buildGameRecord, applyAdvisorResult, ensureRoomFields, releaseDawn, addLog
+  randomCode, secureCode, createRoomState, applyAction, sanitizeRoomForViewer, buildGameRecord, applyAdvisorResult, ensureRoomFields, releaseDawn, addLog
 } from './engine.mjs';
+import { clockNow } from './core.mjs';
 import { analyzeRoom } from './storyteller.mjs';
 import { createCloudSnapshot, MqttRoomBus, ensureCloudKeys, openCommand, cloudTopics } from './cloud.mjs';
 import { LlmClient, llmConfigFromEnv, publicLlmInfo, buildDecisionMessages, parseDecision, buildNarrationMessages, buildSummaryMessages } from './llm.mjs';
@@ -163,7 +164,7 @@ export async function createAppServer(options = {}) {
     clearTimeout(saveTimer);
     saveTimer = null;
     try {
-      const cutoff = Date.now() - 864e5;
+      const cutoff = clockNow() - 864e5;
       for (const [k, r] of rooms) if ((r.updatedAt || 0) < cutoff) rooms.delete(k);
       writeAtomic(ROOMS_FILE, JSON.stringify(Object.fromEntries(rooms)));
       writeAtomic(PROFILES_FILE, JSON.stringify(profiles));
@@ -269,7 +270,7 @@ export async function createAppServer(options = {}) {
   // 统一夜晚时长：引擎在 holdUntil 之前不会天亮，到点由这里放行。
   function scheduleDawn(room) {
     if (!room.night?.awaitDawn || dawnTimers.has(room.code)) return;
-    const ms = Math.max(0, (room.night.holdUntil || 0) - Date.now()) + 20;
+    const ms = Math.max(0, (room.night.holdUntil || 0) - clockNow()) + 20;
     const t = setTimeout(() => {
       dawnTimers.delete(room.code);
       if (rooms.get(room.code) !== room) return;
@@ -333,7 +334,7 @@ export async function createAppServer(options = {}) {
       throw new Error('解锁码错误');
     }
     room.llmUnlocked = true;
-    room.updatedAt = now;
+    room.updatedAt = clockNow();
   }
 
   function runAction(room, action, body, token) {
@@ -403,7 +404,7 @@ export async function createAppServer(options = {}) {
       .then(text => {
         if (!text || room.recordId !== id || !room.review) return;
         room.review.story = text.slice(0, 1200);
-        room.updatedAt = Date.now();
+        room.updatedAt = clockNow();
         broadcast(room);
       })
       .catch(e => log(`  ⚠ 大模型终局讲述失败：${e.message}`));
@@ -506,7 +507,7 @@ export async function createAppServer(options = {}) {
 
       if (p === '/api/rooms' && req.method === 'POST') {
         const b = await readBody(req);
-        const pt = String(b.playerToken || token || randomCode(16));
+        const pt = String(b.playerToken || token || secureCode(16));
         if (!limitCreateIp(ip) || !limitCreate(`${ip}|${pt}`)) return json(res, 429, { ok: false, error: '创建房间过于频繁，请稍后再试' });
         if (rooms.size >= cfg.maxRooms) return json(res, 503, { ok: false, error: '服务器房间已满，请稍后再试' });
         const custom = String(b.customCode || '').trim().toUpperCase().replace(/[^A-Z0-9_-]/g, '').slice(0, 10);

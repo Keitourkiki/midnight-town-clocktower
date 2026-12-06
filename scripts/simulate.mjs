@@ -3,14 +3,33 @@
 //
 //   node scripts/simulate.mjs --games 300 --players 7 --mode balanced --intensity 0.7
 //   node scripts/simulate.mjs --compare          # 所有风格 × 多个人数对比
-//   加 --seed 任意字符串：每局用带种子的随机数（第 g 局的种子 = 种子:人数:g），结果可复现，不同版本之间可以逐局配对比较
+//   加 --seed 任意字符串：每局用带种子的随机数（第 g 局的种子 = 种子:人数:g），结果可复现，不同版本之间可以逐局配对比较。
+//   带种子时引擎的 setup / rule / misc / id 四条随机流和模拟玩家自己的随机流各用独立种子：
+//   只改了裁定逻辑时，开局配板和模拟玩家的选择仍然与旧版本逐局对得上。
 
 import { pathToFileURL } from 'node:url';
 import { createRoomState, applyAction, getApparentRole, getNightRequiredCount } from '../engine.mjs';
 import { publicDemonBelief, analyzeRoom, setupScale } from '../storyteller.mjs';
-import { roleAlign, pick, shuffle, setRandomSource, seededRandom } from '../core.mjs';
+import { roleAlign, pick, shuffle, setRandomSource, setRandomStreams, seededRandom, cryptoRand } from '../core.mjs';
 
 const tok = i => `sim_${i}`;
+
+// 模拟玩家自己的随机数（带种子运行时与引擎的随机流分开）。
+let agentRand = cryptoRand;
+const apick = arr => pick(arr, agentRand);
+
+/** 为一局对局设置种子：引擎四条随机流 + 模拟玩家的随机流，各自独立。 */
+export function seedGame(seed) {
+  setRandomStreams({ setup: seededRandom(`${seed}:setup`), rule: seededRandom(`${seed}:rule`), misc: seededRandom(`${seed}:misc`), id: seededRandom(`${seed}:id`) });
+  agentRand = seededRandom(`${seed}:agents`);
+}
+
+/** 恢复加密随机数。 */
+export function unseedGame() {
+  setRandomStreams(null);
+  setRandomSource(null);
+  agentRand = cryptoRand;
+}
 
 function nightTargets(room, i, need) {
   if (!need) return [];
@@ -21,13 +40,13 @@ function nightTargets(room, i, need) {
   const othersAlive = alive.filter(x => x !== i);
   const everyoneElse = Array.from({ length: N }, (_, x) => x).filter(x => x !== i);
   const goodAlive = othersAlive.filter(x => roleAlign(room.seats[x].role) === 'good');
-  if (role === 'imp' || role === 'poisoner') return [pick(goodAlive.length ? goodAlive : othersAlive)];
+  if (role === 'imp' || role === 'poisoner') return [apick(goodAlive.length ? goodAlive : othersAlive)];
   if (role === 'fortune') {
     const bel = publicDemonBelief(room);
     const top = [...othersAlive].sort((a, b) => bel[b] - bel[a])[0] ?? everyoneElse[0];
-    return [top, pick(everyoneElse.filter(x => x !== top))];
+    return [top, apick(everyoneElse.filter(x => x !== top))];
   }
-  return [pick(othersAlive.length ? othersAlive : everyoneElse)];
+  return [apick(othersAlive.length ? othersAlive : everyoneElse)];
 }
 
 function playDay(room) {
@@ -44,7 +63,7 @@ function playDay(room) {
 
   const target = ranked[0];
   const nominators = alive.filter(x => x !== target && roleAlign(room.seats[x].role) === 'good');
-  const nominator = pick(nominators.length ? nominators : alive.filter(x => x !== target));
+  const nominator = apick(nominators.length ? nominators : alive.filter(x => x !== target));
   if (nominator == null) return;
   try {
     applyAction(room, 'nominate', { targetSeat: target }, tok(nominator));
@@ -65,7 +84,7 @@ function playDay(room) {
     const nom = evil.find(x => !room.nominators.includes(x));
     if (nom == null) return;
     try {
-      applyAction(room, 'nominate', { targetSeat: pick(goodLeft) }, tok(nom));
+      applyAction(room, 'nominate', { targetSeat: apick(goodLeft) }, tok(nom));
     } catch {
       return;
     }
@@ -75,7 +94,7 @@ function playDay(room) {
 
 function castVotes(room, target, confident, A) {
   const targetGood = roleAlign(room.seats[target].role) === 'good';
-  for (const s of shuffle(room.seats)) {
+  for (const s of shuffle(room.seats, agentRand)) {
     if (room.phase !== 'vote') break;
     if (!s.alive && !s.ghostVote) continue;
     let yes = roleAlign(s.role) === 'evil' ? targetGood : confident;
@@ -152,8 +171,11 @@ export function playGameSafe(opts) {
  */
 export function warmSetupBaselines(seed = 'setup-baseline') {
   setRandomSource(seededRandom(seed));
-  for (let n = 5; n <= 15; n++) setupScale(n);
-  setRandomSource(null);
+  try {
+    for (let n = 5; n <= 15; n++) setupScale(n);
+  } finally {
+    setRandomSource(null);
+  }
 }
 
 /** seed 不为空时第 g 局使用种子 `${seed}:${人数}:${g}`。 */
@@ -161,13 +183,16 @@ export function runBatch(opts, games, { seed = null } = {}) {
   const res = [];
   let stalled = 0;
   if (seed != null) warmSetupBaselines();
-  for (let g = 0; g < games; g++) {
-    if (seed != null) setRandomSource(seededRandom(`${seed}:${opts.players}:${g}`));
-    const r = playGameSafe(opts);
-    if (r) res.push(r);
-    else stalled++;
+  try {
+    for (let g = 0; g < games; g++) {
+      if (seed != null) seedGame(`${seed}:${opts.players}:${g}`);
+      const r = playGameSafe(opts);
+      if (r) res.push(r);
+      else stalled++;
+    }
+  } finally {
+    if (seed != null) unseedGame();
   }
-  if (seed != null) setRandomSource(null);
   const n = Math.max(1, res.length);
   const goodRate = res.filter(r => r.goodWin).length / n;
   const days = res.reduce((a, r) => a + r.days, 0) / n;

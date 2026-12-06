@@ -1,17 +1,20 @@
 // 生成单文件版 HTML（可直接双击打开或静态托管，不需要服务端）：
-//   node scripts/build.mjs
+//   node scripts/build.mjs           # 写入根目录的两个单文件版
+//   node scripts/build.mjs --check   # 只检查根目录的单文件版是否与源文件一致（不一致时退出码 1）
 // 源文件：dist/index.html + dist/style.css + core / knowledge / storyteller / engine / cloud 模块 + dist/app.js
 // 输出：根目录 index.html 与 午夜镇-血染钟楼-跨网联机单文件版.html（两者内容相同，请勿手改）
 // 仅服务端使用的 server.mjs、llm.mjs、records.mjs 不会打包进单文件版。
 
 import fs from 'node:fs';
 import path from 'node:path';
-import { fileURLToPath } from 'node:url';
+import { fileURLToPath, pathToFileURL } from 'node:url';
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const read = p => fs.readFileSync(path.join(ROOT, p), 'utf8').replace(/\r\n/g, '\n');
-const MODULES = ['core.mjs', 'knowledge.mjs', 'storyteller.mjs', 'engine.mjs', 'cloud.mjs', 'dist/app.js'];
-const OUTPUTS = ['index.html', '午夜镇-血染钟楼-跨网联机单文件版.html'];
+export const MODULES = ['core.mjs', 'knowledge.mjs', 'storyteller.mjs', 'engine.mjs', 'cloud.mjs', 'dist/app.js'];
+export const OUTPUTS = ['index.html', '午夜镇-血染钟楼-跨网联机单文件版.html'];
+/** 单文件脚本里每个模块前的分隔行；黄金对照据此截出前端之前的引擎部分。 */
+export const moduleMarker = name => `// ── ${name} ──`;
 
 // 去掉模块语法，按依赖顺序拼成一个普通脚本。
 function stripModule(src, name) {
@@ -26,28 +29,48 @@ function topLevelNames(src) {
   return [...src.matchAll(/^(?:const|let|class|(?:async\s+)?function)\s+([A-Za-z_$][\w$]*)/gm)].map(m => m[1]);
 }
 
-const seen = new Map();
-const parts = MODULES.map(name => {
-  const code = stripModule(read(name), name);
-  for (const n of topLevelNames(code)) {
-    if (seen.has(n)) throw new Error(`顶层名称冲突：${n} 同时出现在 ${seen.get(n)} 与 ${name}`);
-    seen.set(n, name);
+/** 生成单文件版 HTML 的完整内容（不写文件）。 */
+export function buildHtml() {
+  const seen = new Map();
+  const parts = MODULES.map(name => {
+    const code = stripModule(read(name), name);
+    for (const n of topLevelNames(code)) {
+      if (seen.has(n)) throw new Error(`顶层名称冲突：${n} 同时出现在 ${seen.get(n)} 与 ${name}`);
+      seen.set(n, name);
+    }
+    return `${moduleMarker(name)}\n${code}`;
+  });
+  const js = parts.join('\n');
+  const css = read('dist/style.css');
+  if (js.includes('</script')) throw new Error('脚本中出现 </script，会提前闭合标签');
+  if (css.includes('</style')) throw new Error('样式中出现 </style，会提前闭合标签');
+
+  const html = read('dist/index.html');
+  const linkTag = '<link rel="stylesheet" href="style.css">';
+  const scriptTag = '<script type="module" src="app.js"></script>';
+  if (!html.includes(linkTag) || !html.includes(scriptTag)) throw new Error('dist/index.html 结构已变化，请同步更新 build.mjs');
+  return html
+    .replace('<!doctype html>', '<!doctype html>\n<!-- 由 scripts/build.mjs 自动生成，请修改 dist/ 与 *.mjs 源文件后重新生成 -->')
+    .replace(linkTag, () => `<style>\n${css}\n  </style>`)
+    .replace(scriptTag, () => `<script>\n${js}\n</script>`);
+}
+
+/** 根目录的单文件版是否与源文件一致（换行符差异不算）。返回不一致的文件名列表。 */
+export function staleOutputs(html = buildHtml()) {
+  return OUTPUTS.filter(out => {
+    const p = path.join(ROOT, out);
+    return !fs.existsSync(p) || fs.readFileSync(p, 'utf8').replace(/\r\n/g, '\n') !== html;
+  });
+}
+
+if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
+  const html = buildHtml();
+  if (process.argv.includes('--check')) {
+    const stale = staleOutputs(html);
+    console.log(stale.length ? `单文件版与源文件不一致：${stale.join('、')}（请运行 npm run build）` : '单文件版与源文件一致');
+    process.exitCode = stale.length ? 1 : 0;
+  } else {
+    for (const out of OUTPUTS) fs.writeFileSync(path.join(ROOT, out), html, 'utf8');
+    console.log(`已生成 ${OUTPUTS.join('、')}（${(Buffer.byteLength(html) / 1024).toFixed(0)} KB）`);
   }
-  return `// ── ${name} ──\n${code}`;
-});
-const js = parts.join('\n');
-const css = read('dist/style.css');
-if (js.includes('</script')) throw new Error('脚本中出现 </script，会提前闭合标签');
-if (css.includes('</style')) throw new Error('样式中出现 </style，会提前闭合标签');
-
-let html = read('dist/index.html');
-const linkTag = '<link rel="stylesheet" href="style.css">';
-const scriptTag = '<script type="module" src="app.js"></script>';
-if (!html.includes(linkTag) || !html.includes(scriptTag)) throw new Error('dist/index.html 结构已变化，请同步更新 build.mjs');
-html = html
-  .replace('<!doctype html>', '<!doctype html>\n<!-- 由 scripts/build.mjs 自动生成，请修改 dist/ 与 *.mjs 源文件后重新生成 -->')
-  .replace(linkTag, () => `<style>\n${css}\n  </style>`)
-  .replace(scriptTag, () => `<script>\n${js}\n</script>`);
-
-for (const out of OUTPUTS) fs.writeFileSync(path.join(ROOT, out), html, 'utf8');
-console.log(`已生成 ${OUTPUTS.join('、')}（${(Buffer.byteLength(html) / 1024).toFixed(0)} KB）`);
+}

@@ -14,10 +14,11 @@
 // --all 关闭这些过滤。每局的样本按 1/该局样本数 加权，避免长局主导；交叉验证按整局分组，避免同局样本泄漏。
 
 import fs from 'node:fs';
-import { playGameSafe, warmSetupBaselines } from './simulate.mjs';
+import crypto from 'node:crypto';
+import { playGameSafe, warmSetupBaselines, seedGame, unseedGame } from './simulate.mjs';
 import { WIN_FEATURES, WIN_COEF, currentFeatures, roleStrength, setupScale } from '../storyteller.mjs';
 import { KNOWLEDGE } from '../knowledge.mjs';
-import { ROLES, roleAlign, clampSeatCount, setRandomSource, seededRandom } from '../core.mjs';
+import { ROLES, roleAlign, clampSeatCount } from '../core.mjs';
 import { readRecordLines, joinRecords, summarizeGames } from '../records.mjs';
 
 const arg = (k, d = null) => {
@@ -132,8 +133,11 @@ function report(rows, w) {
   buckets.forEach((b, i) => b.n && console.log(`  预测 ${i * 10}-${i * 10 + 10}% → 实际 ${Math.round((b.y / b.n) * 100)}% (n=${b.n})`));
 }
 
-/** 按整局分组的 k 折交叉验证 Brier 分：fitFn(训练行) → 系数；同一局的样本不会同时出现在训练和验证里。 */
-function groupedCvBrier(rows, fitFn, k = 5) {
+/**
+ * 按整局分组的 k 折交叉验证 Brier 分：fitFn(训练行) → 系数；同一局的样本不会同时出现在训练和验证里。
+ * perGame（可选）收集每局的加权平方误差之和与权重，用于两组系数在同一批对局上的配对比较。
+ */
+function groupedCvBrier(rows, fitFn, k = 5, perGame = null) {
   let br = 0;
   let n = 0;
   for (let fold = 0; fold < k; fold++) {
@@ -142,11 +146,36 @@ function groupedCvBrier(rows, fitFn, k = 5) {
     if (!train.length || !test.length) continue;
     const w = fitFn(train);
     for (const r of test) {
-      br += (r.wt ?? 1) * (predict(r, w) - r.y) ** 2;
+      const e = (r.wt ?? 1) * (predict(r, w) - r.y) ** 2;
+      br += e;
       n += r.wt ?? 1;
+      if (perGame) {
+        const cur = perGame.get(r.g) || { e: 0, w: 0 };
+        cur.e += e;
+        cur.w += r.wt ?? 1;
+        perGame.set(r.g, cur);
+      }
     }
   }
   return n ? br / n : null;
+}
+
+/** 两组系数在同一批对局上的 Brier 差（b − a）的配对 bootstrap 95% 区间（按整局重抽）。 */
+function pairedBrierCI(a, b, reps = 2000) {
+  const games = [...a.keys()].filter(g => b.has(g));
+  let s = 0x9e3779b9;
+  const rnd = () => ((s = (Math.imul(s ^ (s >>> 15), 2246822507) + 0x6d2b79f5) >>> 0) / 4294967296);
+  const diffs = [];
+  for (let r = 0; r < reps; r++) {
+    let ea = 0, eb = 0, w = 0;
+    for (let i = 0; i < games.length; i++) {
+      const g = games[Math.floor(rnd() * games.length)];
+      ea += a.get(g).e; eb += b.get(g).e; w += a.get(g).w;
+    }
+    diffs.push((eb - ea) / w);
+  }
+  diffs.sort((x, y) => x - y);
+  return [diffs[Math.floor(0.025 * reps)], diffs[Math.floor(0.975 * reps)]].map(x => Math.round(x * 1e5) / 1e5);
 }
 
 const SIGN = {
@@ -232,9 +261,12 @@ if (simN) {
   // --cache 文件：保存/复用自对局样本（同样的局数与特征定义时直接读取）。
   const cacheFile = arg('cache');
   const seed = arg('seed');
+  // 缓存键带上代码版本：规则、推理、模拟玩家的源码任何一处变了，都不再复用旧的自对局样本。
+  const codeVersion = crypto.createHash('sha256').update(['core.mjs', 'knowledge.mjs', 'storyteller.mjs', 'engine.mjs', 'scripts/simulate.mjs']
+    .map(f => fs.readFileSync(new URL(`../${f}`, import.meta.url), 'utf8')).join('\n')).digest('hex').slice(0, 16);
   let cached = null;
   try { cached = cacheFile && JSON.parse(fs.readFileSync(cacheFile, 'utf8')); } catch {}
-  if (cached?.simN === simN && (cached.seed ?? null) === seed && JSON.stringify(cached.features) === JSON.stringify(WIN_FEATURES)) {
+  if (cached?.simN === simN && (cached.seed ?? null) === seed && cached.codeVersion === codeVersion && JSON.stringify(cached.features) === JSON.stringify(WIN_FEATURES)) {
     console.error(`读取自对局缓存 ${cacheFile}（${simN} 局）`);
     cached.games.forEach(([xs, y], g) => pushGame(xs, y, false, 100000 + g));
   } else {
@@ -242,18 +274,21 @@ if (simN) {
     const games = [];
     // --seed：第 g 局的种子为 `${seed}:cal:${g}`，同一份代码重跑结果相同。
     if (seed != null) warmSetupBaselines();
-    for (let g = 0; g < simN; g++) {
-      const players = [5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15][g % 11];
-      const mode = g % 2 === 0 ? 'random' : ['balanced', 'balanced', 'newbie', 'hard'][Math.floor(g / 2) % 4];
-      if (seed != null) setRandomSource(seededRandom(`${seed}:cal:${g}`));
-      const res = playGameSafe({ players, mode, intensity: 0.7 });
-      if (!res) continue;
-      const xs = (res.room.forecasts || []).map(f => f.x).filter(Boolean);
-      games.push([xs, res.goodWin ? 1 : 0]);
-      pushGame(xs, res.goodWin ? 1 : 0, false, 100000 + g);
+    try {
+      for (let g = 0; g < simN; g++) {
+        const players = [5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15][g % 11];
+        const mode = g % 2 === 0 ? 'random' : ['balanced', 'balanced', 'newbie', 'hard'][Math.floor(g / 2) % 4];
+        if (seed != null) seedGame(`${seed}:cal:${g}`);
+        const res = playGameSafe({ players, mode, intensity: 0.7 });
+        if (!res) continue;
+        const xs = (res.room.forecasts || []).map(f => f.x).filter(Boolean);
+        games.push([xs, res.goodWin ? 1 : 0]);
+        pushGame(xs, res.goodWin ? 1 : 0, false, 100000 + g);
+      }
+    } finally {
+      if (seed != null) unseedGame();
     }
-    if (seed != null) setRandomSource(null);
-    if (cacheFile) fs.writeFileSync(cacheFile, JSON.stringify({ simN, seed, features: WIN_FEATURES, games }));
+    if (cacheFile) fs.writeFileSync(cacheFile, JSON.stringify({ simN, seed, codeVersion, features: WIN_FEATURES, games }));
   }
 }
 if (stateRows.length) {
@@ -276,10 +311,13 @@ if (stateRows.length) {
   report(rows, w);
   const games = new Set(rows.map(r => r.g)).size;
   if (games >= 10) {
-    const cvNow = groupedCvBrier(rows, () => WIN_COEF);
-    const cvFit = groupedCvBrier(rows, train => fit(train, K, opts));
-    console.log(`  按整局分组的 5 折交叉验证 Brier：当前 ${cvNow.toFixed(4)} → 重新拟合 ${cvFit.toFixed(4)}（越低越好，0.25 = 瞎猜）`);
-    suggestions.cvBrier = { current: r2(cvNow * 100) / 100, fitted: r2(cvFit * 100) / 100 };
+    const pgNow = new Map();
+    const pgFit = new Map();
+    const cvNow = groupedCvBrier(rows, () => WIN_COEF, 5, pgNow);
+    const cvFit = groupedCvBrier(rows, train => fit(train, K, opts), 5, pgFit);
+    const diffCI = pairedBrierCI(pgNow, pgFit);
+    console.log(`  按整局分组的 5 折交叉验证 Brier：当前 ${cvNow.toFixed(4)} → 重新拟合 ${cvFit.toFixed(4)}（越低越好，0.25 = 瞎猜；差值的 95% 区间 ${diffCI.join(' ~ ')}）`);
+    suggestions.cvBrier = { current: Math.round(cvNow * 1e4) / 1e4, fitted: Math.round(cvFit * 1e4) / 1e4, diffCI };
     if (cvFit >= cvNow) console.log('  ⚠ 重新拟合没有改善交叉验证分数，建议保留当前系数。');
   }
   WIN_FEATURES.forEach((f, k) => console.log(`  ${f.padEnd(18)} ${WIN_COEF[k].toFixed(2)} → ${w[k].toFixed(2)}${fixed[k] ? '（数据无变化，保持不变）' : ''}`));

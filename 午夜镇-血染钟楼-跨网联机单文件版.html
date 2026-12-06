@@ -669,13 +669,27 @@ function roleName(key) {
 
 // ── 随机源与时钟 ──
 // 生产环境始终用加密安全的随机数与系统时钟。测试、自对局与"黄金对照"可以注入带种子的随机源和假时钟，
-// 让同一份代码、同一个种子得到逐步相同的对局（setRandomSource / setClock 只在进程内可调，网络请求够不到）。
+// 让同一份代码、同一个种子得到逐步相同的对局（这些设置函数只在进程内可调，网络请求够不到）。
+//
+// 随机数按用途分成四条流，可以分别注入。这样改动一处的随机数用量，不会连带打乱其他用途的随机序列：
+//   setup —— 开局配板、落座、酒鬼假身份、红鲱鱼、伪装、目标偏移
+//   rule  —— 夜间候选里的随机部分、裁定抽取、掩护世界、白天即时裁定、说书人工具里的随机补全
+//   misc  —— AI 补位玩家的行动与投票、闲聊、私聊回复、夜晚时长抖动
+//   id    —— 日志、待裁定项、接管申请、对局记录、房间号等编号
+// 没有单独注入的流用 setRandomSource 设的总随机源；都没设时用加密随机数。
+// 玩家令牌、档案号等凭据只用 secureRand，永远不可注入。
 let randomSource = null;
+const streamSource = { setup: null, rule: null, misc: null, id: null };
 let clockSource = null;
 
-/** 注入随机源（返回 [0,1) 的函数）；传 null 恢复加密随机数。只供测试与离线脚本使用。 */
+/** 注入总随机源（返回 [0,1) 的函数），四条流都用它；传 null 恢复加密随机数。只供测试与离线脚本使用。 */
 function setRandomSource(fn) {
   randomSource = typeof fn === 'function' ? fn : null;
+}
+
+/** 分别注入四条随机流：{ setup, rule, misc, id }，缺省的流退回总随机源；传 null 全部清除。只供测试与离线脚本使用。 */
+function setRandomStreams(map) {
+  for (const k of Object.keys(streamSource)) streamSource[k] = typeof map?.[k] === 'function' ? map[k] : null;
 }
 
 /** 注入时钟（返回毫秒时间戳的函数）；传 null 恢复系统时钟。只供测试与离线脚本使用。 */
@@ -683,11 +697,10 @@ function setClock(fn) {
   clockSource = typeof fn === 'function' ? fn : null;
 }
 
-/** 当前时间（毫秒）。引擎内部一律用它，不直接调用 Date.now()。 */
+/** 当前时间（毫秒）。引擎与服务端一律用它，不直接调用 Date.now()。 */
 function clockNow() {
   return clockSource ? clockSource() : Date.now();
 }
-
 /** 带种子的伪随机数（sfc32，种子可以是任意字符串）。精度与 cryptoRand 相同：u32 / 2^32。 */
 function seededRandom(seed) {
   let h1 = 1779033703, h2 = 3144134277, h3 = 1013904242, h4 = 2773480762;
@@ -717,8 +730,8 @@ function seededRandom(seed) {
   return next;
 }
 
-function cryptoRand() {
-  if (randomSource) return randomSource();
+/** 不可注入的加密随机数 [0,1)。凭据只用它。 */
+function secureRand() {
   try {
     const u = new Uint32Array(1);
     globalThis.crypto.getRandomValues(u);
@@ -728,19 +741,29 @@ function cryptoRand() {
   }
 }
 
-function shuffle(arr) {
+/** 通用随机数（未归入某条流的调用）。 */
+function cryptoRand() {
+  return randomSource ? randomSource() : secureRand();
+}
+
+const drawStream = k => (streamSource[k] || randomSource || secureRand)();
+const setupRand = () => drawStream('setup');
+const ruleRand = () => drawStream('rule');
+const miscRand = () => drawStream('misc');
+const idRand = () => drawStream('id');
+
+function shuffle(arr, rand = cryptoRand) {
   const a = [...arr];
   for (let i = a.length - 1; i > 0; i--) {
-    const j = Math.floor(cryptoRand() * (i + 1));
+    const j = Math.floor(rand() * (i + 1));
     [a[i], a[j]] = [a[j], a[i]];
   }
   return a;
 }
 
-function pick(arr) {
-  return arr.length ? arr[Math.floor(cryptoRand() * arr.length)] : undefined;
+function pick(arr, rand = cryptoRand) {
+  return arr.length ? arr[Math.floor(rand() * arr.length)] : undefined;
 }
-
 function clampSeatCount(n) {
   const num = Number(n);
   if (!Number.isFinite(num)) return 7;
@@ -1017,7 +1040,7 @@ function choose(items, utils, cfg, { explore = null } = {}) {
   if (!items.length) return { item: null, probs: [] };
   if (cfg == null) {
     const probs = items.map(() => 1 / items.length);
-    return { item: pick(items), probs };
+    return { item: pick(items, ruleRand), probs };
   }
   const st = KNOWLEDGE.storyteller || {};
   const maxOdds = nearestKey(st.maxOdds, cfg.intensity) ?? 12;
@@ -1028,7 +1051,7 @@ function choose(items, utils, cfg, { explore = null } = {}) {
   const w = utils.map(u => Math.exp((u - umax) / T));
   const sum = w.reduce((a, b) => a + b, 0);
   const probs = w.map(x => (1 - eta) * (x / sum) + eta / items.length);
-  let r = cryptoRand();
+  let r = ruleRand();
   for (let i = 0; i < items.length; i++) {
     r -= probs[i];
     if (r <= 0) return { item: items[i], probs };
@@ -1038,11 +1061,11 @@ function choose(items, utils, cfg, { explore = null } = {}) {
 
 function softPick(items, utilOf, temperature) {
   if (!items.length) return null;
-  if (temperature == null) return pick(items);
+  if (temperature == null) return pick(items, setupRand);
   const u = items.map(utilOf);
   const max = Math.max(...u);
   const w = u.map(x => Math.exp((x - max) / Math.max(1e-4, temperature)));
-  let r = cryptoRand() * w.reduce((a, b) => a + b, 0);
+  let r = setupRand() * w.reduce((a, b) => a + b, 0);
   for (let i = 0; i < items.length; i++) {
     r -= w[i];
     if (r <= 0) return items[i];
@@ -1078,7 +1101,7 @@ const bluffValue = k => KNOWLEDGE.bluffValue?.[k] ?? 0.5;
 // ───────────────────────── 开局配板 ─────────────────────────
 
 function fillTeam(locked, pool, count) {
-  return [...locked, ...shuffle(pool.filter(r => !locked.includes(r)))].slice(0, Math.max(count, locked.length));
+  return [...locked, ...shuffle(pool.filter(r => !locked.includes(r)), setupRand)].slice(0, Math.max(count, locked.length));
 }
 
 /**
@@ -1127,7 +1150,7 @@ function assignWithLocks(bag, locks, N) {
       pool.splice(pos, 1);
     }
   }
-  const rest = shuffle(pool);
+  const rest = shuffle(pool, setupRand);
   for (let i = 0; i < N; i++) if (!roles[i]) roles[i] = rest.pop();
   return roles;
 }
@@ -1151,12 +1174,12 @@ function bluffPool(roles, drunkAs) {
 }
 
 function randomExtras(roles) {
-  const drunkAs = roles.includes('drunk') ? pick(ROLE_GROUPS.townsfolk.filter(r => !roles.includes(r))) || null : null;
+  const drunkAs = roles.includes('drunk') ? pick(ROLE_GROUPS.townsfolk.filter(r => !roles.includes(r)), setupRand) || null : null;
   const goodSeats = roles.map((_, i) => i).filter(i => roleAlign(roles[i]) === 'good');
   return {
     drunkAs,
-    redHerring: goodSeats.length ? pick(goodSeats) : null,
-    bluffKeys: shuffle(bluffPool(roles, drunkAs)).slice(0, 3)
+    redHerring: goodSeats.length ? pick(goodSeats, setupRand) : null,
+    bluffKeys: shuffle(bluffPool(roles, drunkAs), setupRand).slice(0, 3)
   };
 }
 
@@ -1207,7 +1230,7 @@ function setupBaseline(N) {
   if (BASELINE.has(N)) return BASELINE.get(N);
   const xs = [];
   for (let t = 0; t < 600; t++) {
-    const roles = shuffle(sampleBag(N).bag);
+    const roles = shuffle(sampleBag(N).bag, setupRand);
     xs.push(evaluateSetup({ roles, ...randomExtras(roles) }).score);
   }
   // 用中位数居中：男爵配板形成一条偏邪恶的长尾，均值会被拉低。
@@ -1217,6 +1240,19 @@ function setupBaseline(N) {
   const out = { mu, sd };
   BASELINE.set(N, out);
   return out;
+}
+
+/** 当前缓存的开局基线（每个人数随机配板强度分的中位数 mu 与离散度 sd）。 */
+function getSetupBaselines() {
+  return Object.fromEntries([...BASELINE].map(([n, v]) => [n, { mu: v.mu, sd: v.sd }]));
+}
+
+/** 用给定数值覆盖开局基线（只供测试与离线脚本：黄金对照把基线钉在录制时的数值上，抽样方式变了也不影响对照）。 */
+function pinSetupBaselines(values) {
+  BASELINE.clear();
+  for (const [n, v] of Object.entries(values || {})) {
+    if (Number.isFinite(v?.mu) && Number.isFinite(v?.sd)) BASELINE.set(Number(n), { mu: v.mu, sd: v.sd });
+  }
 }
 
 /** 同人数随机配板强度分的离散程度（校准脚本把胜率系数换算回"强度分"时使用）。 */
@@ -1272,7 +1308,7 @@ function tuneExtras(roles, seatInfo, target, T) {
 
   const pool = bluffPool(roles, cur.drunkAs);
   const combos = [];
-  for (let t = 0; t < 18 && pool.length; t++) combos.push(shuffle(pool).slice(0, 3));
+  for (let t = 0; t < 18 && pool.length; t++) combos.push(shuffle(pool, setupRand).slice(0, 3));
   if (combos.length) cur.bluffKeys = softPick(combos, b => util({ ...cur, bluffKeys: b }), T);
   return cur;
 }
@@ -1320,8 +1356,8 @@ function planSetup({ seatInfo, locks = {}, config }) {
     bags.push({ bag, p: setupWinChance(evaluateSetup({ roles, ...randomExtras(roles) }).score, N) });
   }
   const shortlist = target == null
-    ? shuffle(bags).slice(0, 6)
-    : [...bags].sort((a, b) => Math.abs(a.p - target) - Math.abs(b.p - target)).slice(0, 8).concat(shuffle(bags).slice(0, 2));
+    ? shuffle(bags, setupRand).slice(0, 6)
+    : [...bags].sort((a, b) => Math.abs(a.p - target) - Math.abs(b.p - target)).slice(0, 8).concat(shuffle(bags, setupRand).slice(0, 2));
 
   // 每个候选落座都先调好酒鬼假身份/红鲱鱼/伪装，保证被选中方案的评估值就是最终值。
   // seating = random（官方流程）时每个角色袋只随机落座一次，AI 只挑角色袋。
@@ -1784,6 +1820,7 @@ function analyzeRoom(room) {
  * 返回按效用由高到低排序的候选（附 pGood、surprise、prob）与推荐 key。
  */
 function rankCandidates(room, candidates, meta = {}) {
+  const t0 = decisionProbe ? performance.now() : 0;
   const cfg = normalizeStConfig(room.stConfig);
   const target = gameTarget(room);
   const ctx = makeContext(room);
@@ -1840,7 +1877,7 @@ function rankCandidates(room, candidates, meta = {}) {
     }
   }
   candidates.forEach((c, i) => { c.prob = Math.round(probs[i] * 1000) / 1000; });
-  let r = cryptoRand();
+  let r = ruleRand();
   let chosen = candidates[candidates.length - 1];
   for (let i = 0; i < candidates.length; i++) {
     r -= probs[i];
@@ -1848,7 +1885,14 @@ function rankCandidates(room, candidates, meta = {}) {
   }
   const order = candidates.map((c, i) => [c, utils[i]]).sort((a, b) => b[1] - a[1]).map(x => x[0]);
   const f = stateFeatures(room, room.seats.map(s => s.role), base.alive, base.demonSeat, base.pTrue, pendingInfoOf(room));
+  if (decisionProbe) decisionProbe({ ms: performance.now() - t0, candidates: candidates.length, players: room.seats.length });
   return { recommended: chosen?.key ?? null, pBefore: round2(base.pGood), target, sorted: order, features: f.x || null };
+}
+
+let decisionProbe = null;
+/** 性能探针：每次裁定打分后回调 { ms, candidates, players }。只供基线报表测量单次裁定耗时；传 null 关闭。 */
+function setDecisionProbe(fn) {
+  decisionProbe = typeof fn === 'function' ? fn : null;
 }
 
 /** 假信息的意外程度 = −ln(与它相容的世界所占的权重)，加 1% 底数避免无穷大。 */
@@ -1887,7 +1931,7 @@ function sampleCoverWorld(room, excludeSeats = []) {
     total += w[j];
   }
   if (!ok.length) return null;
-  let r = cryptoRand() * total;
+  let r = ruleRand() * total;
   let j = ok[ok.length - 1];
   for (const k of ok) {
     r -= w[k];
@@ -1959,15 +2003,22 @@ function resolvePreset(code, N) {
   return out;
 }
 
-function randomCode(len = 6) {
+/** 编号（日志、裁定、申请、对局记录、房间号）。 */
+function randomCode(len = 6, rand = idRand) {
   let out = '';
   for (let i = 0; i < len; i++) {
-    out += CODE_CHARS[Math.floor(cryptoRand() * CODE_CHARS.length)];
+    out += CODE_CHARS[Math.floor(rand() * CODE_CHARS.length)];
   }
   return out;
 }
 
-const chance = p => cryptoRand() < p;
+/** 凭据（玩家令牌、档案号）：只用不可注入的加密随机数。 */
+function secureCode(len = 16) {
+  return randomCode(len, secureRand);
+}
+
+const ruleChance = p => ruleRand() < p;
+const miscChance = p => miscRand() < p;
 
 function nowTime() {
   const d = new Date(clockNow());
@@ -2697,7 +2748,7 @@ function startGameState(room, { playerToken, clientHistory }) {
     grimoireSeen: room.storyteller ? [room.storyteller.playerToken] : [],
     seatHistory: Object.fromEntries(room.seats.filter(s => s.occupantType === 'human').map(s => [s.playerToken, s.index])),
     startedAt: clockNow(),
-    stTargetJitter: Math.round(((cryptoRand() + cryptoRand() + cryptoRand() - 1.5) / 1.5) * (KNOWLEDGE.storyteller?.targetJitter ?? 0) * 1000) / 1000
+    stTargetJitter: Math.round(((setupRand() + setupRand() + setupRand() - 1.5) / 1.5) * (KNOWLEDGE.storyteller?.targetJitter ?? 0) * 1000) / 1000
   });
   delete room.coverWorlds;
 
@@ -2725,14 +2776,14 @@ function validateSetupDraft(room, d) {
   const outTownsfolk = ROLE_GROUPS.townsfolk.filter(r => !roles.includes(r));
   let drunkAs = null;
   if (roles.includes('drunk')) {
-    drunkAs = outTownsfolk.includes(d.drunkAs) ? d.drunkAs : pick(outTownsfolk) || null;
+    drunkAs = outTownsfolk.includes(d.drunkAs) ? d.drunkAs : pick(outTownsfolk, setupRand) || null;
   }
   const goodSeats = roles.map((_, i) => i).filter(i => roleAlign(roles[i]) === 'good');
   const rh = Number(d.redHerring);
-  const redHerring = goodSeats.includes(rh) ? rh : goodSeats.length ? pick(goodSeats) : null;
+  const redHerring = goodSeats.includes(rh) ? rh : goodSeats.length ? pick(goodSeats, setupRand) : null;
   const bluffOk = r => ROLES[r] && roleAlign(r) === 'good' && r !== 'drunk' && r !== drunkAs && !roles.includes(r);
   const bluffKeys = [...new Set((Array.isArray(d.bluffKeys) ? d.bluffKeys : []).filter(bluffOk))].slice(0, 3);
-  for (const r of shuffle([...ROLE_GROUPS.townsfolk, ...ROLE_GROUPS.outsider])) {
+  for (const r of shuffle([...ROLE_GROUPS.townsfolk, ...ROLE_GROUPS.outsider], setupRand)) {
     if (bluffKeys.length >= 3) break;
     if (bluffOk(r) && !bluffKeys.includes(r)) bluffKeys.push(r);
   }
@@ -2852,14 +2903,14 @@ function botNightAct(room, i) {
     s.nightTargets = [];
   } else if (appRole === 'poisoner' || appRole === 'imp') {
     const good = living.filter(idx => roleAlign(room.seats[idx].role) === 'good');
-    s.nightTargets = [pick(good.length ? good : living)];
+    s.nightTargets = [pick(good.length ? good : living, miscRand)];
   } else if (appRole === 'monk' || appRole === 'butler') {
     const others = living.filter(idx => idx !== i);
-    s.nightTargets = [pick(others.length ? others : Array.from({ length: N }, (_, idx) => idx).filter(idx => idx !== i))];
+    s.nightTargets = [pick(others.length ? others : Array.from({ length: N }, (_, idx) => idx).filter(idx => idx !== i), miscRand)];
   } else if (appRole === 'ravenkeeper') {
-    s.nightTargets = [pick(Array.from({ length: N }, (_, idx) => idx).filter(idx => idx !== i)) ?? 0];
+    s.nightTargets = [pick(Array.from({ length: N }, (_, idx) => idx).filter(idx => idx !== i), miscRand) ?? 0];
   } else if (appRole === 'fortune') {
-    s.nightTargets = shuffle(Array.from({ length: N }, (_, idx) => idx).filter(idx => idx !== i)).slice(0, 2);
+    s.nightTargets = shuffle(Array.from({ length: N }, (_, idx) => idx).filter(idx => idx !== i), miscRand).slice(0, 2);
   }
   s.nightDone = true;
 }
@@ -2967,7 +3018,7 @@ const NIGHT_ORDER_OTHER = ['poisoner', 'monk', 'imp', 'ravenkeeper', 'empath', '
 
 const seatLabel = (room, i) => `${i + 1} 号「${room.seats[i].name}」`;
 const othersOf = (room, idx) => room.seats.map((_, i) => i).filter(i => i !== idx);
-const sample = (arr, k) => shuffle(arr).slice(0, k);
+const sample = (arr, k) => shuffle(arr, ruleRand).slice(0, k);
 const TAG_FALSE = '假信息（醉/毒）';
 const TAG_TRUE_DROISONED = '真实（醉/毒也可给真）';
 
@@ -2989,7 +3040,7 @@ function beginNightResolution(room) {
     outbox: [],
     pendingInfo,
     startedAt: clockNow(),
-    holdUntil: minMs ? clockNow() + minMs + Math.floor(cryptoRand() * Math.min(4000, minMs)) : 0,
+    holdUntil: minMs ? clockNow() + minMs + Math.floor(miscRand() * Math.min(4000, minMs)) : 0,
     awaitDawn: false
   };
   for (const s of room.seats) {
@@ -3074,7 +3125,7 @@ function settleDecision(room, d) {
   const ranked = rankCandidates(room, d.candidates, d.meta || { seat: d.infoSeat });
   const kept = trimCandidates(ranked.sorted, ranked.recommended);
   const pending = {
-    id: `${room.day}-${d.stepKey || d.kind}-${room.stLog.length}-${Math.floor(cryptoRand() * 1e6)}`,
+    id: `${room.day}-${d.stepKey || d.kind}-${room.stLog.length}-${Math.floor(idRand() * 1e6)}`,
     kind: d.kind,
     title: d.title,
     desc: d.desc || '',
@@ -3272,7 +3323,7 @@ function pairInfoDecision(room, idx, roleKey) {
   const add = (t, d, shown) => {
     const key = `${Math.min(t, d)}-${Math.max(t, d)}-${shown}`;
     if (cands.has(key)) return;
-    const [a, b] = chance(0.5) ? [t, d] : [d, t];
+    const [a, b] = ruleChance(0.5) ? [t, d] : [d, t];
     const truthful = legal(a, b, shown);
     const holder = [a, b].find(x => room.seats[x].role === shown && roleAlign(shown) === 'good');
     const misreg = truthful && holder == null;
@@ -3300,14 +3351,14 @@ function pairInfoDecision(room, idx, roleKey) {
     // 醉/毒：任意两人 + 任意该类角色（含不在场角色），外加全部健康时合法的选项与掩护世界一致的选项。
     for (let n = 0; n < 40; n++) {
       const [a, b] = sample(others, 2);
-      add(a, b, pick(pool));
+      add(a, b, pick(pool, ruleRand));
     }
-    for (const t of others) for (const shown of reg.get(t)) add(t, pick(others.filter(x => x !== t)), shown);
+    for (const t of others) for (const shown of reg.get(t)) add(t, pick(others.filter(x => x !== t), ruleRand), shown);
     if (roleKey === 'librarian') addNone();
     const cw = coverWorldFor(room, idx);
     if (cw && roleKey === 'investigator') {
       const coverMinions = cw.evil.filter(i => i !== cw.demon && i !== idx);
-      for (const t of coverMinions) add(t, pick(others.filter(x => x !== t)), pick(pool));
+      for (const t of coverMinions) add(t, pick(others.filter(x => x !== t), ruleRand), pick(pool, ruleRand));
       markCover([...cands.values()], c => c.evidence.k === 'pair_min' && coverMinions.some(t => t === c.evidence.a || t === c.evidence.b));
     } else if (cw) {
       markCover([...cands.values()], c => c.evidence.a != null && !(cw.evil.includes(c.evidence.a) && cw.evil.includes(c.evidence.b)));
@@ -3332,7 +3383,7 @@ function coverWorldFor(room, idx) {
   }
   if (cw && cw.evil.includes(idx)) {
     const pool = room.seats.map(s => s.index).filter(i => !cw.evil.includes(i) && !droisoned.includes(i) && room.seats[i].alive && roleAlign(room.seats[i].role) === 'good');
-    const swap = pick(pool);
+    const swap = pick(pool, ruleRand);
     if (swap == null) cw = null;
     else cw = { demon: cw.demon === idx ? swap : cw.demon, evil: cw.evil.map(i => (i === idx ? swap : i)) };
   }
@@ -3517,7 +3568,7 @@ function undertakerDecision(room, idx) {
 
 function ravenkeeperDecision(room, idx) {
   const s = room.seats[idx];
-  const t = s.nightTargets?.[0] ?? pick(othersOf(room, idx));
+  const t = s.nightTargets?.[0] ?? pick(othersOf(room, idx), ruleRand);
   if (t == null || !room.seats[t]) return null;
   const cands = revealCandidates(room, t, idx, role => `你在第 ${room.day} 夜不幸遇害，临终查验了 ${seatLabel(room, t)}——他的角色是【${roleName(role)}】！`);
   return infoDecision(room, idx, '🐦 【守鸦人临终查验】', cands, `查验目标：${t + 1}号 ${getTrueRoleDisplayName(room.seats[t])}`);
@@ -3604,7 +3655,7 @@ function grimoireView(room) {
 function poisonedSpyView(room) {
   const real = grimoireView(room);
   const good = real.roles.map((_, i) => i).filter(i => roleAlign(real.roles[i]) === 'good');
-  const perm = shuffle(good);
+  const perm = shuffle(good, ruleRand);
   const roles = [...real.roles];
   const drunkAs = [...real.drunkAs];
   good.forEach((seat, k) => { roles[seat] = real.roles[perm[k]]; drunkAs[seat] = real.drunkAs[perm[k]]; });
@@ -3612,17 +3663,17 @@ function poisonedSpyView(room) {
   const aliveGood = good.filter(alive);
   const holder = r => roles.findIndex(x => x === r);
   const poisonerAlive = room.seats.some(s => s.alive && s.role === 'poisoner');
-  const poisonedAt = poisonerAlive || room.stPoison != null ? pick(aliveGood) : null;
+  const poisonedAt = poisonerAlive || room.stPoison != null ? pick(aliveGood, ruleRand) : null;
   const monkSeat = holder('monk');
-  const monk = room.day >= 2 && monkSeat !== -1 && alive(monkSeat) ? pick(room.seats.map(s => s.index).filter(i => i !== monkSeat && alive(i))) : null;
+  const monk = room.day >= 2 && monkSeat !== -1 && alive(monkSeat) ? pick(room.seats.map(s => s.index).filter(i => i !== monkSeat && alive(i)), ruleRand) : null;
   const butlerSeat = roles.findIndex((r, i) => (r === 'butler' || (r === 'drunk' && drunkAs[i] === 'butler')));
   return {
     roles,
     drunkAs,
     poisoned: room.seats.map((_, i) => i === poisonedAt),
-    redHerring: real.redHerring != null ? pick(good) : null,
+    redHerring: real.redHerring != null ? pick(good, ruleRand) : null,
     monk: monk ?? null,
-    masters: butlerSeat !== -1 ? [pick(room.seats.map(s => s.index).filter(i => i !== butlerSeat))] : []
+    masters: butlerSeat !== -1 ? [pick(room.seats.map(s => s.index).filter(i => i !== butlerSeat), ruleRand)] : []
   };
 }
 
@@ -3707,14 +3758,14 @@ function finishDawn(room) {
   addLog(room, `进入第 ${room.day} 天自由讨论与提名阶段。存活玩家可在公屏或私聊交流，点击圆桌座位可发起提名（任何人都可以公开宣称猎手开枪）。`);
   const aliveBots = room.seats.filter(s => s.alive && s.occupantType === 'bot');
   if (aliveBots.length > 0) {
-    const speaker = pick(aliveBots);
+    const speaker = pick(aliveBots, miscRand);
     const lines = [
       '大家可以把首夜或昨晚的线索对一下，留意场上是否有男爵或酒鬼。',
       '先听听有信息位的玩家怎么说，注意投毒者或陌客可能干扰信息。',
       '今天我们可以积极提名试探票型，如果有贞洁者或猎手也可以找机会验证。',
       '如果有共情者、厨师或占卜师查到了关键位置，不妨私聊或公屏给点提示。'
     ];
-    addLog(room, pick(lines), { kind: 'chat', seat: speaker.index, senderName: `${speaker.index + 1}号 ${speaker.name}` });
+    addLog(room, pick(lines, miscRand), { kind: 'chat', seat: speaker.index, senderName: `${speaker.index + 1}号 ${speaker.name}` });
   }
   room.updatedAt = clockNow();
 }
@@ -3823,7 +3874,7 @@ function storytellerToolState(room, { playerToken, tool, seat, text, role, notif
     needSeat();
     if (!ROLES[role]) throw new Error('请选择有效的角色');
     s.role = role;
-    s.drunkAs = role === 'drunk' ? pick(ROLE_GROUPS.townsfolk.filter(r => !room.seats.some(x => x.role === r))) || 'soldier' : null;
+    s.drunkAs = role === 'drunk' ? pick(ROLE_GROUPS.townsfolk.filter(r => !room.seats.some(x => x.role === r)), ruleRand) || 'soldier' : null;
     if (notify) {
       const r = ROLES[getApparentRole(s)];
       addLog(room, `📖 说书人告知：你的身份现在是【${r[0]}】（${r[4] === 'evil' ? '邪恶阵营' : '善良阵营'} · ${r[1]}）。能力：${r[2]}`, { seat: i });
@@ -4117,7 +4168,7 @@ function nominateState(room, { playerToken, targetSeat }) {
     const targetEvil = roleAlign(target.role) === 'evil';
     let p = isEvil ? (targetEvil ? 0.12 : 0.82) : 0.52;
     if (!s.alive) p *= 0.5;
-    room.voteState.votes[i] = chance(p);
+    room.voteState.votes[i] = miscChance(p);
   });
 
   room.seats.forEach((s, i) => {
@@ -4411,7 +4462,7 @@ function sendWhisperState(room, { playerToken, target, text }) {
           `我这边是善良阵营的【${ROLES[getApparentRole(dest)]?.[0] || '镇民'}】，这轮可以先听听大家公屏怎么表水。`,
           `收到你的私聊！目前我还在观察票型，注意提防投毒者与间谍的干扰。`
         ];
-    const replyText = pick(botReplies);
+    const replyText = pick(botReplies, miscRand);
     addLog(room, replyText, {
       kind: 'whisper',
       fromSeat: toSeat,
@@ -5277,12 +5328,12 @@ const myName = () => ($('playerName').value || '旅人').trim() || '旅人';
 const distText = n => { const d = getBaseSetup(n); return `${d.townsfolk}镇民 · ${d.outsider}外来 · ${d.minion}爪牙 · ${d.demon}恶魔`; };
 
 const TOKEN = (() => {
-  try { return sessionStorage.getItem('mt-token') || (sessionStorage.setItem('mt-token', 'p_' + randomCode(14)), sessionStorage.getItem('mt-token')); }
-  catch { return 'p_' + randomCode(14); }
+  try { return sessionStorage.getItem('mt-token') || (sessionStorage.setItem('mt-token', 'p_' + secureCode(14)), sessionStorage.getItem('mt-token')); }
+  catch { return 'p_' + secureCode(14); }
 })();
 // 长期匿名档案号：跨场次统计玩家水平（只用于发身份参考与对局记录，不含任何个人信息）。
 const PROFILE_ID = (() => {
-  try { return localStorage.getItem('mt-profile-id') || (localStorage.setItem('mt-profile-id', 'u' + randomCode(15)), localStorage.getItem('mt-profile-id')); }
+  try { return localStorage.getItem('mt-profile-id') || (localStorage.setItem('mt-profile-id', 'u' + secureCode(15)), localStorage.getItem('mt-profile-id')); }
   catch { return null; }
 })();
 const LS = 'midnight-town-room-';

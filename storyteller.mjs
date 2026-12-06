@@ -4,7 +4,7 @@
 // 局势只依据系统自己掌握的数据：魔典真相、系统发出的每条信息（room.ledger）、
 // 公开事件（死亡、处决、提名票型、猎手开枪、贞洁者）。不读取私聊、不采纳公屏跳身份。
 
-import { ROLES, ROLE_GROUPS, cryptoRand, shuffle, pick, clampSeatCount, getBaseSetup, roleTeam, roleAlign, roleName } from './core.mjs';
+import { ROLES, ROLE_GROUPS, shuffle, pick, clampSeatCount, getBaseSetup, roleTeam, roleAlign, roleName, setupRand, ruleRand } from './core.mjs';
 import { KNOWLEDGE, knowledgeStrength } from './knowledge.mjs';
 
 // ───────────────────────── 配置 ─────────────────────────
@@ -70,7 +70,7 @@ function choose(items, utils, cfg, { explore = null } = {}) {
   if (!items.length) return { item: null, probs: [] };
   if (cfg == null) {
     const probs = items.map(() => 1 / items.length);
-    return { item: pick(items), probs };
+    return { item: pick(items, ruleRand), probs };
   }
   const st = KNOWLEDGE.storyteller || {};
   const maxOdds = nearestKey(st.maxOdds, cfg.intensity) ?? 12;
@@ -81,7 +81,7 @@ function choose(items, utils, cfg, { explore = null } = {}) {
   const w = utils.map(u => Math.exp((u - umax) / T));
   const sum = w.reduce((a, b) => a + b, 0);
   const probs = w.map(x => (1 - eta) * (x / sum) + eta / items.length);
-  let r = cryptoRand();
+  let r = ruleRand();
   for (let i = 0; i < items.length; i++) {
     r -= probs[i];
     if (r <= 0) return { item: items[i], probs };
@@ -91,11 +91,11 @@ function choose(items, utils, cfg, { explore = null } = {}) {
 
 function softPick(items, utilOf, temperature) {
   if (!items.length) return null;
-  if (temperature == null) return pick(items);
+  if (temperature == null) return pick(items, setupRand);
   const u = items.map(utilOf);
   const max = Math.max(...u);
   const w = u.map(x => Math.exp((x - max) / Math.max(1e-4, temperature)));
-  let r = cryptoRand() * w.reduce((a, b) => a + b, 0);
+  let r = setupRand() * w.reduce((a, b) => a + b, 0);
   for (let i = 0; i < items.length; i++) {
     r -= w[i];
     if (r <= 0) return items[i];
@@ -131,7 +131,7 @@ const bluffValue = k => KNOWLEDGE.bluffValue?.[k] ?? 0.5;
 // ───────────────────────── 开局配板 ─────────────────────────
 
 function fillTeam(locked, pool, count) {
-  return [...locked, ...shuffle(pool.filter(r => !locked.includes(r)))].slice(0, Math.max(count, locked.length));
+  return [...locked, ...shuffle(pool.filter(r => !locked.includes(r)), setupRand)].slice(0, Math.max(count, locked.length));
 }
 
 /**
@@ -180,7 +180,7 @@ function assignWithLocks(bag, locks, N) {
       pool.splice(pos, 1);
     }
   }
-  const rest = shuffle(pool);
+  const rest = shuffle(pool, setupRand);
   for (let i = 0; i < N; i++) if (!roles[i]) roles[i] = rest.pop();
   return roles;
 }
@@ -204,12 +204,12 @@ function bluffPool(roles, drunkAs) {
 }
 
 function randomExtras(roles) {
-  const drunkAs = roles.includes('drunk') ? pick(ROLE_GROUPS.townsfolk.filter(r => !roles.includes(r))) || null : null;
+  const drunkAs = roles.includes('drunk') ? pick(ROLE_GROUPS.townsfolk.filter(r => !roles.includes(r)), setupRand) || null : null;
   const goodSeats = roles.map((_, i) => i).filter(i => roleAlign(roles[i]) === 'good');
   return {
     drunkAs,
-    redHerring: goodSeats.length ? pick(goodSeats) : null,
-    bluffKeys: shuffle(bluffPool(roles, drunkAs)).slice(0, 3)
+    redHerring: goodSeats.length ? pick(goodSeats, setupRand) : null,
+    bluffKeys: shuffle(bluffPool(roles, drunkAs), setupRand).slice(0, 3)
   };
 }
 
@@ -260,7 +260,7 @@ function setupBaseline(N) {
   if (BASELINE.has(N)) return BASELINE.get(N);
   const xs = [];
   for (let t = 0; t < 600; t++) {
-    const roles = shuffle(sampleBag(N).bag);
+    const roles = shuffle(sampleBag(N).bag, setupRand);
     xs.push(evaluateSetup({ roles, ...randomExtras(roles) }).score);
   }
   // 用中位数居中：男爵配板形成一条偏邪恶的长尾，均值会被拉低。
@@ -270,6 +270,19 @@ function setupBaseline(N) {
   const out = { mu, sd };
   BASELINE.set(N, out);
   return out;
+}
+
+/** 当前缓存的开局基线（每个人数随机配板强度分的中位数 mu 与离散度 sd）。 */
+export function getSetupBaselines() {
+  return Object.fromEntries([...BASELINE].map(([n, v]) => [n, { mu: v.mu, sd: v.sd }]));
+}
+
+/** 用给定数值覆盖开局基线（只供测试与离线脚本：黄金对照把基线钉在录制时的数值上，抽样方式变了也不影响对照）。 */
+export function pinSetupBaselines(values) {
+  BASELINE.clear();
+  for (const [n, v] of Object.entries(values || {})) {
+    if (Number.isFinite(v?.mu) && Number.isFinite(v?.sd)) BASELINE.set(Number(n), { mu: v.mu, sd: v.sd });
+  }
 }
 
 /** 同人数随机配板强度分的离散程度（校准脚本把胜率系数换算回"强度分"时使用）。 */
@@ -325,7 +338,7 @@ function tuneExtras(roles, seatInfo, target, T) {
 
   const pool = bluffPool(roles, cur.drunkAs);
   const combos = [];
-  for (let t = 0; t < 18 && pool.length; t++) combos.push(shuffle(pool).slice(0, 3));
+  for (let t = 0; t < 18 && pool.length; t++) combos.push(shuffle(pool, setupRand).slice(0, 3));
   if (combos.length) cur.bluffKeys = softPick(combos, b => util({ ...cur, bluffKeys: b }), T);
   return cur;
 }
@@ -373,8 +386,8 @@ export function planSetup({ seatInfo, locks = {}, config }) {
     bags.push({ bag, p: setupWinChance(evaluateSetup({ roles, ...randomExtras(roles) }).score, N) });
   }
   const shortlist = target == null
-    ? shuffle(bags).slice(0, 6)
-    : [...bags].sort((a, b) => Math.abs(a.p - target) - Math.abs(b.p - target)).slice(0, 8).concat(shuffle(bags).slice(0, 2));
+    ? shuffle(bags, setupRand).slice(0, 6)
+    : [...bags].sort((a, b) => Math.abs(a.p - target) - Math.abs(b.p - target)).slice(0, 8).concat(shuffle(bags, setupRand).slice(0, 2));
 
   // 每个候选落座都先调好酒鬼假身份/红鲱鱼/伪装，保证被选中方案的评估值就是最终值。
   // seating = random（官方流程）时每个角色袋只随机落座一次，AI 只挑角色袋。
@@ -837,6 +850,7 @@ export function analyzeRoom(room) {
  * 返回按效用由高到低排序的候选（附 pGood、surprise、prob）与推荐 key。
  */
 export function rankCandidates(room, candidates, meta = {}) {
+  const t0 = decisionProbe ? performance.now() : 0;
   const cfg = normalizeStConfig(room.stConfig);
   const target = gameTarget(room);
   const ctx = makeContext(room);
@@ -893,7 +907,7 @@ export function rankCandidates(room, candidates, meta = {}) {
     }
   }
   candidates.forEach((c, i) => { c.prob = Math.round(probs[i] * 1000) / 1000; });
-  let r = cryptoRand();
+  let r = ruleRand();
   let chosen = candidates[candidates.length - 1];
   for (let i = 0; i < candidates.length; i++) {
     r -= probs[i];
@@ -901,7 +915,14 @@ export function rankCandidates(room, candidates, meta = {}) {
   }
   const order = candidates.map((c, i) => [c, utils[i]]).sort((a, b) => b[1] - a[1]).map(x => x[0]);
   const f = stateFeatures(room, room.seats.map(s => s.role), base.alive, base.demonSeat, base.pTrue, pendingInfoOf(room));
+  if (decisionProbe) decisionProbe({ ms: performance.now() - t0, candidates: candidates.length, players: room.seats.length });
   return { recommended: chosen?.key ?? null, pBefore: round2(base.pGood), target, sorted: order, features: f.x || null };
+}
+
+let decisionProbe = null;
+/** 性能探针：每次裁定打分后回调 { ms, candidates, players }。只供基线报表测量单次裁定耗时；传 null 关闭。 */
+export function setDecisionProbe(fn) {
+  decisionProbe = typeof fn === 'function' ? fn : null;
 }
 
 /** 假信息的意外程度 = −ln(与它相容的世界所占的权重)，加 1% 底数避免无穷大。 */
@@ -940,7 +961,7 @@ export function sampleCoverWorld(room, excludeSeats = []) {
     total += w[j];
   }
   if (!ok.length) return null;
-  let r = cryptoRand() * total;
+  let r = ruleRand() * total;
   let j = ok[ok.length - 1];
   for (const k of ok) {
     r -= w[k];

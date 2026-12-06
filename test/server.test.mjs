@@ -6,7 +6,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { spawn } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
-import { createAppServer, configFromEnv } from '../server.mjs';
+import { createAppServer, configFromEnv, sharedModuleFile } from '../server.mjs';
 
 const APP_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 
@@ -211,6 +211,8 @@ test('部署防护：创建房间限流、管理口令、未知接口与静态�
     assert.equal(mod.status, 200);
     const secret = await fetch(`http://127.0.0.1:${t.app.port}/llm.mjs`);
     assert.ok(!(await secret.text()).includes('LlmClient'), '服务端专用模块不对外提供');
+    for (const ok of ['/core.mjs', '/rules/night.mjs', '/ai/belief/worlds.mjs', '/editions/tb/roles.mjs']) assert.ok(sharedModuleFile(ok), `共享模块可访问：${ok}`);
+    for (const bad of ['/server.mjs', '/llm.mjs', '/records.mjs', '/scripts/build.mjs', '/test/x.mjs', '/rules/../server.mjs', '/rules/%2e%2e/server.mjs', '/core/x.js', '/core/.hidden.mjs', '/ai//x.mjs']) assert.equal(sharedModuleFile(bad), null, `不对外：${bad}`);
   } finally {
     await t.cleanup();
   }

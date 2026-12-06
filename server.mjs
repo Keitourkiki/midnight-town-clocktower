@@ -18,7 +18,15 @@ import { LlmClient, llmConfigFromEnv, publicLlmInfo, buildDecisionMessages, pars
 import { readRecordLines, joinRecords, summarizeGames } from './records.mjs';
 
 const ROOT = path.dirname(fileURLToPath(import.meta.url));
-const SHARED_MODULES = ['/core.mjs', '/knowledge.mjs', '/storyteller.mjs', '/engine.mjs', '/cloud.mjs'];
+// 浏览器（服务端模式）直接按 ES 模块加载的共享代码：根目录的几个门面模块，以及 core/ rules/ ai/ editions/ 下的 .mjs。
+// server.mjs、llm.mjs、records.mjs、scripts/、test/、.data/ 都不对外。
+const SHARED_FACADES = ['/core.mjs', '/knowledge.mjs', '/storyteller.mjs', '/engine.mjs', '/cloud.mjs'];
+const SHARED_DIR_RE = /^\/(core|rules|ai|editions)\/(?:[A-Za-z0-9_-]+\/)*[A-Za-z0-9_-]+\.mjs$/;
+export function sharedModuleFile(urlPath) {
+  if (!SHARED_FACADES.includes(urlPath) && !SHARED_DIR_RE.test(urlPath)) return null;
+  const file = path.resolve(ROOT, '.' + urlPath);
+  return file.startsWith(ROOT + path.sep) ? file : null;
+}
 const MIME = { '.html': 'text/html', '.css': 'text/css', '.js': 'application/javascript', '.mjs': 'application/javascript', '.json': 'application/json', '.svg': 'image/svg+xml', '.png': 'image/png', '.ico': 'image/x-icon' };
 const CSP = [
   "default-src 'self'",
@@ -557,7 +565,7 @@ export async function createAppServer(options = {}) {
 
       if (p.startsWith('/api/')) return json(res, 404, { ok: false, error: '未知接口' });
 
-      const shared = SHARED_MODULES.includes(p) ? path.join(ROOT, p.slice(1)) : null;
+      const shared = sharedModuleFile(p);
       const file = shared || path.resolve(cfg.distDir, '.' + (p === '/' ? '/index.html' : p));
       const ok = (shared || file.startsWith(cfg.distDir + path.sep)) && fs.existsSync(file) && fs.statSync(file).isFile();
       const f = ok ? file : path.join(cfg.distDir, 'index.html');

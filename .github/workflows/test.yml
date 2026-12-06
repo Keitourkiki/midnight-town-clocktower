@@ -1,0 +1,23 @@
+# 每次推送和拉取请求都跑一遍测试（含黄金对照全部场景与单文件版对照）。零外部依赖，不需要 npm install。
+name: test
+
+on:
+  push:
+  pull_request:
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        node: [20, 22]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: ${{ matrix.node }}
+      - name: 单文件版与源文件一致
+        run: node scripts/build.mjs --check
+      - name: 测试
+        run: npm test

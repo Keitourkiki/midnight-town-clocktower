@@ -1794,6 +1794,67 @@ function ravenkeeperDecision(room, idx) {
   return infoDecision(room, idx, '🐦 【守鸦人临终查验】', cands, `查验目标：${t + 1}号 ${getTrueRoleDisplayName(room.seats[t])}`);
 }
 
+// ── rules/cues.mjs ──
+// 日志的过场动画标记（log.cue）：前端只按这个标记播放过场动画，不再自己匹配日志文字。
+//
+// 取值：
+//   'reveal:<角色键>'  开局告知身份（播放该角色的动画，配全文）
+//   'baron'            男爵带来外来者（配固定文字）
+//   'end'              终局揭晓（酒鬼揭晓 + 复盘）
+//   其他角色/事件键    'poisoner'、'empath'、'execute'……（配去掉前缀的文字）
+//   null               不播放
+//
+// 现阶段由日志文字推出，与 v1 前端的匹配规则逐条相同（包括它的先后顺序）；之后各处写日志时直接给出标记，
+// 这里只用来兼容没有 cue 字段的旧日志。
+
+
+const PRIVATE_RULES = [
+  [t => t.includes('【恶魔首夜信息】') || t.includes('不在场的三个善良身份伪装'), null],
+  [t => t.includes('【男爵】能力'), 'baron'],
+  [t => t.includes('悄然下毒'), 'poisoner'],
+  [t => t.includes('祈祷庇护') || t.includes('【僧侣】'), 'monk'],
+  [t => /袭击 \d+ 号|【恶魔传位】/.test(t), 'imp'],
+  [t => t.includes('作为明天白天的主人'), 'butler'],
+  [t => t.includes('临终查验'), 'ravenkeeper'],
+  [t => t.includes('【占卜师') || t.includes('提交占卜目标'), 'fortune'],
+  [t => t.includes('【洗衣妇'), 'washerwoman'],
+  [t => t.includes('【图书管理员'), 'librarian'],
+  [t => t.includes('【调查员'), 'investigator'],
+  [t => t.includes('【厨师'), 'chef'],
+  [t => t.includes('【共情者'), 'empath'],
+  [t => t.includes('【送葬者'), 'undertaker'],
+  [t => t.includes('【间谍'), 'spy'],
+  [t => t.includes('【红唇女郎'), 'scarlet'],
+  [t => t.includes('【士兵】'), 'soldier'],
+  [t => t.includes('【镇长】'), 'mayor'],
+  [t => t.includes('【说书人信息】') || t.startsWith('📖 说书人告知'), 'check']
+];
+
+const SYSTEM_RULES = [
+  [t => t.startsWith('🏹'), 'slayer'],
+  [t => t.startsWith('⚜ 【贞洁者】') || t.includes('贞洁者神迹'), 'virgin'],
+  [t => t.includes('镇长和平胜利'), 'mayor'],
+  [t => t.includes('圣徒殉道'), 'saint'],
+  [t => t.startsWith('⚔'), 'execute'],
+  [t => t.startsWith('🏆'), 'end']
+];
+
+/** 由日志文字推出过场动画标记（只看私密日志与系统日志）。 */
+function cueFromText(text, kind) {
+  const t = String(text || '');
+  if (kind === 'private') {
+    const m = t.match(/^你的秘密身份是【([^】]+)】/);
+    const key = m && roleKeyByName(m[1]);
+    if (key) return `reveal:${key}`;
+    for (const [test, cue] of PRIVATE_RULES) if (test(t)) return cue;
+    return null;
+  }
+  if (kind === 'system') {
+    for (const [test, cue] of SYSTEM_RULES) if (test(t)) return cue;
+  }
+  return null;
+}
+
 // ── rules/log.mjs ──
 // 公屏/私密日志与说书人记录。
 
@@ -1803,14 +1864,18 @@ function nowTime() {
   return `${String(d.getHours()).padStart(2, '0')}:${String(d.getMinutes()).padStart(2, '0')}`;
 }
 
+/** opts.cue 为过场动画标记（见 rules/cues.mjs）；不给时由文字推出。 */
 function addLog(room, text, opts = {}) {
+  const clean = String(text).slice(0, 350);
+  const kind = opts.kind || (opts.seat != null ? 'private' : 'system');
   room.logs.push({
     id: randomCode(10),
     at: clockNow(),
     day: room.day || 0,
     phase: room.phase,
-    text: String(text).slice(0, 350),
-    kind: opts.kind || (opts.seat != null ? 'private' : 'system'),
+    text: clean,
+    kind,
+    cue: opts.cue !== undefined ? opts.cue : cueFromText(clean, kind),
     seat: opts.seat ?? null,
     fromSeat: opts.fromSeat ?? null,
     toSeat: opts.toSeat ?? null,
@@ -4751,6 +4816,12 @@ function roleDef(key) {
   return index().get(key) || null;
 }
 
+/** 按显示名查角色键（各剧本的角色名互不重复）；找不到为 null。 */
+function roleKeyByName(name) {
+  for (const def of index().values()) if (def.name === name) return def.key;
+  return null;
+}
+
 /** 'townsfolk' | 'outsider' | 'minion' | 'demon' | null */
 function roleTeam(key) {
   return roleDef(key)?.team || null;
@@ -5023,7 +5094,7 @@ function buildNightPromptForRole(appRole, day, alive, nightDone, isStoryteller, 
 /** 下发给客户端的日志只保留展示字段（私聊日志内部记着收发双方的令牌，绝不能外发）。 */
 function publicLogFields(l) {
   return {
-    id: l.id, day: l.day, phase: l.phase, text: l.text, kind: l.kind, seat: l.seat,
+    id: l.id, day: l.day, phase: l.phase, text: l.text, kind: l.kind, cue: l.cue, seat: l.seat,
     fromSeat: l.fromSeat, toSeat: l.toSeat, senderName: l.senderName, time: l.time
   };
 }
@@ -5883,7 +5954,6 @@ const CS = {
   slay:         ['🏹', '猎手 · 破魔银箭',   'fx-slash',  '#ffb347'],
   review:       ['📜', '终局揭幕 · 开启复盘', 'fx-holy',  '#f0c46c']
 };
-const ROLE_BY_NAME = Object.fromEntries(Object.entries(ROLES).map(([k, v]) => [v[0], k]));
 const csQueue = [];
 let seenLog = null, reviewPending = false, scrollTimer = null; // seenLog：已见过的日志编号集合
 
@@ -5926,41 +5996,20 @@ function detectCutscenes(prev, next) {
   for (const l of logs) {
     if (seenLog.has(l.id)) continue;
     const t = l.text || '', clean = t.replace(/^(\S+\s*|第 \d+ 夜：)/u, '');
+    // 过场动画按服务端给的 cue 播放；没有 cue 字段的旧日志按文字推出（规则相同）。
+    const cue = l.cue !== undefined ? l.cue : cueFromText(t, l.kind);
     if (l.kind === 'private' && !st) {
-      const mRole = t.match(/^你的秘密身份是【([^】]+)】/);
-      if (mRole && ROLE_BY_NAME[mRole[1]]) cutscene(ROLE_BY_NAME[mRole[1]], t);
-      else if (t.includes('【恶魔首夜信息】') || t.includes('不在场的三个善良身份伪装')) continue;
-      else if (t.includes('【男爵】能力')) cutscene('baron', '你的【男爵】能力已使场上额外增加了 2 名外来者！');
-      else if (t.includes('悄然下毒')) cutscene('poisoner', clean);
-      else if (t.includes('祈祷庇护') || t.includes('【僧侣】')) cutscene('monk', clean);
-      else if (/袭击 \d+ 号|【恶魔传位】/.test(t)) cutscene('imp', clean);
-      else if (t.includes('作为明天白天的主人')) cutscene('butler', clean);
-      else if (t.includes('临终查验')) cutscene('ravenkeeper', clean);
-      else if (t.includes('【占卜师') || t.includes('提交占卜目标')) cutscene('fortune', clean);
-      else if (t.includes('【洗衣妇')) cutscene('washerwoman', clean);
-      else if (t.includes('【图书管理员')) cutscene('librarian', clean);
-      else if (t.includes('【调查员')) cutscene('investigator', clean);
-      else if (t.includes('【厨师')) cutscene('chef', clean);
-      else if (t.includes('【共情者')) cutscene('empath', clean);
-      else if (t.includes('【送葬者')) cutscene('undertaker', clean);
-      else if (t.includes('【间谍')) cutscene('spy', clean);
-      else if (t.includes('【红唇女郎')) cutscene('scarlet', clean);
-      else if (t.includes('【士兵】')) cutscene('soldier', clean);
-      else if (t.includes('【镇长】')) cutscene('mayor', clean);
-      else if (t.includes('【说书人信息】') || t.startsWith('📖 说书人告知')) cutscene('check', clean);
+      if (cue?.startsWith('reveal:')) cutscene(cue.slice(7), t);
+      else if (cue === 'baron') cutscene('baron', '你的【男爵】能力已使场上额外增加了 2 名外来者！');
+      else if (cue) cutscene(cue, clean);
     } else if (l.kind === 'system') {
-      if (t.startsWith('🏹')) cutscene('slayer', clean);
-      else if (t.startsWith('⚜ 【贞洁者】') || t.includes('贞洁者神迹')) cutscene('virgin', clean);
-      else if (t.includes('镇长和平胜利')) cutscene('mayor', clean);
-      else if (t.includes('圣徒殉道')) cutscene('saint', clean);
-      else if (t.startsWith('⚔')) cutscene('execute', clean);
-      else if (t.startsWith('🏆')) {
+      if (cue === 'end') {
         if (s >= 0 && next.seats[s]?.role === 'drunk') {
           cutscene('drunk', `终局揭晓：你整局的真实身份其实是【${next.seats[s].roleName || '酒鬼'}】！`);
         }
         reviewPending = true;
         cutscene('review', `【${next.winner || '终局揭晓'}】即将开启自动滚动复盘与本局 MVP 评选…`);
-      }
+      } else if (cue) cutscene(cue, clean);
     }
   }
   for (const l of logs) seenLog.add(l.id);

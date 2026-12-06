@@ -23,7 +23,8 @@ import { auditLedger } from './oracle-tb.mjs';
 export const CLOCK_BASE = Date.UTC(2027, 0, 15, 12, 0, 0);
 export const STEP_LIMIT = 1800;
 /** 摘要里忽略的字段（完整路径）。`time` 是按本地时区格式化的"时:分"。P1 新增视图字段时在这里登记完整路径。 */
-export const IGNORED_PATHS = new Set(['.logs[].time', '.review.timeline[].time']);
+// P1：.logs[].cue（过场动画标记，由日志文字推出，与 v1 前端的匹配规则相同）。
+export const IGNORED_PATHS = new Set(['.logs[].time', '.review.timeline[].time', '.logs[].cue']);
 const ID_KEYS = new Set(['id', 'pendingId', 'requestId']);
 
 /** 每个场景一个：键排序、编号换成出现序号、按完整路径忽略字段。 */

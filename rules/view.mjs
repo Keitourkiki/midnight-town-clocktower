@@ -78,7 +78,7 @@ export function buildNightPromptForRole(appRole, day, alive, nightDone, isStoryt
 /** 下发给客户端的日志只保留展示字段（私聊日志内部记着收发双方的令牌，绝不能外发）。 */
 export function publicLogFields(l) {
   return {
-    id: l.id, day: l.day, phase: l.phase, text: l.text, kind: l.kind, seat: l.seat,
+    id: l.id, day: l.day, phase: l.phase, text: l.text, kind: l.kind, cue: l.cue, seat: l.seat,
     fromSeat: l.fromSeat, toSeat: l.toSeat, senderName: l.senderName, time: l.time
   };
 }

@@ -6,6 +6,7 @@ export { reminders, stPoisonSeat, protectedSeat, redHerringSeat, masterOf } from
 export { getApparentRole, getTrueRoleDisplayName, abilityOf, alignOf } from './rules/seats.mjs';
 export { randomCode, secureCode } from './rules/random.mjs';
 export { addLog } from './rules/log.mjs';
+export { cueFromText } from './rules/cues.mjs';
 export { PRESET_ROOMS, resolvePreset } from './rules/presets.mjs';
 export {
   BOT_NAMES, SEAT_SYMBOLS, createRoomState, findSeatByToken, isStorytellerToken, setSeatCountState,

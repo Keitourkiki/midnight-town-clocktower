@@ -54,6 +54,12 @@ export function roleDef(key) {
   return index().get(key) || null;
 }
 
+/** 按显示名查角色键（各剧本的角色名互不重复）；找不到为 null。 */
+export function roleKeyByName(name) {
+  for (const def of index().values()) if (def.name === name) return def.key;
+  return null;
+}
+
 /** 'townsfolk' | 'outsider' | 'minion' | 'demon' | null */
 export function roleTeam(key) {
   return roleDef(key)?.team || null;

@@ -48,8 +48,8 @@
           <div class="script-art">
             <div class="moon"></div>
             <div class="tower">♜</div>
-            <span>TROUBLE BREWING</span>
-            <h3>暗流涌动</h3>
+            <span id="scriptArtEn">TROUBLE BREWING</span>
+            <h3 id="scriptArtName">暗流涌动</h3>
             <p id="scriptArtSub">5–15人圆桌 · 完整22角色</p>
           </div>
           <div class="scriptmeta">
@@ -133,6 +133,11 @@
               <span>空位补齐</span>
               <strong id="botFillDisplay">AI 自动补位</strong>
             </div>
+            <div class="config" id="editionRow" style="display:none">
+              <span>剧本</span>
+              <select id="editionSelect" class="mini-select" title="房主或说书人可在大厅或终局后切换剧本"></select>
+            </div>
+            <p class="edition-note" id="editionNote" style="display:none">梦殒春宵为实验性剧本：AI 说书人目前只保证规则合法，尚未按局势平衡。</p>
             <div class="config" id="stModeRow" style="display:none">
               <span>说书人风格</span>
               <select id="stModeSelect" class="mini-select" title="AI 说书人按人数、角色强度与实时局势发身份和信息时追求的目标"></select>
@@ -223,6 +228,8 @@
         </div>
 
         <div id="choices" class="choices"></div>
+
+        <section id="snvPanel" class="room-notice snv-panel" style="display:none" aria-live="polite"></section>
 
         <section id="roomNotice" class="room-notice" style="display:none" aria-live="polite"></section>
 

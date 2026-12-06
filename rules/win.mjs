@@ -13,11 +13,12 @@ export function checkWin(room) {
   const impAlive = room.seats.some(s => s.alive && roleTeam(s.role) === 'demon');
   const aliveCount = room.seats.filter(s => s.alive).length;
 
-  // 剧本可以阻止善良获胜（镜像双子：双子都存活时善良无法获胜）。
-  if (!impAlive && !room.winner && !editionOf(room).blocksGoodWin?.(room)) {
+  // 剧本可以阻止善良获胜（镜像双子：双子都存活时善良无法获胜）。这时只剩两人存活，同样是邪恶获胜（官方规则："If just two players are left alive, evil wins."）。
+  const blocked = !impAlive && Boolean(editionOf(room).blocksGoodWin?.(room));
+  if (!impAlive && !room.winner && !blocked) {
     room.winner = '善良阵营获胜（恶魔已伏诛）';
-  } else if (aliveCount <= 2 && impAlive && !room.winner) {
-    room.winner = '邪恶阵营获胜（恶魔屠城）';
+  } else if (aliveCount <= 2 && (impAlive || blocked) && !room.winner) {
+    room.winner = impAlive ? '邪恶阵营获胜（恶魔屠城）' : '邪恶阵营获胜（只剩两名玩家存活）';
   }
 
   if (room.winner) {

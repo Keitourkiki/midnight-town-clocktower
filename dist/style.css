@@ -299,3 +299,20 @@ footer{flex-direction: column}}
 .st-more .mini-input{width: 100%;margin: 6px 0 2px;padding: 5px 8px;background: color-mix(in srgb,var(--text) 1%,var(--bg));color: var(--text);border: 1px solid var(--line);border-radius: 4px;font: inherit}
 .st-cand small{white-space: nowrap;font-size: 11px}
 .st-head-ctl label.tiny{display: inline-flex;align-items: center;gap: 4px}
+/* 梦殒春宵等非暗流涌动剧本：剧本切换、白天能力面板、选角色、疯狂与举报（暗流涌动的房间里这些元素都不出现） */
+.edition-note{font-size: 10px;color: var(--gold);margin: 0 0 4px;line-height: 1.5}
+.snv-panel .st-block > b{display: block;color: var(--gold)}
+.snv-panel .st-actions{margin-top: 6px}
+.snv-panel input[type=number]{flex: 0 0 64px;width: 64px;padding: 3px 6px}
+.snv-panel input[type=checkbox]{flex: none;width: auto;padding: 0;margin: 0 3px 0 0}
+.snv-panel textarea{width: 100%;margin-top: 6px;background: color-mix(in srgb,var(--text) 1%,var(--bg));color: var(--text);border: 1px solid var(--line);border-radius: 4px;padding: 6px 8px;font: inherit;resize: vertical}
+.snv-panel label.tiny{display: inline-flex;align-items: center;font-size: 11px;letter-spacing: 0}
+.snv-urgent{border: 1px solid color-mix(in srgb,var(--red) 55%,var(--bg)) !important;border-radius: 5px;padding: 8px 10px !important;margin: 6px 0;background: color-mix(in srgb,var(--red) 7%,var(--bg))}
+.snv-mad{color: var(--gold)}
+.snv-preview{color: var(--text)}
+.char-pick{display: flex;flex-wrap: wrap;gap: 6px;align-items: center;width: 100%}
+.char-pick small{width: 100%;color: var(--muted)}
+.seat.nopick{opacity: .35;cursor: not-allowed}
+.snv-mad-row{align-items: center}
+.snv-mad-row.violated > span{color: var(--red)}
+.grimoire-item.off{opacity: .6}

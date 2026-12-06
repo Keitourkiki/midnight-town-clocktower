@@ -6,11 +6,14 @@
 //   by     施加者的座位（没有时为 null）
 //   source 来源：施加者的角色，或 'st'（说书人用魔典工具手动设置）
 //   until  何时自动移除：'night' = 下一个夜晚开始结算时；null = 一直保留，直到被替换或手动清除
-//   while  何时生效：'always' = 一直生效；缺省 = 施加者存活并且仍持有来源角色的能力（投毒者的毒、亡骨魔的毒、哲学家造成的醉酒）
+//   while  何时生效：'always' = 一直生效；缺省 = 施加者存活并且仍持有来源角色的能力（投毒者的毒、亡骨魔的毒、哲学家造成的醉酒）；
+//          其他取值由剧本的 reminderWhile[取值](room, r, roles) 判断（梦殒春宵的 'philosopher'、'vigor'）
 //   其他字段按种类附带，例如 mad 的 role（要"疯狂"证明的角色）
 //
 // 旧版本房间把这些状态存在 room.poisoned / poisonedBy / stPoison / monkProtected / redHerring 与座位的 masterSeat 上，
 // 第一次读取时原地迁移过来（视图、对局记录、云快照里的字段名和取值不变）。
+
+import { editionOf } from './registry.mjs';
 
 const LEGACY_ROOM_FIELDS = ['poisoned', 'poisonedBy', 'stPoison', 'monkProtected', 'redHerring'];
 
@@ -58,6 +61,9 @@ const first = (room, pred) => reminders(room).find(pred) || null;
  */
 export function reminderActive(room, r, roles = null) {
   if (r.while === 'always' || r.source === 'st' || r.by == null) return true;
+  // 剧本自定义的生效条件（梦殒春宵：哲学家造成的醉酒要求哲学家健康；亡骨魔的毒随爪牙保留的能力）。暗流涌动没有。
+  const custom = r.while && editionOf(room).reminderWhile?.[r.while];
+  if (custom) return custom(room, r, roles);
   const s = room.seats[r.by];
   if (r.source === 'poisoner') return Boolean(s?.alive && (roles ? roles[r.by] : s.role) === 'poisoner');
   // 其他来源：施加者存活（或死后仍保留能力，例如被亡骨魔杀死的爪牙）并且仍持有来源角色的能力（失去能力时持续效果随之结束）。

@@ -10,7 +10,7 @@ import { STATEMENT_KINDS, sampleStatements, statementText, statementTrue } from 
 import { checkWin } from '../../rules/win.mjs';
 import { clockNow } from '../../core/clock.mjs';
 import { WAKE_MS, checkNightComplete } from '../../rules/night.mjs';
-import { abilityUsed, filterByMode, markUsed, snvInfo } from './common.mjs';
+import { abilityUsed, filterByMode, markUsed, snvInfo, truthMode } from './common.mjs';
 
 /** AI 说书人回复白天私下请求的延迟：4–8 秒随机。 */
 export const replyDelay = () => 4000 + Math.floor(miscRand() * 4000);
@@ -26,6 +26,7 @@ function savantVisit(room, idx) {
   const s = room.seats[idx];
   if (s.savantDay === room.day) throw new Error('你今天已经拜访过说书人了');
   s.savantDay = room.day;
+  room.ledger.push({ t: 'visit', day: room.day, seat: idx, role: 'savant' });
   addLog(room, '📜 你去拜访了说书人，请稍候……', { seat: idx });
   const stmts = sampleStatements(room, ruleRand, { exclude: [], count: 28, roles: Object.keys(scriptRoles(room)) })
     .map(x => ({ s: x, t: statementTrue(room, x) }));
@@ -36,6 +37,7 @@ function savantVisit(room, idx) {
     const [x, y] = ruleRand() < 0.5 ? [a, b] : [b, a];
     pairs.push({
       key: `sv${pairs.length}`,
+      a: x, b: y,
       label: `${statementText(x.s)} ／ ${statementText(y.s)}`,
       truth: x.t !== y.t, // "一真一假"是否成立
       msg: `说书人告诉你两条信息，一条为真、一条为假：① ${statementText(x.s)}；② ${statementText(y.s)}。`,
@@ -45,7 +47,10 @@ function savantVisit(room, idx) {
   for (let k = 0; k < Math.min(10, trues.length, falses.length); k++) add(trues[k], falses[k]);
   for (let k = 0; k + 1 < Math.min(8, falses.length); k += 2) add(falses[k], falses[k + 1]);
   for (let k = 0; k + 1 < Math.min(6, trues.length); k += 2) add(trues[k], trues[k + 1]);
-  const d = snvInfo(room, idx, '📜 【博学者】', filterByMode(room, idx, pairs), '', { daytime: true });
+  // 官方百科（涡流）：涡流在场时博学者的两条信息都是假的（不能是两条真的）。
+  const mode = truthMode(room, idx);
+  const legal = mode === 'false' ? pairs.filter(p => !p.a.t && !p.b.t) : pairs;
+  const d = snvInfo(room, idx, '📜 【博学者】', filterByMode(room, idx, legal).map(({ a, b, ...o }) => o), '', { daytime: true });
   settleDecision(room, { ...d, delayMs: replyDelay() });
 }
 
@@ -61,6 +66,7 @@ function artistAsk(room, idx, { question, text }) {
   if (!q && !free) throw new Error('请提出一个问题');
   if (free && !room.storyteller && !room.advisor) throw new Error('没有真人说书人或大模型时，只能用结构化提问');
   markUsed(room, idx, 'artist');
+  room.ledger.push({ t: 'visit', day: room.day, seat: idx, role: 'artist' });
   const asked = q ? `${statementText(q)}？` : free;
   addLog(room, `🎨 你私下问说书人："${asked}"，请稍候……`, { seat: idx });
   const truth = q ? statementTrue(room, q) : null;
@@ -89,6 +95,7 @@ function jugglerGuess(room, idx, { guesses }) {
   if (!clean.length) throw new Error('请至少猜测一名玩家的角色');
   const correct = clean.filter(g => room.seats[g.seat].role === g.role).length;
   s.juggle = { day: room.day + 1, guesses: clean, correct, done: false };
+  room.ledger.push({ t: 'juggle', day: room.day, seat: idx, guesses: clean.map(g => ({ ...g })) });
   addLog(room, `🤹 ${idx + 1} 号「${s.name}」公开猜测：${clean.map(g => `${g.seat + 1}号是【${roleName(g.role)}】`).join('，')}。`, { cue: 'juggler' });
 }
 
@@ -101,8 +108,9 @@ export function klutzChoose(room, idx, { targetSeat }) {
   room.klutzPending = null;
   addLog(room, `🤡 呆瓜 ${idx + 1} 号「${room.seats[idx].name}」公开选择了 ${t + 1} 号「${room.seats[t].name}」。`, { cue: 'klutz' });
   room.ledger.push({ t: 'klutz', day: room.day, seat: idx, x: t });
+  // 官方百科：选中邪恶玩家时呆瓜的阵营落败（呆瓜本人是邪恶的、又选中邪恶玩家时，善良获胜）。
   if (p.healthy && alignOf(room, t) === 'evil') {
-    room.winner = '邪恶阵营获胜（呆瓜选中了邪恶玩家）';
+    room.winner = alignOf(room, idx) === 'evil' ? '善良阵营获胜（邪恶的呆瓜选中了邪恶玩家）' : '邪恶阵营获胜（呆瓜选中了邪恶玩家）';
     checkWin(room);
     return;
   }

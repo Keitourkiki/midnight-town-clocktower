@@ -49,7 +49,8 @@ export function dreamerDecision(room, idx) {
 export function mathematicianDecision(room, idx) {
   const N = room.seats.length;
   const truth = abnormalSinceDawn(room, idx);
-  const opts = range(Math.min(N - 1, 6)).map(n => ({
+  // 候选到 6 为止，但真实人数更多时也要包含它（否则健康的数学家没有合法选项）。
+  const opts = range(Math.max(truth + 1, Math.min(N - 1, 6))).map(n => ({
     key: `m${n}`, label: `${n} 人`, truth: n === truth,
     msg: `从上个黎明起，有 ${n} 名玩家的能力因为其他角色而未正常生效。`, evidence: { k: 'math', n }
   }));
@@ -64,10 +65,13 @@ function yesNo(room, idx, prefix, truth, yesMsg, noMsg, k) {
   return snvInfo(room, idx, prefix, filterByMode(room, idx, opts), `真实：${truth ? '是' : '否'}`);
 }
 
+// 夜晚 N 前面的白天是第 N − 1 天（room.day 在黄昏时加一），卖花女孩、城镇公告员夜里问的"今天白天"就是它。
+const dayBefore = room => (room.phase === 'night' ? room.day - 1 : room.day);
+
 /** 今天白天的投票里是否有恶魔投过赞成（按投票时的角色，记在账本的 snv_vote 里）。 */
-export const demonVotedToday = room => (room.ledger || []).some(e => e.t === 'snv_vote' && e.day === room.day && e.demonVoted);
+export const demonVotedToday = room => (room.ledger || []).some(e => e.t === 'snv_vote' && e.day === dayBefore(room) && e.demonVoted);
 /** 今天白天是否有爪牙发起过提名。 */
-export const minionNominatedToday = room => (room.ledger || []).some(e => e.t === 'snv_nom' && e.day === room.day && e.minion);
+export const minionNominatedToday = room => (room.ledger || []).some(e => e.t === 'snv_nom' && e.day === dayBefore(room) && e.minion);
 
 export const flowergirlDecision = (room, idx) => yesNo(room, idx, `✿ 【卖花女孩第 ${room.day} 夜信息】`, demonVotedToday(room),
   '今天白天【有】恶魔投过票。', '今天白天【没有】恶魔投过票。', 'flower');

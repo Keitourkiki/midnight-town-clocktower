@@ -180,7 +180,9 @@ function nightStepSeats(room, step) {
 export function runNightQueue(room) {
   if (!room.night) return;
   const ed = editionOf(room);
-  for (const step of nightOrder(room)) {
+  let order = nightOrder(room);
+  for (let k = 0; k < order.length; k++) {
+    const step = order[k];
     for (const idx of nightStepSeats(room, step)) {
       const key = `${step}:${idx}`;
       if (room.night.done.includes(key)) continue;
@@ -192,6 +194,14 @@ export function runNightQueue(room) {
       }
       if (decision && !settleDecision(room, { ...decision, stepKey: key })) return;
       room.night.done.push(key);
+    }
+    // 这一步可能让别人当晚获得"开局得知"类能力（哲学家选了钟表匠、麻脸巫婆造出镜像双子）：按新的顺序继续排后面的步骤。
+    // 暗流涌动的夜晚顺序整夜不变，这里不会改动。
+    const again = nightOrder(room);
+    const at = again.indexOf(step);
+    if (at !== -1 && (again.length !== order.length || again.some((x, j) => x !== order[j]))) {
+      order = again;
+      k = at;
     }
   }
   if (room.night.holdUntil && clockNow() < room.night.holdUntil) {

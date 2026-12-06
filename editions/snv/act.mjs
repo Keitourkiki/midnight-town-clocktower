@@ -29,12 +29,27 @@ export function philosopherStep(room, idx) {
     return null;
   }
   for (const t of room.seats) {
-    if (t.index !== idx && t.role === c) {
-      addReminder(room, { key: 'drunk', seat: t.index, by: idx, source: c });
-      markAbnormal(room, t.index, 'philosopher');
-    }
+    if (t.index !== idx && t.role === c) philosopherDrunk(room, idx, t.index, c);
   }
   return null;
+}
+
+/**
+ * 哲学家获得的能力所属的角色在场：那名玩家醉酒（while: 'philosopher'，见 hooks.mjs 的 reminderWhile）。
+ * 哲学家死亡、醉/毒、换了角色时他恢复清醒。醉酒本身不算数学家要数的"能力异常"（只有因此给错信息、能力失效才算）。
+ */
+export function philosopherDrunk(room, phil, seat, role) {
+  addReminder(room, { key: 'drunk', seat, by: phil, source: role, while: 'philosopher' });
+}
+
+/** 麻脸巫婆等让某个角色中途入场：如果有哲学家正持有这个能力，新入场的这名玩家醉酒（官方百科：哲学家选时不在场、后来在场，也醉酒）。 */
+export function philosopherDrunkOnEntry(room, seat) {
+  const role = room.seats[seat].role;
+  for (const p of room.seats) {
+    if (p.index !== seat && p.role === 'philosopher' && p.ability === role && !reminders(room).some(r => r.key === 'drunk' && r.seat === p.index && r.source === 'philosopher-fail')) {
+      philosopherDrunk(room, p.index, seat, role);
+    }
+  }
 }
 
 export function snakecharmerStep(room, idx) {
@@ -62,14 +77,14 @@ export function snakecharmerStep(room, idx) {
   return null;
 }
 
-/** 镜像双子：首夜（或中途成为镜像双子的当晚）两人互相得知对方的角色。 */
+/** 镜像双子：首夜（或中途成为镜像双子的当晚）两人互相得知对方的角色。idx 为持有镜像双子角色的座位。 */
 export function eviltwinStep(room, idx) {
   const p = twinPair(room);
-  if (!p || p.evil !== idx) return null;
-  const e = room.seats[p.evil];
-  const g = room.seats[p.good];
-  nightPrivate(room, `👥 【镜像双子】你的对立双子是 ${seatName(room, p.good)}，他是【${roleName(g.role)}】。`, p.evil, 'eviltwin');
-  nightPrivate(room, `👥 【镜像双子】${seatName(room, p.evil)}是你的对立双子，他是【${roleName(e.role)}】（邪恶）。`, p.good, 'eviltwin');
+  if (!p || p.holder !== idx) return null;
+  const h = room.seats[p.holder];
+  const o = room.seats[p.other];
+  nightPrivate(room, `👥 【镜像双子】你的对立双子是 ${seatName(room, p.other)}，他是【${roleName(o.role)}】。`, p.holder, 'eviltwin');
+  nightPrivate(room, `👥 【镜像双子】${seatName(room, p.holder)}是你的对立双子，他是【${roleName(h.role)}】（${alignOf(room, p.holder) === 'evil' ? '邪恶' : '善良'}）。`, p.other, 'eviltwin');
   return null;
 }
 
@@ -113,12 +128,12 @@ export function pithagStep(room, idx) {
     markAbnormal(room, idx, 'pithag');
     return null;
   }
-  const wasDemon = isDemonRole(room.seats[t].role);
-  setCharacter(room, t, c);
-  if (room.seats[t].role === 'eviltwin') pairNewTwin(room, t);
+  setCharacter(room, t, c); // 新角色是镜像双子时，onRoleChange 为他配对立双子
+  philosopherDrunkOnEntry(room, t);
   tellRole(room, t, '：麻脸巫婆改变了你');
   room.ledger.push({ t: 'pithag', day: room.day, seat: idx, x: t, role: c });
-  if (isDemonRole(c) && !wasDemon) {
+  // 官方百科："If a Demon is made, deaths tonight are arbitrary"——把恶魔变成另一种恶魔也算造出了恶魔。
+  if (isDemonRole(c)) {
     room.night.arbitrary = true;
     return arbitraryDeathsDecision(room, idx, t);
   }
@@ -135,24 +150,42 @@ function arbitraryDeathsDecision(room, hag, newDemon) {
   return { kind: 'snv_kill', seat: newDemon, meta: { highLeverage: true }, title: `第 ${room.day} 夜 · 麻脸巫婆造出了新的恶魔（${newDemon + 1}号【${roleName(room.seats[newDemon].role)}】）：当晚的死亡由你决定`, candidates: cands };
 }
 
-/** 中途成为镜像双子的人：选一名善良玩家作为对立双子，两人当晚互相得知。 */
-export function pairNewTwin(room, evilSeat) {
+/**
+ * 中途成为镜像双子的人：说书人为他选一名对立阵营的玩家作为对立双子，两人当晚互相得知。
+ * 官方百科：善良的玩家被变成镜像双子时仍是善良的，他的对立双子是一名邪恶玩家。
+ */
+export function pairNewTwin(room, holder) {
   clearReminders(room, r => r.key === 'twin');
-  const goods = room.seats.filter(x => x.index !== evilSeat && alignOf(room, x.index) === 'good').map(x => x.index);
-  const g = pick(goods, miscRand);
+  const mine = alignOf(room, holder);
+  const pool = room.seats.filter(x => x.index !== holder && alignOf(room, x.index) !== mine).map(x => x.index);
+  const living = pool.filter(i => room.seats[i].alive);
+  const g = pick(living.length ? living : pool, miscRand);
   if (g == null) return;
-  addReminder(room, { key: 'twin', seat: g, by: evilSeat, source: 'eviltwin', while: 'always' });
+  addReminder(room, { key: 'twin', seat: g, by: holder, source: 'eviltwin', while: 'always' });
+  room.ledger.push({ t: 'twin', day: room.day, seat: holder, x: g });
 }
 
 // ── 恶魔 ──
 
-function demonCanKill(room, idx, role) {
+/**
+ * 恶魔今晚要杀的目标：number；不杀时为 null；需要先唤醒时为唤醒请求。
+ * 今晚才成为恶魔的玩家（舞蛇人刚和恶魔交换）在行动阶段没选过，到恶魔的顺序时唤醒他选；
+ * 麻脸巫婆造出恶魔的夜晚，死亡由说书人决定，不再唤醒新恶魔。
+ */
+function demonTarget(room, idx, role) {
   const s = room.seats[idx];
-  if (!s.alive || s.role !== role || !actedAs(s, role)) return null;
-  const t = s.nightTargets?.[0];
+  if (!s.alive || s.role !== role) return null;
+  let t;
+  if (actedAs(s, role)) t = s.nightTargets?.[0];
+  else {
+    if (room.night?.arbitrary || room.day === 1) return null;
+    const tg = stepTargets(room, idx, role, 1);
+    if (!Array.isArray(tg)) return tg;
+    t = tg[0];
+  }
   if (t == null || !room.seats[t]) return null;
   if (!isHealthy(room, idx)) {
-    markAbnormal(room, idx, role);
+    if (room.seats[t].alive) markAbnormal(room, idx, role);
     return null;
   }
   return t;
@@ -164,7 +197,8 @@ function demonKill(room, idx, t) {
 }
 
 export function fangguStep(room, idx) {
-  const t = demonCanKill(room, idx, 'fanggu');
+  const t = demonTarget(room, idx, 'fanggu');
+  if (t != null && typeof t === 'object') return t;
   if (t == null || !room.seats[t].alive) return null;
   if (roleTeam(room.seats[t].role) === 'outsider' && !room.fangguJumped && t !== idx) {
     room.fangguJumped = true;
@@ -179,29 +213,33 @@ export function fangguStep(room, idx) {
 }
 
 export function nodashiiStep(room, idx) {
-  const t = demonCanKill(room, idx, 'nodashii');
+  const t = demonTarget(room, idx, 'nodashii');
+  if (t != null && typeof t === 'object') return t;
   if (t != null) demonKill(room, idx, t);
   return null;
 }
 
 export function vortoxStep(room, idx) {
-  const t = demonCanKill(room, idx, 'vortox');
+  const t = demonTarget(room, idx, 'vortox');
+  if (t != null && typeof t === 'object') return t;
   if (t != null) demonKill(room, idx, t);
   return null;
 }
 
 export function vigormortisStep(room, idx) {
-  const t = demonCanKill(room, idx, 'vigormortis');
+  const t = demonTarget(room, idx, 'vigormortis');
+  if (t != null && typeof t === 'object') return t;
   if (t == null || !room.seats[t].alive) return null;
   demonKill(room, idx, t);
   if (roleTeam(room.seats[t].role) !== 'minion') return null;
   room.seats[t].keepsAbility = true;
+  room.ledger.push({ t: 'keep', day: room.day, seat: t, by: idx });
   const tf = townsfolkNeighbors(room, t);
   if (!tf.length) return null;
   return {
     kind: 'snv_vigor', seat: t, meta: {},
     title: `第 ${room.day} 夜 · 亡骨魔杀死了爪牙 ${t + 1}号：选择他的一名镇民邻座中毒`,
-    candidates: tf.map(x => ({ key: `vp${x}`, label: `${seatName(room, x)}【${roleName(room.seats[x].role)}】中毒`, tag: '', truthful: true, effect: { poison: x, by: idx } }))
+    candidates: tf.map(x => ({ key: `vp${x}`, label: `${seatName(room, x)}【${roleName(room.seats[x].role)}】中毒`, tag: '', truthful: true, effect: { poison: x, by: idx, minion: t } }))
   };
 }
 
@@ -220,9 +258,9 @@ export function barberStep(room, idx) {
   return null;
 }
 
-/** 今晚要处理的理发师（今天白天或今晚死亡、还没处理过）。 */
+/** 今晚要处理的理发师（今天白天或今晚死亡、还没处理过）。哲学家获得理发师能力后死亡也算（记在 barberSeat）。 */
 export const barberSeats = room => (room.barberDied != null && room.barberDied >= room.day - 1 && room.barberHandled !== room.barberDied
-  ? room.seats.filter(s => s.role === 'barber' && !s.alive).map(s => s.index).slice(0, 1) : []);
+  ? [room.barberSeat ?? room.seats.find(s => s.role === 'barber' && !s.alive)?.index].filter(i => i != null) : []);
 
 /** 恶魔用理发师的能力交换两名玩家的角色（不能选另一个恶魔；可以不选）。 */
 export function applyBarberSwap(room, demon, targets) {
@@ -238,8 +276,9 @@ export function applyBarberSwap(room, demon, targets) {
   tellRole(room, b, '：理发师的能力让你与别人交换了角色');
 }
 
-/** 今晚要处理的心上人（已死亡、还没让人醉酒）。 */
-export const sweetheartSeats = room => (room.sweetheartDied && !room.sweetheartHandled ? room.seats.filter(s => s.role === 'sweetheart' && !s.alive).map(s => s.index).slice(0, 1) : []);
+/** 今晚要处理的心上人（已死亡、还没让人醉酒）。哲学家获得心上人能力后死亡也算（记在 sweetheartSeat）。 */
+export const sweetheartSeats = room => (room.sweetheartDied && !room.sweetheartHandled
+  ? [room.sweetheartSeat ?? room.seats.find(s => s.role === 'sweetheart' && !s.alive)?.index].filter(i => i != null) : []);
 
 export function sweetheartStep(room, idx) {
   if (!room.sweetheartDied || room.sweetheartHandled) return null;
@@ -248,14 +287,22 @@ export function sweetheartStep(room, idx) {
   return { kind: 'snv_drunk', seat: null, meta: {}, title: `第 ${room.day} 夜 · 心上人死亡：选择一名玩家从此醉酒`, candidates: cands };
 }
 
-/** 剧本自定义的裁量点生效（rules/decision.mjs 的 applyDecision 调用）。 */
+/** 剧本自定义的裁量点生效（rules/decision.mjs 的 applyDecision 调用）。说书人的选择写进账本，供独立合法性检查重放。 */
 export function snvApplyDecision(room, p, cand) {
   if (!cand) return;
-  if (p.kind === 'snv_kill' && cand.effect.victim != null) killAtNight(room, cand.effect.victim, p.seat);
-  if (p.kind === 'snv_vigor') addReminder(room, { key: 'poisoned', seat: cand.effect.poison, by: cand.effect.by, source: 'vigormortis' });
+  if (p.kind === 'snv_kill' && cand.effect.victim != null) {
+    // 官方百科（贤者）：这些死亡算麻脸巫婆的攻击，不是恶魔杀的。
+    room.ledger.push({ t: 'hag_kill', day: room.day, seat: cand.effect.victim });
+    killAtNight(room, cand.effect.victim, null);
+  }
+  if (p.kind === 'snv_vigor') {
+    // 亡骨魔的毒随那名爪牙保留的能力存在（while: 'vigor'，见 hooks.mjs）：亡骨魔死亡、爪牙变成别的角色时解除。
+    addReminder(room, { key: 'poisoned', seat: cand.effect.poison, by: cand.effect.by, source: 'vigormortis', minion: cand.effect.minion, while: 'vigor' });
+    room.ledger.push({ t: 'poison', day: room.day, seat: cand.effect.poison, by: cand.effect.minion, source: 'vigormortis' });
+  }
   if (p.kind === 'snv_drunk') {
+    // 官方百科（数学家）：醉酒本身不算能力异常，只有因此给错信息、能力失效才算。
     addReminder(room, { key: 'drunk', seat: cand.effect.drunk, source: 'sweetheart', while: 'always' });
-    markAbnormal(room, cand.effect.drunk, 'sweetheart');
+    room.ledger.push({ t: 'drunk', day: room.day, seat: cand.effect.drunk, source: 'sweetheart' });
   }
 }
-

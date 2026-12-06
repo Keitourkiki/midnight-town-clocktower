@@ -11,7 +11,7 @@ import { snvViewerExtras } from './view.mjs';
 import { endDay } from '../../rules/day.mjs';
 import { SNV_GUIDE } from './guide.mjs';
 import {
-  refreshVigor, snvBlocksGoodWin, snvOnDeath, snvOnDusk, snvOnExecute, snvOnInfoGiven, snvOnNominate, snvOnVotesDone
+  SNV_REMINDER_WHILE, snvBlocksGoodWin, snvOnDeath, snvOnDusk, snvOnExecute, snvOnInfoGiven, snvOnNominate, snvOnRoleChange, snvOnVotesDone
 } from './hooks.mjs';
 import {
   clockmakerDecision, dreamerDecision, flowergirlDecision, jugglerDecision, mathematicianDecision, oracleDecision, sageDecision,
@@ -98,7 +98,8 @@ export function snvEdition() {
       timerAt: klutzTimerAt,
       runTimer: klutzTimer,
       anyPhaseAbilities: new Set(['klutz']),
-      onRoleChange: room => refreshVigor(room),
+      onRoleChange: snvOnRoleChange,
+      reminderWhile: SNV_REMINDER_WHILE,
       stTools: { mad_execute: madExecuteTool },
       stView: room => ({ madness: madnessSummary(room), klutz: room.klutzPending ? { seat: room.klutzPending.seat, deadline: room.klutzPending.deadline ?? null } : null }),
       botLines: BOT_LINES,

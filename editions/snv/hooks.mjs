@@ -5,9 +5,10 @@ import { addLog } from '../../rules/log.mjs';
 import { onSeatDeath } from '../../rules/night.mjs';
 import { roleTeam } from '../../rules/registry.mjs';
 import { reminders } from '../../rules/reminders.mjs';
-import { hasAbility } from '../../rules/seats.mjs';
+import { abilityOf, hasAbility } from '../../rules/seats.mjs';
 import { checkWin } from '../../rules/win.mjs';
 import { isHealthy } from '../../rules/status.mjs';
+import { pairNewTwin } from './act.mjs';
 import { isDemonRole, markAbnormal, twinActive, twinPair, vortoxActive } from './common.mjs';
 
 /** 亡骨魔不在场（死亡、被换掉角色）时，被它杀死的爪牙失去保留的能力。 */
@@ -16,14 +17,53 @@ export function refreshVigor(room) {
   for (const s of room.seats) if (s.keepsAbility) s.keepsAbility = false;
 }
 
+/** 角色变化之后：亡骨魔的余波；新成为镜像双子的人（麻脸巫婆、理发师）配一名对立阵营的双子。 */
+export function snvOnRoleChange(room, i) {
+  refreshVigor(room);
+  if (i != null && room.seats[i]?.role === 'eviltwin' && twinPair(room)?.holder !== i) pairNewTwin(room, i);
+}
+
+// 递归保护：判断"哲学家是否健康"时会再查到别的提醒标记（诺-达鲺的毒要看诺-达鲺是否健康），同一座位重入时按健康处理。
+const checking = new Set();
+function sourceHealthy(room, i) {
+  if (checking.has(i)) return true;
+  checking.add(i);
+  try { return isHealthy(room, i); } finally { checking.delete(i); }
+}
+
+/**
+ * 提醒标记的生效条件（rules/reminders.mjs 的 reminderActive 按 while 调用）：
+ *   philosopher：哲学家获得的能力让在场的同名角色醉酒——哲学家存活、仍持有这个能力、自己没有醉/毒（官方百科）。
+ *   vigor：亡骨魔杀死的爪牙让一名镇民邻座中毒——亡骨魔存活且仍是亡骨魔，那名爪牙仍保留能力。
+ */
+export const SNV_REMINDER_WHILE = {
+  philosopher: (room, r) => {
+    const p = room.seats[r.by];
+    return Boolean(p?.alive && p.ability === r.source && sourceHealthy(room, r.by));
+  },
+  vigor: (room, r) => {
+    const v = room.seats[r.by];
+    const m = room.seats[r.minion];
+    return Boolean(v?.alive && v.role === 'vigormortis' && m && !m.alive && m.keepsAbility && roleTeam(m.role) === 'minion');
+  }
+};
+
 export function snvOnDeath(room, i, cause, by) {
   const s = room.seats[i];
+  // 哲学家获得的外来者、贤者能力在他死亡时同样触发（官方百科：Philosopher）。
+  const ab = abilityOf(s);
   if (s.role === 'vigormortis') refreshVigor(room);
-  if (s.role === 'sweetheart' && isHealthy(room, i)) room.sweetheartDied = true;
-  if (s.role === 'barber' && isHealthy(room, i)) room.barberDied = room.day;
-  if (s.role === 'klutz') room.klutzPending = { seat: i, day: room.day, cause, healthy: isHealthy(room, i) };
+  if (ab === 'sweetheart' && isHealthy(room, i) && !room.sweetheartDied) {
+    room.sweetheartDied = true;
+    room.sweetheartSeat = i;
+  }
+  if (ab === 'barber' && isHealthy(room, i)) {
+    room.barberDied = room.day;
+    room.barberSeat = i;
+  }
+  if (ab === 'klutz') room.klutzPending = { seat: i, day: room.day, cause, healthy: isHealthy(room, i) };
   // 贤者被恶魔杀死：当晚的贤者步骤里得知两名玩家。
-  if (s.role === 'sage' && cause === 'night' && by != null && isDemonRole(room.seats[by]?.role) && room.night) {
+  if (ab === 'sage' && cause === 'night' && by != null && isDemonRole(room.seats[by]?.role) && room.night) {
     room.night.sageKilled = { ...(room.night.sageKilled || {}), [i]: by };
   }
 }
@@ -35,7 +75,8 @@ export function snvOnNominate(room, from, target) {
   if (!curse) return false;
   const witch = room.seats[curse.by];
   const alive = room.seats.filter(s => s.alive).length;
-  if (!(witch && hasAbility(witch) && witch.role === 'witch') || alive <= 3) return false;
+  // 官方百科（状态）：女巫醉/毒时诅咒不生效，清醒后又生效。
+  if (!(witch && hasAbility(witch) && witch.role === 'witch' && isHealthy(room, curse.by)) || alive <= 3) return false;
   const s = room.seats[from];
   if (!s.alive) return false;
   s.alive = false;
@@ -61,10 +102,10 @@ export function snvOnDusk(room, { executed }) {
   if (!executed && !room.winner && vortoxActive(room)) room.winner = '邪恶阵营获胜（涡流：今天无人被处决）';
 }
 
-/** 镜像双子都存活（且邪恶双子的能力生效）时，善良无法获胜。 */
+/** 镜像双子都存活（且镜像双子的能力生效）时，善良无法获胜。 */
 export function snvBlocksGoodWin(room) {
   const p = twinPair(room);
-  return Boolean(p && room.seats[p.good]?.alive && room.seats[p.evil]?.alive && twinActive(room));
+  return Boolean(p && room.seats[p.holder]?.alive && room.seats[p.other]?.alive && twinActive(room));
 }
 
 /** 数学家：说书人给出的信息与魔典不符，记为一次异常。 */

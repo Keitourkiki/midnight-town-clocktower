@@ -1,7 +1,7 @@
 // 浏览器端到端（零依赖，需要 Node 22+ 的全局 WebSocket）：用本机 Chrome / Edge 的无头模式，经 Chrome DevTools Protocol 驱动真实页面。
 //
-//   node scripts/e2e.mjs                       # 服务端、单文件、跨网云三种模式
-//   node scripts/e2e.mjs --only server,cloud   # 只跑其中几种（server / single / cloud）
+//   node scripts/e2e.mjs                       # 服务端、梦殒春宵、单文件、跨网云四种模式
+//   node scripts/e2e.mjs --only server,cloud   # 只跑其中几种（server / snv / single / cloud）
 //   node scripts/e2e.mjs --record-ui           # 重新录制服务端模式的界面文字快照（test/golden/ui-v1.json）
 //   CHROME_PATH=... node scripts/e2e.mjs       # 指定浏览器
 //
@@ -30,7 +30,7 @@ if (typeof WebSocket !== 'function') {
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const UI_FILE = path.join(ROOT, 'test', 'golden', 'ui-v1.json');
-const MODES = ['server', 'single', 'cloud'];
+const MODES = ['server', 'snv', 'single', 'cloud'];
 const arg = (k, d = null) => {
   const i = process.argv.indexOf(`--${k}`);
   return i === -1 ? d : process.argv[i + 1];
@@ -432,6 +432,215 @@ async function serverMode(cdp) {
   }
 }
 
+// ───────────────────────── 梦殒春宵（服务端模式，真人说书人） ─────────────────────────
+// AI 说书人局的梦殒春宵每晚至少 15–20 秒；真人说书人局没有这个等待，所以用说书人席走完首夜与第一天：
+// 大厅切换剧本、角色图鉴、发身份控制台（梦殒春宵的角色、镜像双子的对立双子）、夜里选人加选角色、可选能力、
+// 白天能力（艺术家结构化提问、杂耍艺人猜测）、公开声明身份、举报疯狂、说书人按违反疯狂处决。
+// 这里的检查与暗流涌动的界面快照（test/golden/ui-v1.json）分开，不录快照。
+
+async function snvMode(cdp) {
+  console.log('\n梦殒春宵（服务端模式 · 真人说书人）');
+  const dataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'mt-e2e-snv-'));
+  setRandomStreams({ setup: seededRandom('e2e-snv:setup'), rule: seededRandom('e2e-snv:rule'), misc: seededRandom('e2e-snv:misc'), id: seededRandom('e2e-snv:id') });
+  const app = await createAppServer({
+    port: 0, host: '127.0.0.1', dataDir, quiet: true, cloudBridge: false, nightMinMs: 1500, enablePresets: false, adminToken: '', llm: { enabled: false }
+  });
+  const base = `http://127.0.0.1:${app.port}`;
+  const pages = [];
+  const waitLog = (p, s, label, ms = 12000) => p.waitFor(`(document.getElementById('logs')?.textContent || '').includes(${JSON.stringify(s)})`, label, ms);
+  const until = async (fn, label, ms = 8000) => {
+    const t0 = Date.now();
+    while (Date.now() - t0 < ms) { if (await fn()) return true; await sleep(100); }
+    throw new Error(`等待超时：${label}`);
+  };
+  // 记下页面上出现过的提示（操作失败时服务端的错误信息会显示在提示里），出错时一并打印，便于排查。
+  const watchToasts = p => p.eval(`(() => { const t = document.getElementById('toast'); window.__toasts = []; new MutationObserver(() => window.__toasts.push(t.textContent)).observe(t, { childList: true, characterData: true, subtree: true }); return true; })()`);
+  const toastsOf = p => p.eval(`(window.__toasts || []).slice(-6).join(' / ')`).catch(() => '');
+  try {
+    const host = await openPage(cdp, await newContext(cdp), '梦·房主');
+    pages.push(host);
+    await host.goto(`${base}/`);
+    await watchToasts(host);
+    await host.setValue('#playerName', '房主');
+    await host.setValue('#createSeatCountSelect', '7');
+    await host.click('#createRoomBtn');
+    const code = (await host.waitFor(`(document.getElementById('roomCodeDisplay')?.textContent || '').trim().match(/^[A-Z0-9]{6}$/)?.[0]`, '建房')).trim();
+    check(`建房后大厅有剧本选择，默认暗流涌动（${code}）`, (await host.visible('#editionRow')) && (await host.eval(`document.getElementById('editionSelect').value`)) === 'tb' && !(await host.visible('#editionNote')));
+    await host.setValue('#editionSelect', 'snv');
+    await host.waitFor(`(document.getElementById('scriptArtSub')?.textContent || '').includes('梦殒春宵 25角色')`, '切换为梦殒春宵');
+    check('切换剧本后显示梦殒春宵与实验性说明', (await host.visible('#editionNote')) && (await host.text('#scriptArtName')) === '梦殒春宵' && (await host.text('#editionNote')).includes('实验性剧本'));
+
+    const p2 = await openPage(cdp, await newContext(cdp), '梦·玩家二');
+    const p3 = await openPage(cdp, await newContext(cdp), '梦·玩家三');
+    const p4 = await openPage(cdp, await newContext(cdp), '梦·玩家四');
+    pages.push(p2, p3, p4);
+    for (const [p, nm] of [[p2, '玩家二'], [p3, '玩家三'], [p4, '玩家四']]) {
+      await p.goto(`${base}/`);
+      await watchToasts(p);
+      await p.setValue('#playerName', nm);
+      await p.setValue('#roomCodeInput', code);
+      await p.click('#joinRoomBtn');
+      await p.waitFor(`/号玩家位/.test(document.getElementById('mySeatDisplay')?.textContent || '')`, '入座');
+    }
+    const [s2, s3, s4] = [await p2.mySeat(), await p3.mySeat(), await p4.mySeat()];
+    check('玩家看到当前剧本且不能切换', await p2.eval(`(() => { const s = document.getElementById('editionSelect'); return s.value === 'snv' && s.disabled; })()`));
+    check('公屏有剧本切换公告', (await p2.text('#logs')).includes('剧本切换为《梦殒春宵》'));
+
+    // 角色图鉴、通用过场动画、玩法指南都按房间的剧本。
+    await p2.click('#rolesNav');
+    await p2.waitFor(`document.getElementById('modal')?.open`, '打开角色图鉴');
+    const guideTitle = await p2.text('#modalTitle');
+    const guideBody = await p2.text('#modalBody');
+    check('角色图鉴按房间剧本显示（梦殒春宵 25 角色）', guideTitle.includes('梦殒春宵 25 角色') && guideBody.includes('钟表匠') && !guideBody.includes('洗衣妇'), guideTitle);
+    await p2.click('.rolecard[data-cs-role="clockmaker"]');
+    await p2.waitFor(`document.getElementById('cutscene').classList.contains('show') && document.querySelector('#cutscene .cs-title').textContent.includes('钟表匠')`, '梦殒春宵角色的过场动画');
+    check('梦殒春宵的角色卡片播放通用过场动画', true);
+    await p2.click('#cutscene');
+    await p2.click('#rulesNav');
+    await p2.waitFor(`document.getElementById('modal')?.open`, '打开玩法指南');
+    check('玩法指南按房间剧本显示', (await p2.text('#modalTitle')).includes('梦殒春宵'), await p2.text('#modalTitle'));
+    await p2.click('#closeModal');
+
+    // 房主入座说书人席，开局进入发身份控制台。
+    await host.click('#storytellerBtn');
+    await host.waitFor(`(document.getElementById('mySeatDisplay')?.textContent || '').includes('说书人席')`, '房主入座说书人席');
+    await host.click('#start');
+    await host.waitFor(`!!document.querySelector('[data-st-setup-op="confirm"]')`, '发身份控制台');
+    const optText = await host.eval(`[...document.querySelectorAll('[data-st-setup-role="0"] option')].map(o => o.textContent).join(' ')`);
+    check('发身份控制台只列梦殒春宵的角色', /钟表匠/.test(optText) && /涡流/.test(optText) && !/洗衣妇|小恶魔/.test(optText), optText.slice(0, 80));
+
+    // 用控制台改身份：玩家二洗脑师、玩家三杂耍艺人、玩家四哲学家，AI 座位上放亡骨魔与镜像双子。
+    const hostToken = await host.token();
+    const draft = async () => (await apiRoom(base, code, hostToken))?.storytellerView?.setupDraft;
+    const bots = (await apiRoom(base, code, hostToken)).seats.filter(s => s.occupantType === 'bot').map(s => s.index);
+    const setRole = async (seat, role) => {
+      await host.setValue(`[data-st-setup-role="${seat}"]`, role);
+      await until(async () => (await draft())?.roles?.[seat] === role, `${seat + 1}号改为 ${role}`);
+      await host.waitFor(`document.querySelector('[data-st-setup-role="${seat}"]')?.value === ${JSON.stringify(role)}`, `控制台显示 ${seat + 1}号为 ${role}`);
+    };
+    const demonAt = (await draft()).roles.findIndex(r => ['fanggu', 'vigormortis', 'nodashii', 'vortox'].includes(r));
+    await setRole(demonAt, 'vigormortis');
+    await setRole(bots[0], 'vigormortis'); // 选中已分配的角色时两座互换：恶魔挪到 AI 座位
+    await setRole(s2, 'cerenovus');
+    await setRole(s3, 'juggler');
+    await setRole(s4, 'philosopher');
+    await setRole(bots[1], 'eviltwin');
+    await host.waitFor(`!!document.querySelector('[data-st-setup="twin"]')`, '镜像双子的对立双子选择');
+    const twinOpts = await host.eval(`[...document.querySelectorAll('[data-st-setup="twin"] option')].map(o => +o.value)`);
+    const twinSeat = bots.slice(2).find(b => twinOpts.includes(b));
+    check('镜像双子在场时出现对立双子选择（只列善良玩家）', twinSeat != null && ![bots[0], bots[1], s2].some(x => twinOpts.includes(x)), JSON.stringify(twinOpts));
+    await host.setValue('[data-st-setup="twin"]', String(twinSeat));
+    await until(async () => (await draft())?.twin === twinSeat, '设置对立双子');
+    const d1 = await draft();
+    check('说书人改身份与对立双子生效', d1.roles[s2] === 'cerenovus' && d1.roles[s3] === 'juggler' && d1.roles[s4] === 'philosopher' && d1.roles[bots[0]] === 'vigormortis' && d1.twin === twinSeat, JSON.stringify(d1.roles));
+
+    await host.click('[data-st-setup-op="confirm"]');
+    await phaseIs(p2, '暗夜');
+    check('身份面板显示梦殒春宵的角色与阵营', (await p2.text('#identityBody')).includes('洗脑师') && (await p2.text('#identityBody')).includes('邪恶阵营') && (await p4.text('#identityBody')).includes('哲学家'));
+    check('说书人魔典显示提醒标记（对立双子）', (await host.text('#identityBody')).includes('对立双子'), (await host.text('#identityBody')).slice(-120));
+
+    // 首夜：洗脑师选人并选角色；哲学家只选角色（可以不使用）；杂耍艺人确认闭眼。
+    await p2.waitFor(`!!document.querySelector('[data-pick-char="savant"]')`, '洗脑师的角色选择');
+    check('洗脑师只能选善良角色', !(await p2.exists('[data-pick-char="witch"]')) && (await p2.eval(`document.getElementById('advance').disabled`)), await p2.text('#advance'));
+    await p2.click(`[data-seat="${s4}"]`);
+    await p2.click('[data-pick-char="savant"]');
+    await p2.waitFor(`!document.getElementById('advance').disabled && /角色 1\\/1/.test(document.getElementById('advance').textContent)`, '洗脑师选满');
+    await p2.click('#advance');
+    await waitLog(p2, '疯狂"地证明自己是【博学者】', '洗脑师的回执');
+    check('洗脑师提交「选人 + 选角色」', true);
+
+    await p4.waitFor(`!!document.querySelector('[data-pick-char="artist"]')`, '哲学家的角色选择');
+    check('可选能力有「今晚不使用能力」按钮', (await p4.text('#skipNightBtn')).includes('今晚不使用能力') && (await p4.eval(`document.getElementById('advance').disabled`)));
+    await p4.click('[data-pick-char="artist"]');
+    await p4.waitFor(`!document.getElementById('advance').disabled`, '哲学家选满');
+    await p4.click('#advance');
+    await waitLog(p4, '你选择获得【艺术家】的能力', '哲学家的回执');
+    check('哲学家选择获得艺术家的能力', true);
+
+    await p3.waitFor(`/确认闭眼/.test(document.getElementById('advance')?.textContent || '')`, '杂耍艺人首夜无需选人');
+    await p3.click('#advance');
+    const decided = await resolveNight(host, p2);
+    await phaseIs(p2, '白天');
+    check(`说书人裁定（${decided} 次）后进入第一天`, true);
+
+    // 第一天：身份面板、疯狂要求、面板里的白天能力。
+    await p4.waitFor(`(document.getElementById('identityBody')?.textContent || '').includes('疯狂地证明自己是【博学者】')`, '疯狂要求出现在身份面板');
+    check('身份面板显示获得的能力与疯狂要求', (await p4.text('#identityBody')).includes('已获得【艺术家】的能力'));
+    check('白天面板有艺术家提问与公开声明', (await p4.visible('#snvPanel')) && (await p4.exists('[data-snv="artist"]')) && (await p4.exists('[data-snv="declare"]')));
+    check('白天面板有杂耍艺人猜测', await p3.exists('[data-jg-seat="4"]'));
+    check('梦殒春宵不显示猎手开枪', !(await p2.exists('#skillModalBtn')));
+    await p2.click(`[data-seat="${s4}"]`);
+    await p2.waitFor(`!!document.getElementById('nominateBtn')`, '提名按钮');
+    check('选中座位后只有提名与私聊，没有猎手', !(await p2.text('#choices')).includes('猎手'), await p2.text('#choices'));
+    await p2.click(`[data-seat="${s4}"]`);
+    await host.waitFor(`(document.getElementById('stConsole')?.textContent || '').includes('疯狂与举报')`, '说书人看到疯狂块');
+    check('说书人控制台列出被要求疯狂的玩家', (await host.text('#stConsole')).includes(`${s4 + 1}号`) && (await host.text('#stConsole')).includes('暂未违反'));
+
+    // 公开声明身份、举报疯狂。
+    check('公开声明默认选中被要求的角色', (await p4.eval(`document.getElementById('declareRole').value`)) === 'savant');
+    await p4.click('[data-snv="declare"]');
+    await waitLog(p2, '公开声明：我是【博学者】', '公开声明出现在公屏');
+    check('公开声明身份出现在公屏', true);
+    await p2.setValue('#reportSeat', String(s4));
+    await p2.click('[data-snv="report"]');
+    await waitLog(p2, '你的举报已送达说书人', '举报回执');
+    await host.waitFor(`(document.getElementById('stConsole')?.textContent || '').includes('${s2 + 1}号 → ${s4 + 1}号')`, '说书人看到举报');
+    check('举报只有举报者收到回执，说书人看到举报', !(await p4.text('#logs')).includes('举报已送达'));
+
+    // 艺术家：结构化提问"2 号是邪恶阵营吗"，健康的艺术家只能得到真话。
+    await p4.setValue('[data-ask-kind]', 'align_is');
+    await p4.waitFor(`!!document.querySelector('[data-ask="align"]')`, '提问字段随种类变化');
+    await p4.setValue('[data-ask="seat"]', String(s2));
+    await p4.setValue('[data-ask="align"]', 'evil');
+    check('提问预览', (await p4.text('[data-ask-preview]')).includes(`${s2 + 1}号是邪恶阵营`), await p4.text('[data-ask-preview]'));
+    await p4.click('[data-snv="artist"]');
+    await waitLog(p4, '你私下问说书人', '提问回执');
+    await until(async () => {
+      if ((await p4.text('#logs')).includes('说书人的回答是')) return true;
+      // 醉/毒的艺术家有两个合法回答，会挂起等说书人裁定：采纳一次后等这条裁定消失，避免对过期的裁定重复点击。
+      if (await host.exists('[data-st-decide="ai"]')) {
+        const t = await host.text('.st-pending b');
+        await host.click('[data-st-decide="ai"]').catch(() => {});
+        await host.waitFor(`document.querySelector('.st-pending b')?.textContent !== ${JSON.stringify(t)}`, '裁定被受理', 8000).catch(() => {});
+      }
+      return false;
+    }, '艺术家收到回答', 15000);
+    check('艺术家收到说书人的回答（真话：是）', (await p4.text('#logs')).includes('说书人的回答是：【是】'));
+    await p4.waitFor(`!document.querySelector('[data-snv="artist"]')`, '用过后提问按钮消失');
+
+    // 杂耍艺人公开猜测。
+    await p3.setValue('[data-jg-seat="0"]', String(s2));
+    await p3.setValue('[data-jg-role="0"]', 'cerenovus');
+    await p3.setValue('[data-jg-seat="1"]', String(s4));
+    await p3.setValue('[data-jg-role="1"]', 'artist');
+    await p3.click('[data-snv="juggler"]');
+    await waitLog(p2, '公开猜测', '杂耍艺人的猜测出现在公屏');
+    check('杂耍艺人公开猜测', (await p2.text('#logs')).includes(`${s2 + 1}号是【洗脑师】`));
+
+    // 改口声明别的角色 → 违反疯狂 → 说书人按违反疯狂处决（算作今天的处决，直接入夜）。
+    await p4.setValue('#declareRole', 'clockmaker');
+    await p4.click('[data-snv="declare"]');
+    await host.waitFor(`(document.getElementById('stConsole')?.textContent || '').includes('违反：')`, '说书人看到违反疯狂');
+    check('违反疯狂时处决按钮高亮可用', await host.eval(`(() => { const b = document.querySelector('[data-st-mad="${s4}"]'); return !!b && !b.disabled && b.classList.contains('danger'); })()`));
+    await host.click(`[data-st-mad="${s4}"]`);
+    await phaseIs(p2, '暗夜').catch(async e => { throw new Error(`${e.message}；说书人页面提示：${await toastsOf(host)}`); });
+    check('按违反疯狂处决后入夜', (await p2.text('#logs')).includes('没有做到"疯狂"，被处决') && (await p2.eval(`document.querySelector('[data-seat="${s4}"]').classList.contains('dead')`)));
+
+    await host.click('[data-st-tool="end-good"]');
+    await phaseIs(p2, '终章');
+    check('说书人裁定终局', true);
+    await tokensNotInUrls(pages);
+  } finally {
+    for (const p of pages) {
+      const extra = p.errors.length ? `；页面提示：${await toastsOf(p)}` : '';
+      check(`${p.name}：没有脚本错误、资源加载失败或 4xx/5xx`, !p.errors.length, p.errors.slice(0, 3).join(' | ') + extra);
+    }
+    setRandomStreams(null);
+    await app.close();
+    try { fs.rmSync(dataDir, { recursive: true, force: true }); } catch {}
+  }
+}
+
 // ───────────────────────── 单文件模式 ─────────────────────────
 
 function portBusy(port) {
@@ -574,6 +783,7 @@ const browser = await launch();
 console.log(`浏览器：${browser.exe}`);
 try {
   if (ONLY.includes('server')) await serverMode(browser.cdp).catch(e => check('服务端模式走完', false, e.message));
+  if (ONLY.includes('snv')) await snvMode(browser.cdp).catch(e => check('梦殒春宵模式走完', false, e.message));
   if (ONLY.includes('single')) await singleMode(browser.cdp).catch(e => check('单文件模式走完', false, e.message));
   if (ONLY.includes('cloud')) await cloudMode(browser.cdp).catch(e => check('跨网云模式走完', false, e.message));
 } finally {

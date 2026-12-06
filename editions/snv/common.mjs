@@ -40,13 +40,13 @@ export function snvExtraPoisoned(room, i) {
 export const vortoxActive = room => room.seats.some(s => s.alive && s.role === 'vortox' && isHealthy(room, s.index));
 
 /**
- * 某座位的信息必须是什么：'true' 健康且没有涡流（只能给真信息）；'false' 健康的镇民、涡流生效（只能给假信息）；
- * 'any' 醉/毒（说书人可以给真也可以给假）。
+ * 某座位的信息必须是什么：'true' 健康且没有涡流（只能给真信息）；'false' 涡流生效时的镇民能力（只能给假信息，
+ * 官方百科：镇民醉/毒时也必须是假的）；'any' 其余醉/毒的情况（说书人可以给真也可以给假）。
  */
 export function truthMode(room, idx) {
-  if (!isHealthy(room, idx)) return 'any';
   const townsfolkAbility = roleTeam(abilityOf(room.seats[idx])) === 'townsfolk';
-  return townsfolkAbility && vortoxActive(room) ? 'false' : 'true';
+  if (townsfolkAbility && vortoxActive(room)) return 'false';
+  return isHealthy(room, idx) ? 'true' : 'any';
 }
 
 /** 按真假要求筛选候选：每个选项带 truth（与魔典是否相符）。 */
@@ -86,18 +86,27 @@ export function abnormalSinceDawn(room, exclude = -1) {
 export const abilityUsed = (room, seat, role) => reminders(room).some(r => r.key === 'used' && r.seat === seat && r.role === role);
 export const markUsed = (room, seat, role) => addReminder(room, { key: 'used', seat, role, while: 'always' });
 
-/** 镜像双子的一对：{ evil, good }；没有时为 null。 */
+/**
+ * 镜像双子的一对：{ holder, other, evil, good }。holder 是持有镜像双子角色的座位，other 是说书人为他选的对立双子；
+ * evil / good 按两人当前的阵营定（麻脸巫婆可以造出善良的镜像双子，这时邪恶的是 other）。两人同阵营时 evil、good 为 null。
+ * 没有双子时为 null。
+ */
 export function twinPair(room) {
   const r = reminders(room).find(x => x.key === 'twin');
-  return r ? { evil: r.by, good: r.seat } : null;
+  if (!r) return null;
+  const holder = r.by;
+  const other = r.seat;
+  const ah = alignOf(room, holder);
+  if (ah === alignOf(room, other)) return { holder, other, evil: null, good: null };
+  return { holder, other, evil: ah === 'evil' ? holder : other, good: ah === 'evil' ? other : holder };
 }
 
-/** 镜像双子的能力是否生效（邪恶双子还持有能力并且健康）。 */
+/** 镜像双子的能力是否生效（持有者还是镜像双子、持有能力并且健康，两人阵营相反）。 */
 export function twinActive(room) {
   const p = twinPair(room);
-  if (!p) return false;
-  const s = room.seats[p.evil];
-  return Boolean(hasAbility(s) && s.role === 'eviltwin' && isHealthy(room, p.evil));
+  if (!p || p.good == null) return false;
+  const s = room.seats[p.holder];
+  return Boolean(hasAbility(s) && s.role === 'eviltwin' && isHealthy(room, p.holder));
 }
 
 /**

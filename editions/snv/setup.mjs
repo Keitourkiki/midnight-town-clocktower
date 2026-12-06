@@ -81,11 +81,16 @@ export function snvDescribeSetup(draft) {
 export function snvOnSetup(room, plan) {
   clearReminders(room, r => r.key === 'twin');
   const evil = room.seats.findIndex(s => s.role === 'eviltwin');
-  if (evil !== -1 && plan.twin != null) addReminder(room, { key: 'twin', seat: plan.twin, by: evil, source: 'eviltwin', while: 'always' });
+  if (evil !== -1 && plan.twin != null) {
+    addReminder(room, { key: 'twin', seat: plan.twin, by: evil, source: 'eviltwin', while: 'always' });
+    room.ledger.push({ t: 'twin', day: room.day, seat: evil, x: plan.twin });
+  }
   room.fangguJumped = false;
   room.sweetheartDied = false;
   room.sweetheartHandled = false;
+  room.sweetheartSeat = null;
   room.barberDied = null;
   room.barberHandled = null;
+  room.barberSeat = null;
   room.klutzPending = null;
 }

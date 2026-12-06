@@ -9,7 +9,7 @@ import { rankCandidates } from '../../ai/policy.mjs';
 import { pushStLog } from '../../rules/log.mjs';
 import { roleName, roleTeam } from '../../rules/registry.mjs';
 import { reminderActive, reminders } from '../../rules/reminders.mjs';
-import { hasAbility } from '../../rules/seats.mjs';
+import { abilityOf, hasAbility } from '../../rules/seats.mjs';
 import { isHealthy } from '../../rules/status.mjs';
 import { twinActive, twinPair } from './common.mjs';
 
@@ -22,7 +22,7 @@ export function madToday(room) {
     if (r.key === 'mad' && r.source === 'cerenovus' && r.day === room.day && reminderActive(room, r)) out.push({ seat: r.seat, kind: 'cerenovus', role: r.role });
   }
   for (const s of room.seats) {
-    if (s.role === 'mutant' && hasAbility(s) && isHealthy(room, s.index)) out.push({ seat: s.index, kind: 'mutant' });
+    if (abilityOf(s) === 'mutant' && hasAbility(s) && isHealthy(room, s.index)) out.push({ seat: s.index, kind: 'mutant' });
   }
   return out;
 }

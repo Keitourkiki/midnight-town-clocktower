@@ -16,6 +16,8 @@ import { isHealthy } from './status.mjs';
 import { checkWin } from './win.mjs';
 
 export function slayerShotState(room, { playerToken, targetSeat }) {
+  // 公开开枪（含伪装开枪）只在剧本里有猎手时存在；梦殒春宵等没有猎手的剧本直接拒绝。
+  if (!scriptRoles(room).slayer) throw new Error('本剧本没有【猎手】，不能公开开枪');
   if (room.phase !== 'day') {
     throw new Error('只有在白天自由讨论阶段才能公开声称发动【猎手】开枪');
   }

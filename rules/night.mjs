@@ -5,7 +5,7 @@ import { miscRand, pick, shuffle } from '../core/random.mjs';
 import { resolvePending, settleDecision } from './decision.mjs';
 import { recordForecast } from './history.mjs';
 import { addLog } from './log.mjs';
-import { editionOf, getNightRequiredCount, nightOrder, roleDef, roleName } from './registry.mjs';
+import { editionOf, getNightRequiredCount, nightOrder, roleDef, roleName, scriptRoles } from './registry.mjs';
 import { expireReminders, setMaster } from './reminders.mjs';
 import { findSeatByToken } from './room.mjs';
 import { abilityOf, hasAbility } from './seats.mjs';
@@ -373,7 +373,9 @@ function finishDawn(room) {
   if (checkWin(room)) return;
   recordForecast(room, 'dawn');
 
-  addLog(room, `进入第 ${room.day} 天自由讨论与提名阶段。存活玩家可在公屏或私聊交流，点击圆桌座位可发起提名（任何人都可以公开宣称猎手开枪）。`);
+  // 剧本里没有猎手时（梦殒春宵）不提公开开枪。
+  const slayerHint = scriptRoles(room).slayer ? '（任何人都可以公开宣称猎手开枪）' : '';
+  addLog(room, `进入第 ${room.day} 天自由讨论与提名阶段。存活玩家可在公屏或私聊交流，点击圆桌座位可发起提名${slayerHint}。`);
   const aliveBots = room.seats.filter(s => s.alive && s.occupantType === 'bot');
   if (aliveBots.length > 0) {
     const speaker = pick(aliveBots, miscRand);

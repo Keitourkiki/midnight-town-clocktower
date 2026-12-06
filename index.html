@@ -3620,6 +3620,8 @@ function announceEvilTeam(room) {
 
 
 function slayerShotState(room, { playerToken, targetSeat }) {
+  // 公开开枪（含伪装开枪）只在剧本里有猎手时存在；梦殒春宵等没有猎手的剧本直接拒绝。
+  if (!scriptRoles(room).slayer) throw new Error('本剧本没有【猎手】，不能公开开枪');
   if (room.phase !== 'day') {
     throw new Error('只有在白天自由讨论阶段才能公开声称发动【猎手】开枪');
   }
@@ -5107,7 +5109,9 @@ function finishDawn(room) {
   if (checkWin(room)) return;
   recordForecast(room, 'dawn');
 
-  addLog(room, `进入第 ${room.day} 天自由讨论与提名阶段。存活玩家可在公屏或私聊交流，点击圆桌座位可发起提名（任何人都可以公开宣称猎手开枪）。`);
+  // 剧本里没有猎手时（梦殒春宵）不提公开开枪。
+  const slayerHint = scriptRoles(room).slayer ? '（任何人都可以公开宣称猎手开枪）' : '';
+  addLog(room, `进入第 ${room.day} 天自由讨论与提名阶段。存活玩家可在公屏或私聊交流，点击圆桌座位可发起提名${slayerHint}。`);
   const aliveBots = room.seats.filter(s => s.alive && s.occupantType === 'bot');
   if (aliveBots.length > 0) {
     const speaker = pick(aliveBots, miscRand);
@@ -7149,7 +7153,14 @@ function buildStorytellerView(room) {
     analysis: room.phase === 'lobby' || room.phase === 'setup' ? null : analyzeRoom(room),
     pending: room.stPending,
     resolving: Boolean(room.night),
-    wake: room.night?.wake ? { seat: room.night.wake.seat, role: room.night.wake.role, deadline: room.night.wake.deadline } : null,
+    // optional（可以不选）、exclude（不能选的座位）只在有时下发，暗流涌动守鸦人的说书人视图不变。
+    wake: room.night?.wake
+      ? {
+          seat: room.night.wake.seat, role: room.night.wake.role, deadline: room.night.wake.deadline,
+          ...(room.night.wake.optional ? { optional: true } : {}),
+          ...(room.night.wake.exclude?.length ? { exclude: [...room.night.wake.exclude] } : {})
+        }
+      : null,
     waiting: room.phase === 'night' && !room.night
       ? room.seats.filter(s => hasAbility(s) && s.occupantType === 'human' && !s.nightDone).map(s => s.index)
       : [],

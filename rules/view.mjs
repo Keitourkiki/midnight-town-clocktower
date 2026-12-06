@@ -66,7 +66,14 @@ export function buildStorytellerView(room) {
     analysis: room.phase === 'lobby' || room.phase === 'setup' ? null : analyzeRoom(room),
     pending: room.stPending,
     resolving: Boolean(room.night),
-    wake: room.night?.wake ? { seat: room.night.wake.seat, role: room.night.wake.role, deadline: room.night.wake.deadline } : null,
+    // optional（可以不选）、exclude（不能选的座位）只在有时下发，暗流涌动守鸦人的说书人视图不变。
+    wake: room.night?.wake
+      ? {
+          seat: room.night.wake.seat, role: room.night.wake.role, deadline: room.night.wake.deadline,
+          ...(room.night.wake.optional ? { optional: true } : {}),
+          ...(room.night.wake.exclude?.length ? { exclude: [...room.night.wake.exclude] } : {})
+        }
+      : null,
     waiting: room.phase === 'night' && !room.night
       ? room.seats.filter(s => hasAbility(s) && s.occupantType === 'human' && !s.nightDone).map(s => s.index)
       : [],

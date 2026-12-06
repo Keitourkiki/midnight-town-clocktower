@@ -1,10 +1,10 @@
 // 公屏聊天与私聊（含 AI 补位玩家的回复）。
 
 import { miscRand, pick } from '../core/random.mjs';
-import { ROLES } from '../editions/tb/roles.mjs';
 import { addLog } from './log.mjs';
 import { findSeatByToken, isStorytellerToken } from './room.mjs';
-import { getApparentRole } from './seats.mjs';
+import { roleDef } from './registry.mjs';
+import { alignOf, getApparentRole } from './seats.mjs';
 
 export function sendChatState(room, { playerToken, text, senderName }) {
   const clean = String(text || '').trim().slice(0, 160);
@@ -92,13 +92,13 @@ export function sendWhisperState(room, { playerToken, target, text }) {
           `你好！我是 ${toSeat + 1} 号 AI 补位玩家「${dest.name}」，开局后我们可以随时私聊交换线索。`,
           `收到悄悄话！等钟声敲响后，欢迎随时找我对身份。`
         ]
-      : ROLES[dest.role]?.[4] === 'evil'
+      : alignOf(room, toSeat) === 'evil'
       ? [
           `嘘……我其实是善良阵营的（【${room.bluffs?.[0] || '士兵'}】），这轮我们可以合作保一下彼此。`,
           `我昨晚没查出异常，但我觉得场上有人在故意带节奏，你怎么看？`
         ]
       : [
-          `我这边是善良阵营的【${ROLES[getApparentRole(dest)]?.[0] || '镇民'}】，这轮可以先听听大家公屏怎么表水。`,
+          `我这边是善良阵营的【${roleDef(getApparentRole(dest))?.name || '镇民'}】，这轮可以先听听大家公屏怎么表水。`,
           `收到你的私聊！目前我还在观察票型，注意提防投毒者与间谍的干扰。`
         ];
     const replyText = pick(botReplies, miscRand);

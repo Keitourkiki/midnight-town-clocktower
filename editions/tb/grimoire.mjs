@@ -3,7 +3,7 @@
 import { pick, ruleRand, shuffle } from '../../core/random.mjs';
 import { roleAlign, roleName } from '../../rules/registry.mjs';
 import { masterOf, protectedSeat, redHerringSeat, stPoisonSeat } from '../../rules/reminders.mjs';
-import { getApparentRole } from '../../rules/seats.mjs';
+import { alignOf, getApparentRole } from '../../rules/seats.mjs';
 import { isPoisoned } from '../../rules/status.mjs';
 
 // 间谍看到的魔典：全员角色（含酒鬼以为的身份）、生死、中毒、红鲱鱼、僧侣保护、管家主人与恶魔伪装。
@@ -24,7 +24,7 @@ export function grimoireView(room) {
  */
 export function poisonedSpyView(room) {
   const real = grimoireView(room);
-  const good = real.roles.map((_, i) => i).filter(i => roleAlign(real.roles[i]) === 'good');
+  const good = real.roles.map((_, i) => i).filter(i => alignOf(room, i) === 'good');
   const perm = shuffle(good, ruleRand);
   const roles = [...real.roles];
   const drunkAs = [...real.drunkAs];

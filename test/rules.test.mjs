@@ -318,7 +318,7 @@ test('发给大模型的提示词里没有玩家昵称；代为裁定时不给�
   for (const n of names) assert.ok(!summary.includes(n), `终局讲述提示词里出现了昵称 ${n}`);
 });
 
-test('旧版房间里的中毒、僧侣保护、红鲱鱼、管家主人字段迁移成提醒标记后，各视角与中毒判定不变', () => {
+test('旧版房间（中毒、僧侣保护、红鲱鱼、管家主人存在旧字段里，没有剧本与座位阵营字段）迁移后，各视角与中毒判定不变', () => {
   const room = rigged(['poisoner', 'imp', 'butler', 'fortune', 'monk', 'empath', 'chef'], { code: 'RULES9' });
   toNight2(room);
   nightActs(room, { 0: [5], 1: [6], 2: [4], 3: [1, 2], 4: [3] });
@@ -338,8 +338,12 @@ test('旧版房间里的中毒、僧侣保护、红鲱鱼、管家主人字段�
     monkProtected: find(r => r.key === 'protected')?.seat ?? null,
     redHerring: find(r => r.key === 'red_herring')?.seat ?? null
   });
-  for (const s of legacy.seats) s.masterSeat = find(r => r.key === 'master' && r.by === s.index)?.seat ?? null;
+  for (const s of legacy.seats) {
+    s.masterSeat = find(r => r.key === 'master' && r.by === s.index)?.seat ?? null;
+    delete s.align;
+  }
   delete legacy.reminders;
+  delete legacy.edition;
 
   for (const t of [...room.seats.map((_, i) => tok(i)), ST, null]) {
     assert.deepEqual(sanitizeRoomForViewer(legacy, t), sanitizeRoomForViewer(room, t), `视角 ${t} 不变`);
@@ -349,4 +353,7 @@ test('旧版房间里的中毒、僧侣保护、红鲱鱼、管家主人字段�
   assert.ok(legacy.seats.every(s => !('masterSeat' in s)));
   const norm = list => list.map(r => JSON.stringify([r.key, r.seat, r.source, r.until])).sort();
   assert.deepEqual(norm(legacy.reminders), norm(rs));
+  applyAction(legacy, 'ready', {}, tok(1)); // 任意操作都会先补齐旧字段
+  assert.equal(legacy.edition, 'tb');
+  assert.deepEqual(legacy.seats.map(s => s.align), room.seats.map(s => s.align));
 });

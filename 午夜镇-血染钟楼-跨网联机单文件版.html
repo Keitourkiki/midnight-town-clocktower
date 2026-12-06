@@ -750,56 +750,6 @@ const ROLE_GROUPS = {
   demon:     ['imp']
 };
 
-// ── rules/registry.mjs ──
-// 角色查询：阵营类别、善恶、显示名。
-
-
-const TEAM_BY_ROLE = Object.fromEntries(
-  Object.entries(ROLE_GROUPS).flatMap(([team, keys]) => keys.map(k => [k, team]))
-);
-
-/** 'townsfolk' | 'outsider' | 'minion' | 'demon' | null */
-function roleTeam(key) {
-  return TEAM_BY_ROLE[key] || null;
-}
-
-/** 'good' | 'evil' | null */
-function roleAlign(key) {
-  return ROLES[key]?.[4] || null;
-}
-
-function roleName(key) {
-  return ROLES[key]?.[0] || '未知';
-}
-
-// ── rules/setup-counts.mjs ──
-// 官方配板人数表（镇民/外来者/爪牙/恶魔数量）。
-
-const SETUP_TABLE = {
-  5:  { townsfolk: 3, outsider: 0, minion: 1, demon: 1 },
-  6:  { townsfolk: 3, outsider: 1, minion: 1, demon: 1 },
-  7:  { townsfolk: 5, outsider: 0, minion: 1, demon: 1 },
-  8:  { townsfolk: 5, outsider: 1, minion: 1, demon: 1 },
-  9:  { townsfolk: 5, outsider: 2, minion: 1, demon: 1 },
-  10: { townsfolk: 7, outsider: 0, minion: 2, demon: 1 },
-  11: { townsfolk: 7, outsider: 1, minion: 2, demon: 1 },
-  12: { townsfolk: 7, outsider: 2, minion: 2, demon: 1 },
-  13: { townsfolk: 9, outsider: 0, minion: 3, demon: 1 },
-  14: { townsfolk: 9, outsider: 1, minion: 3, demon: 1 },
-  15: { townsfolk: 9, outsider: 2, minion: 3, demon: 1 }
-};
-
-function clampSeatCount(n) {
-  const num = Number(n);
-  if (!Number.isFinite(num)) return 7;
-  return Math.max(5, Math.min(15, Math.round(num)));
-}
-
-function getBaseSetup(seatCount) {
-  const c = clampSeatCount(seatCount);
-  return { ...(SETUP_TABLE[c] || SETUP_TABLE[7]) };
-}
-
 // ── rules/reminders.mjs ──
 // 提醒标记（魔典上的 reminder token）：中毒、僧侣保护、红鲱鱼、管家主人等附着在座位上的状态。
 //
@@ -926,26 +876,8 @@ function setMaster(room, butlerSeat, seat) {
   if (seat != null) addReminder(room, { key: 'master', seat, by: butlerSeat, source: 'butler' });
 }
 
-// ── rules/status.mjs ──
-// 座位状态：中毒、健康（未醉未毒）。中毒本身存放在提醒标记里（rules/reminders.mjs）。
-
-
-/** 某座位此刻是否中毒：投毒者的毒（随投毒者失效）或说书人手动设置的毒（直到说书人清除）。 */
-function isPoisoned(room, i) {
-  return poisonedIn(room, i);
-}
-
-function isHealthy(room, idx) {
-  const s = room.seats[idx];
-  return Boolean(s && s.role !== 'drunk' && !isPoisoned(room, idx));
-}
-
-// ── core.mjs ──
-// 角色数据与通用工具的入口（门面）：实现在 core/、rules/、editions/ 下，这里只做转发，导出名字与 v1 相同。
-// 服务端、浏览器房主模式、单文件版共用，不依赖 DOM 或 Node API。
-
 // ── rules/seats.mjs ──
-// 座位相关的小工具：表面角色、显示名、存活邻座、编号文字。
+// 座位相关的小工具：表面角色、持有的能力、阵营、显示名、存活邻座、编号文字。
 
 
 function getApparentRole(seat) {
@@ -954,12 +886,27 @@ function getApparentRole(seat) {
   return seat.role;
 }
 
+/**
+ * 座位实际持有的能力（按哪个角色唤醒、需要选几个目标）。酒鬼持有他以为的那个角色的能力，只是能力无效；
+ * 以后获得别的角色能力的玩家（例如哲学家）记在 seat.ability。
+ */
+function abilityOf(seat) {
+  if (!seat) return null;
+  return seat.ability ?? getApparentRole(seat);
+}
+
+/** 座位的实际阵营。开局按角色的默认阵营写入 seat.align；旧版本房间没有这个字段时按角色推出。 */
+function alignOf(room, i) {
+  const s = room.seats[i];
+  return s?.align ?? roleAlign(s?.role);
+}
+
 function getTrueRoleDisplayName(seat) {
-  if (!seat || !seat.role || !ROLES[seat.role]) return '未知';
-  if (seat.role === 'drunk' && seat.drunkAs && ROLES[seat.drunkAs]) {
-    return `酒鬼(以为是${ROLES[seat.drunkAs][0]})`;
+  if (!seat || !seat.role || !roleDef(seat.role)) return '未知';
+  if (seat.role === 'drunk' && seat.drunkAs && roleDef(seat.drunkAs)) {
+    return `酒鬼(以为是${roleDef(seat.drunkAs).name})`;
   }
-  return ROLES[seat.role][0];
+  return roleDef(seat.role).name;
 }
 
 function livingNeighbors(room, idx) {
@@ -976,6 +923,20 @@ function livingNeighbors(room, idx) {
 
 const seatLabel = (room, i) => `${i + 1} 号「${room.seats[i].name}」`;
 const othersOf = (room, idx) => room.seats.map((_, i) => i).filter(i => i !== idx);
+
+// ── rules/status.mjs ──
+// 座位状态：中毒、健康（未醉未毒）。中毒本身存放在提醒标记里（rules/reminders.mjs）。
+
+
+/** 某座位此刻是否中毒：投毒者的毒（随投毒者失效）或说书人手动设置的毒（直到说书人清除）。 */
+function isPoisoned(room, i) {
+  return poisonedIn(room, i);
+}
+
+function isHealthy(room, idx) {
+  const s = room.seats[idx];
+  return Boolean(s && s.role !== 'drunk' && !isPoisoned(room, idx));
+}
 
 // ── editions/tb/grimoire.mjs ──
 // 间谍看到的魔典（健康时为真实魔典，中毒时为打乱后的展示魔典）。
@@ -999,7 +960,7 @@ function grimoireView(room) {
  */
 function poisonedSpyView(room) {
   const real = grimoireView(room);
-  const good = real.roles.map((_, i) => i).filter(i => roleAlign(real.roles[i]) === 'good');
+  const good = real.roles.map((_, i) => i).filter(i => alignOf(room, i) === 'good');
   const perm = shuffle(good, ruleRand);
   const roles = [...real.roles];
   const drunkAs = [...real.drunkAs];
@@ -1351,6 +1312,34 @@ function sourceParams(room, seat, role) {
 
 const mixSource = (p, lrel, k) => (1 - p.sh) + p.sh * ((1 - p.q) * lrel + p.q * NOISE ** k);
 
+// ── rules/setup-counts.mjs ──
+// 官方配板人数表（镇民/外来者/爪牙/恶魔数量）。
+
+const SETUP_TABLE = {
+  5:  { townsfolk: 3, outsider: 0, minion: 1, demon: 1 },
+  6:  { townsfolk: 3, outsider: 1, minion: 1, demon: 1 },
+  7:  { townsfolk: 5, outsider: 0, minion: 1, demon: 1 },
+  8:  { townsfolk: 5, outsider: 1, minion: 1, demon: 1 },
+  9:  { townsfolk: 5, outsider: 2, minion: 1, demon: 1 },
+  10: { townsfolk: 7, outsider: 0, minion: 2, demon: 1 },
+  11: { townsfolk: 7, outsider: 1, minion: 2, demon: 1 },
+  12: { townsfolk: 7, outsider: 2, minion: 2, demon: 1 },
+  13: { townsfolk: 9, outsider: 0, minion: 3, demon: 1 },
+  14: { townsfolk: 9, outsider: 1, minion: 3, demon: 1 },
+  15: { townsfolk: 9, outsider: 2, minion: 3, demon: 1 }
+};
+
+function clampSeatCount(n) {
+  const num = Number(n);
+  if (!Number.isFinite(num)) return 7;
+  return Math.max(5, Math.min(15, Math.round(num)));
+}
+
+function getBaseSetup(seatCount) {
+  const c = clampSeatCount(seatCount);
+  return { ...(SETUP_TABLE[c] || SETUP_TABLE[7]) };
+}
+
 // ── ai/belief.mjs ──
 // 公开信念：在可能世界上累积证据权重，得到"线下交流后全桌会多怀疑谁"。
 
@@ -1453,7 +1442,7 @@ function sampleCoverWorld(room, excludeSeats = []) {
   const ctx = makeContext(room);
   const { W, w, N } = ctx;
   let trueMask = 0;
-  room.seats.forEach((s, i) => { if (roleAlign(s.role) === 'evil') trueMask |= 1 << i; });
+  room.seats.forEach((s, i) => { if (alignOf(room, i) === 'evil') trueMask |= 1 << i; });
   const trueDemon = room.seats.findIndex(s => s.alive && s.role === 'imp');
   let excl = 0;
   for (const i of excludeSeats) excl |= 1 << i;
@@ -1512,8 +1501,9 @@ function registrableAs(room, i, team, selfRole) {
   const out = new Set();
   if (roleTeam(r) === team) out.add(r);
   if (canMisregister(room, i)) {
-    if (r === 'spy' && (team === 'townsfolk' || team === 'outsider')) ROLE_GROUPS[team].forEach(x => out.add(x));
-    if (r === 'recluse' && team === 'minion') ROLE_GROUPS.minion.forEach(x => out.add(x));
+    const groups = scriptGroups(room);
+    if (r === 'spy' && (team === 'townsfolk' || team === 'outsider')) groups[team].forEach(x => out.add(x));
+    if (r === 'recluse' && team === 'minion') groups.minion.forEach(x => out.add(x));
   }
   if (team === 'townsfolk') out.delete(selfRole); // 洗衣妇不会被告知"有人是洗衣妇"
   return out;
@@ -1526,7 +1516,7 @@ function registrableAs(room, i, team, selfRole) {
  */
 function coverWorldFor(room, idx) {
   const droisoned = room.seats.filter(s => !isHealthy(room, s.index)).map(s => s.index);
-  const trueDemon = i => room.seats[i]?.role === 'imp';
+  const trueDemon = i => roleTeam(room.seats[i]?.role) === 'demon';
   let cw = room.coverWorld;
   // 掩护恶魔死了，或者真恶魔传位/继任后恰好成了掩护恶魔：做一次假传位，继任者不能是真恶魔。
   if (cw && (!room.seats[cw.demon]?.alive || trueDemon(cw.demon))) {
@@ -1534,7 +1524,7 @@ function coverWorldFor(room, idx) {
     cw = heir != null ? { demon: heir, evil: cw.evil } : null;
   }
   if (cw && cw.evil.includes(idx)) {
-    const pool = room.seats.map(s => s.index).filter(i => !cw.evil.includes(i) && !droisoned.includes(i) && room.seats[i].alive && roleAlign(room.seats[i].role) === 'good');
+    const pool = room.seats.map(s => s.index).filter(i => !cw.evil.includes(i) && !droisoned.includes(i) && room.seats[i].alive && alignOf(room, i) === 'good');
     const swap = pick(pool, ruleRand);
     if (swap == null) cw = null;
     else cw = { demon: cw.demon === idx ? swap : cw.demon, evil: cw.evil.map(i => (i === idx ? swap : i)) };
@@ -1568,11 +1558,12 @@ function revealCandidates(room, x, idx, msgOf) {
   const healthy = isHealthy(room, idx);
   const r = room.seats[x].role;
   const legal = new Set([r]);
+  const groups = scriptGroups(room);
   if (canMisregister(room, x)) {
-    if (r === 'recluse') ['imp', ...ROLE_GROUPS.minion].forEach(k => legal.add(k));
-    if (r === 'spy') [...ROLE_GROUPS.townsfolk, ...ROLE_GROUPS.outsider].forEach(k => legal.add(k));
+    if (r === 'recluse') [...groups.demon, ...groups.minion].forEach(k => legal.add(k));
+    if (r === 'spy') [...groups.townsfolk, ...groups.outsider].forEach(k => legal.add(k));
   }
-  const roles = healthy ? [...legal] : Object.keys(ROLES);
+  const roles = healthy ? [...legal] : Object.keys(scriptRoles(room));
   let coverTeam = null;
   if (!healthy) {
     const cw = coverWorldFor(room, idx);
@@ -1584,7 +1575,7 @@ function revealCandidates(room, x, idx, msgOf) {
   return roles.map(role => {
     const good = roleAlign(role) === 'good';
     const clash = good && claimed.has(role);
-    const bluffMatch = r === 'imp' && (room.bluffKeys || []).includes(role);
+    const bluffMatch = roleTeam(r) === 'demon' && (room.bluffKeys || []).includes(role);
     const outOfPlay = good && role !== 'drunk' && !claimed.has(role) && role !== getApparentRole(room.seats[x]);
     const truthful = legal.has(role);
     const base = healthy ? (role === r ? '真实' : r === 'recluse' ? '陌客登记' : '间谍登记') : truthful ? TAG_TRUE_DROISONED : TAG_FALSE;
@@ -1705,7 +1696,7 @@ function pairInfoDecision(room, idx, roleKey) {
  */
 function chefValues(room) {
   const N = room.seats.length;
-  const fixed = i => roleAlign(room.seats[i].role) === 'evil';
+  const fixed = i => alignOf(room, i) === 'evil';
   const vals = new Set();
   // 每一对的两个端点都可以独立选择登记方式：枚举每对 (i,i+1) 的"是否算作邪恶对"。
   const pairOptions = [];
@@ -1733,7 +1724,7 @@ function empathValues(room, nb) {
   let sums = new Set([0]);
   let truth = 0;
   for (const i of nb) {
-    const e = roleAlign(room.seats[i].role) === 'evil';
+    const e = alignOf(room, i) === 'evil';
     truth += e ? 1 : 0;
     const opts = canMisregister(room, i) ? [0, 1] : [e ? 1 : 0];
     const next = new Set();
@@ -1757,7 +1748,7 @@ function chefDecision(room, idx) {
   }
   // 醉/毒上限按"假如有陌客"计算（邪恶数 + 1 名陌客 − 1）。若按真实魔典是否有陌客来定，
   // 7–9 人局厨师拿到 2 就等于告诉大家"场上一定有陌客"。
-  const evilCount = room.seats.filter(s => roleAlign(s.role) === 'evil').length;
+  const evilCount = room.seats.filter(s => alignOf(room, s.index) === 'evil').length;
   const cands = numberCandidates(room, idx, res, evilCount, coverN, n => ({
     key: `c${n}`, label: `${n} 对`, msg: `场上相邻而坐的邪恶玩家共有 ${n} 对。`, evidence: { k: 'chef', n }
   }));
@@ -2194,7 +2185,7 @@ function analyzeRoom(room) {
     if (room.seats.some(s => s.alive && s.role === 'saint')) flags.push('圣徒存活');
     if (room.seats.some(s => s.alive && s.role === 'mayor')) flags.push('镇长存活');
     if (flags.length) notes.push(flags.join(' · '));
-    const goodAlive = room.seats.filter(s => s.alive && roleAlign(s.role) === 'good');
+    const goodAlive = room.seats.filter(s => s.alive && alignOf(room, s.index) === 'good');
     const goodBots = goodAlive.filter(s => s.occupantType !== 'human').length;
     if (goodBots * 2 > goodAlive.length) {
       notes.push(`善良阵营 ${goodBots}/${goodAlive.length} 为 AI 补位玩家（不分享信息、不主动提名），估算已按此下调；发给 AI 的信息不影响局势`);
@@ -2337,11 +2328,11 @@ function mergeClientHistory(room, clientHistory, playerToken) {
   if (!playerToken || !v || typeof v !== 'object' || room.playerHistory[key]) return;
   const num = x => Math.max(0, Math.min(999, Math.floor(Number(x) || 0)));
   const roles = {};
-  for (const [r, c] of Object.entries(v.roles || {})) if (ROLES[r]) roles[r] = num(c);
+  for (const [r, c] of Object.entries(v.roles || {})) if (roleDef(r)) roles[r] = num(c);
   const games = num(v.games);
   room.playerHistory[key] = {
     roles,
-    lastRole: ROLES[v.lastRole] ? v.lastRole : null,
+    lastRole: roleDef(v.lastRole) ? v.lastRole : null,
     lastAlign: v.lastAlign === 'good' || v.lastAlign === 'evil' ? v.lastAlign : null,
     alignStreak: num(v.alignStreak),
     games,
@@ -2371,7 +2362,7 @@ function recordResults(room) {
     const h = room.playerHistory?.[historyKey(room, i)];
     if (!h) return;
     h.games = (h.games || 0) + 1;
-    if (roleAlign(s.role) === winAlign) h.wins = (h.wins || 0) + 1;
+    if (alignOf(room, i) === winAlign) h.wins = (h.wins || 0) + 1;
   });
 }
 
@@ -2831,8 +2822,7 @@ function resolvePreset(code, N) {
 function buildGameReview(room) {
   const winAlign = String(room.winner || '').includes('邪恶') ? 'evil' : 'good';
   const roster = room.seats.map((s, i) => {
-    const meta = ROLES[s.role] || ['旅人', '镇民', '', '✧', 'good'];
-    const align = meta[4];
+    const align = alignOf(room, i) || 'good';
     const won = align === winAlign;
     let score = (won ? 55 : 28) + (s.alive ? 10 : 0);
     const highlights = [];
@@ -2866,7 +2856,7 @@ function buildGameReview(room) {
       occupantType: s.occupantType,
       role: s.role,
       roleName: getTrueRoleDisplayName(s),
-      roleSymbol: meta[3],
+      roleSymbol: roleDef(s.role)?.icon ?? '✧',
       align,
       alive: s.alive,
       won,
@@ -2906,7 +2896,7 @@ function buildGameReview(room) {
 
 function checkWin(room) {
   if (room.phase === 'end') return true;
-  const impAlive = room.seats.some(s => s.alive && s.role === 'imp');
+  const impAlive = room.seats.some(s => s.alive && roleTeam(s.role) === 'demon');
   const aliveCount = room.seats.filter(s => s.alive).length;
 
   if (!impAlive && !room.winner) {
@@ -3022,12 +3012,13 @@ function storytellerToolState(room, { playerToken, tool, seat, text, role, notif
     desc = s ? `将 ${i + 1}号 设为中毒（持续到手动清除）` : '清除中毒状态';
   } else if (tool === 'role') {
     needSeat();
-    if (!ROLES[role]) throw new Error('请选择有效的角色');
+    if (!scriptRoles(room)[role]) throw new Error('请选择有效的角色');
     s.role = role;
-    s.drunkAs = role === 'drunk' ? pick(ROLE_GROUPS.townsfolk.filter(r => !room.seats.some(x => x.role === r)), ruleRand) || 'soldier' : null;
+    s.align = roleAlign(role); // 与 v1 一致：说书人改身份时阵营跟着新角色走
+    s.drunkAs = role === 'drunk' ? pick(scriptGroups(room).townsfolk.filter(r => !room.seats.some(x => x.role === r)), ruleRand) || 'soldier' : null;
     if (notify) {
-      const r = ROLES[getApparentRole(s)];
-      addLog(room, `📖 说书人告知：你的身份现在是【${r[0]}】（${r[4] === 'evil' ? '邪恶阵营' : '善良阵营'} · ${r[1]}）。能力：${r[2]}`, { seat: i });
+      const r = roleDef(getApparentRole(s));
+      addLog(room, `📖 说书人告知：你的身份现在是【${r.name}】（${alignOf(room, i) === 'evil' ? '邪恶阵营' : '善良阵营'} · ${r.teamName}）。能力：${r.ability}`, { seat: i });
     }
     desc = `将 ${i + 1}号 身份改为 ${getTrueRoleDisplayName(s)}${notify ? '（已告知）' : ''}`;
   } else if (tool === 'skip_night') {
@@ -3080,7 +3071,7 @@ function startGameState(room, { playerToken, clientHistory }) {
       s.name = BOT_NAMES[i] || `旅人${i + 1}`;
     }
     Object.assign(s, {
-      ready: true, alive: true, ghostVote: true, role: null, drunkAs: null,
+      ready: true, alive: true, ghostVote: true, role: null, drunkAs: null, align: null,
       virginUsed: false, slayerUsed: false, slayerHit: false, nightDone: false, nightTargets: [], dayEndReady: false
     });
   });
@@ -3113,11 +3104,13 @@ function validateSetupDraft(room, d) {
   const N = room.seats.length;
   if (!Array.isArray(d.roles) || d.roles.length !== N) throw new Error('身份列表与座位数不一致');
   const roles = d.roles.map(r => String(r));
-  if (roles.some(r => !ROLES[r])) throw new Error('存在未知角色');
+  const script = scriptRoles(room);
+  const groups = scriptGroups(room);
+  if (roles.some(r => !script[r])) throw new Error('存在未知角色');
   if (new Set(roles).size !== N) throw new Error('同一角色不能分给两名玩家');
-  if (roles.filter(r => r === 'imp').length !== 1) throw new Error('场上需要恰好一名小恶魔');
+  if (roles.filter(r => roleTeam(r) === 'demon').length !== 1) throw new Error('场上需要恰好一名小恶魔');
 
-  const outTownsfolk = ROLE_GROUPS.townsfolk.filter(r => !roles.includes(r));
+  const outTownsfolk = groups.townsfolk.filter(r => !roles.includes(r));
   let drunkAs = null;
   if (roles.includes('drunk')) {
     drunkAs = outTownsfolk.includes(d.drunkAs) ? d.drunkAs : pick(outTownsfolk, setupRand) || null;
@@ -3125,9 +3118,9 @@ function validateSetupDraft(room, d) {
   const goodSeats = roles.map((_, i) => i).filter(i => roleAlign(roles[i]) === 'good');
   const rh = Number(d.redHerring);
   const redHerring = goodSeats.includes(rh) ? rh : goodSeats.length ? pick(goodSeats, setupRand) : null;
-  const bluffOk = r => ROLES[r] && roleAlign(r) === 'good' && r !== 'drunk' && r !== drunkAs && !roles.includes(r);
+  const bluffOk = r => script[r] && roleAlign(r) === 'good' && r !== 'drunk' && r !== drunkAs && !roles.includes(r);
   const bluffKeys = [...new Set((Array.isArray(d.bluffKeys) ? d.bluffKeys : []).filter(bluffOk))].slice(0, 3);
-  for (const r of shuffle([...ROLE_GROUPS.townsfolk, ...ROLE_GROUPS.outsider], setupRand)) {
+  for (const r of shuffle([...groups.townsfolk, ...groups.outsider], setupRand)) {
     if (bluffKeys.length >= 3) break;
     if (bluffOk(r) && !bluffKeys.includes(r)) bluffKeys.push(r);
   }
@@ -3166,6 +3159,7 @@ function applySetupPlan(room, plan, by) {
   room.seats.forEach((s, i) => {
     s.role = plan.roles[i];
     s.drunkAs = s.role === 'drunk' ? plan.drunkAs : null;
+    s.align = roleAlign(s.role);
   });
   setRedHerring(room, plan.redHerring ?? null);
   room.bluffKeys = [...(plan.bluffKeys || [])];
@@ -3194,8 +3188,8 @@ function applySetupPlan(room, plan, by) {
   addLog(room, `═══ 钟声敲响，${N} 人局新故事开启（${humanCount} 真人 / ${N - humanCount} AI${stDesc} · 标准基准 ${baseDist.townsfolk}镇/${baseDist.outsider}外/${baseDist.minion}爪/${baseDist.demon}恶魔）═══`);
   addLog(room, '第 1 夜降临。所有旅人请闭眼，查看右侧你的秘密身份与首夜指引。');
   room.seats.forEach((s, i) => {
-    const r = ROLES[getApparentRole(s)];
-    addLog(room, `你的秘密身份是【${r[0]}】（${r[4] === 'evil' ? '邪恶阵营' : '善良阵营'} · ${r[1]}）。能力：${r[2]}`, { seat: i });
+    const r = roleDef(getApparentRole(s));
+    addLog(room, `你的秘密身份是【${r.name}】（${alignOf(room, i) === 'evil' ? '邪恶阵营' : '善良阵营'} · ${r.teamName}）。能力：${r.ability}`, { seat: i });
   });
   announceEvilTeam(room);
   setupNight(room);
@@ -3383,8 +3377,8 @@ function nominateState(room, { playerToken, targetSeat }) {
       room.voteState.votes[i] = false;
       return;
     }
-    const isEvil = roleAlign(s.role) === 'evil';
-    const targetEvil = roleAlign(target.role) === 'evil';
+    const isEvil = alignOf(room, i) === 'evil';
+    const targetEvil = alignOf(room, targetSeat) === 'evil';
     let p = isEvil ? (targetEvil ? 0.12 : 0.82) : 0.52;
     if (!s.alive) p *= 0.5;
     room.voteState.votes[i] = miscChance(p);
@@ -3610,6 +3604,7 @@ function makeDefaultSeat(i, fillBots) {
     ghostVote: true,
     role: null,
     drunkAs: null,
+    align: null,
     virginUsed: false,
     slayerUsed: false,
     nightDone: false,
@@ -3636,6 +3631,7 @@ function createRoomState({ code, hostName, hostToken, fillBots = true, seatCount
   const room = {
     version: 4,
     code,
+    edition: DEFAULT_EDITION,
     hostToken,
     seatCount: count,
     storyteller: null,
@@ -3799,8 +3795,8 @@ function takeOverSeat(room, target, playerToken, cleanName) {
   room.seatHistory[playerToken] = target;
   room.joinRequests = room.joinRequests.filter(r => r.token !== playerToken);
   addLog(room, `「${cleanName}」接管了 ${target + 1} 号座位。`);
-  const r = ROLES[getApparentRole(s)];
-  if (r) addLog(room, `你接管了 ${target + 1} 号位。你的秘密身份是【${r[0]}】（${r[4] === 'evil' ? '邪恶阵营' : '善良阵营'} · ${r[1]}）：${r[2]}`, { seat: target });
+  const r = roleDef(getApparentRole(s));
+  if (r) addLog(room, `你接管了 ${target + 1} 号位。你的秘密身份是【${r.name}】（${alignOf(room, target) === 'evil' ? '邪恶阵营' : '善良阵营'} · ${r.teamName}）：${r.ability}`, { seat: target });
   room.updatedAt = clockNow();
   return { seat: target, joined: true };
 }
@@ -3975,6 +3971,8 @@ function ensureRoomFields(room) {
   for (const k of ['ledger', 'stLog', 'bluffKeys', 'forecasts', 'joinRequests', 'grimoireSeen']) if (!Array.isArray(room[k])) room[k] = [];
   for (const k of ['stPending', 'setupDraft', 'night', 'recordId', 'advisor', 'coverWorld']) if (room[k] === undefined) room[k] = null;
   reminders(room); // 旧版的中毒、保护、红鲱鱼、管家主人字段迁移成提醒标记
+  if (!room.edition) room.edition = DEFAULT_EDITION;
+  for (const s of room.seats || []) if (s.align === undefined) s.align = s.role ? roleAlign(s.role) : null;
   if (!room.feedback || typeof room.feedback !== 'object') room.feedback = {};
   if (!room.seatHistory || typeof room.seatHistory !== 'object') room.seatHistory = {};
   delete room.coverWorlds;
@@ -4242,22 +4240,13 @@ function setupNight(room) {
 function botNightAct(room, i) {
   const s = room.seats[i];
   if (!s.alive || s.occupantType !== 'bot' || s.nightDone) return;
-  const N = room.seats.length;
-  const appRole = getApparentRole(s);
-  const need = getNightRequiredCount(appRole, room.day);
-  const living = room.seats.map((_, idx) => idx).filter(idx => room.seats[idx].alive);
+  const role = abilityOf(s);
+  const need = getNightRequiredCount(role, room.day);
   if (need === 0) {
     s.nightTargets = [];
-  } else if (appRole === 'poisoner' || appRole === 'imp') {
-    const good = living.filter(idx => roleAlign(room.seats[idx].role) === 'good');
-    s.nightTargets = [pick(good.length ? good : living, miscRand)];
-  } else if (appRole === 'monk' || appRole === 'butler') {
-    const others = living.filter(idx => idx !== i);
-    s.nightTargets = [pick(others.length ? others : Array.from({ length: N }, (_, idx) => idx).filter(idx => idx !== i), miscRand)];
-  } else if (appRole === 'ravenkeeper') {
-    s.nightTargets = [pick(Array.from({ length: N }, (_, idx) => idx).filter(idx => idx !== i), miscRand) ?? 0];
-  } else if (appRole === 'fortune') {
-    s.nightTargets = shuffle(Array.from({ length: N }, (_, idx) => idx).filter(idx => idx !== i), miscRand).slice(0, 2);
+  } else {
+    const t = editionOf(room).botTargets?.(room, i, role);
+    if (t) s.nightTargets = t;
   }
   s.nightDone = true;
 }
@@ -4277,8 +4266,8 @@ function submitNightActionState(room, { playerToken, targets = [] }) {
   }
 
   const N = room.seats.length;
-  const appRole = getApparentRole(s);
-  const need = getNightRequiredCount(appRole, room.day);
+  const role = abilityOf(s);
+  const need = getNightRequiredCount(role, room.day);
   const cleanTargets = Array.isArray(targets)
     ? [...new Set(targets.map(Number).filter(n => Number.isInteger(n) && n >= 0 && n < N))]
     : [];
@@ -4286,30 +4275,15 @@ function submitNightActionState(room, { playerToken, targets = [] }) {
   if (cleanTargets.length !== need) {
     throw new Error(need === 0 ? '无需选择目标，直接确认即可' : `请先在圆桌上选择 ${need} 名玩家`);
   }
-  if ((appRole === 'monk' || appRole === 'butler') && cleanTargets[0] === idx) {
-    throw new Error(`【${ROLES[appRole][0]}】必须选择除你自己以外的一名玩家`);
+  if (roleDef(role)?.night?.notSelf && cleanTargets[0] === idx) {
+    throw new Error(`【${roleName(role)}】必须选择除你自己以外的一名玩家`);
   }
 
   s.nightTargets = cleanTargets;
   s.nightDone = true;
-  const t = cleanTargets[0];
-  const tl = t != null ? `${t + 1} 号「${room.seats[t].name}」` : '';
-  if (appRole === 'poisoner') {
-    addLog(room, `第 ${room.day} 夜：你对 ${tl}悄然下毒。`, { seat: idx });
-  } else if (appRole === 'monk' && room.day >= 2) {
-    addLog(room, `第 ${room.day} 夜：你祈祷庇护 ${tl}今晚免受恶魔侵害。`, { seat: idx });
-  } else if (appRole === 'imp' && room.day >= 2) {
-    addLog(room, `第 ${room.day} 夜：你选择在暗夜中袭击 ${tl}。`, { seat: idx });
-  } else if (appRole === 'butler') {
-    setMaster(room, idx, t);
-    addLog(room, `第 ${room.day} 夜：你选择 ${tl}作为明天白天的主人（只有他举手时你才能举手）。`, { seat: idx });
-  } else if (appRole === 'ravenkeeper' && room.day >= 2) {
-    addLog(room, `第 ${room.day} 夜：你已预设若今夜不幸遇害，将临终查验 ${tl}的身份。`, { seat: idx });
-  } else if (appRole === 'fortune') {
-    addLog(room, `第 ${room.day} 夜：你已提交占卜目标（${cleanTargets.map(x => `${x + 1}号`).join('、')}），天亮前将揭晓占卜结果。`, { seat: idx });
-  } else {
-    addLog(room, `第 ${room.day} 夜：你已确认闭眼，静候黎明钟声。`, { seat: idx });
-  }
+  const ed = editionOf(room);
+  ed.onSubmit?.(room, idx, role, cleanTargets);
+  addLog(room, ed.actionNote?.(room, idx, role, cleanTargets) || `第 ${room.day} 夜：你已确认闭眼，静候黎明钟声。`, { seat: idx });
 
   room.updatedAt = clockNow();
   checkNightComplete(room);
@@ -4322,16 +4296,14 @@ function checkNightComplete(room) {
 }
 
 function beginNightResolution(room) {
-  const infoSteps = room.day === 1
-    ? ['washerwoman', 'librarian', 'investigator', 'chef', 'empath', 'fortune']
-    : ['empath', 'fortune', ...(room.lastExecutedSeat != null ? ['undertaker'] : [])];
-  const pendingInfo = room.seats.filter(s => s.alive && s.occupantType === 'human' && infoSteps.includes(getApparentRole(s))).length;
+  const ed = editionOf(room);
+  const infoSteps = ed.infoRolesTonight?.(room) || [];
+  const pendingInfo = room.seats.filter(s => s.alive && s.occupantType === 'human' && infoSteps.includes(abilityOf(s))).length;
   const minMs = Number(room.nightMinMs) || 0;
   room.night = {
     day: room.day,
     done: [],
     deaths: [],
-    impSeat: room.seats.findIndex(s => s.alive && s.role === 'imp'),
     autoRest: false,
     // 黎明前玩家看到的存活状态与私密信息都冻结在入夜时：死亡与信息在黎明统一公布，
     // 避免从"谁先收到信息/谁先变成死亡"推断夜里发生了什么。
@@ -4342,8 +4314,9 @@ function beginNightResolution(room) {
     holdUntil: minMs ? clockNow() + minMs + Math.floor(miscRand() * Math.min(4000, minMs)) : 0,
     awaitDawn: false
   };
+  ed.onNightStart?.(room, room.night);
   for (const s of room.seats) {
-    const app = getApparentRole(s);
+    const app = abilityOf(s);
     if (s.alive && s.nightTargets?.length) room.ledger.push({ t: 'act', day: room.day, seat: s.index, role: app, targets: [...s.nightTargets] });
   }
   expireReminders(room, 'night'); // 上一夜投毒者的毒、僧侣的保护
@@ -4358,23 +4331,21 @@ function nightPrivate(room, text, seat) {
   else addLog(room, text, { seat });
 }
 
+// 今夜按这一步唤醒的座位：默认是存活且持有该能力的玩家，剧本可以覆盖（例如死在今夜才唤醒的守鸦人）。
 function nightStepSeats(room, step) {
-  const n = room.night;
-  if (step === 'imp') return room.day >= 2 && n.impSeat !== -1 ? [n.impSeat] : [];
-  if (step === 'ravenkeeper') return n.deaths.filter(i => getApparentRole(room.seats[i]) === 'ravenkeeper');
-  if (step === 'undertaker' && room.lastExecutedSeat == null) return [];
-  if (step === 'monk' && room.day < 2) return [];
-  return room.seats.filter(s => s.alive && getApparentRole(s) === step).map(s => s.index);
+  const seats = room.seats.filter(s => s.alive && abilityOf(s) === step).map(s => s.index);
+  const custom = editionOf(room).wakeSeats?.[step];
+  return custom ? custom(room, seats) : seats;
 }
 
 function runNightQueue(room) {
   if (!room.night) return;
-  const order = room.day === 1 ? NIGHT_ORDER_FIRST : NIGHT_ORDER_OTHER;
-  for (const step of order) {
+  const ed = editionOf(room);
+  for (const step of nightOrder(room)) {
     for (const idx of nightStepSeats(room, step)) {
       const key = `${step}:${idx}`;
       if (room.night.done.includes(key)) continue;
-      const decision = NIGHT_STEPS[step](room, idx);
+      const decision = ed.steps[step](room, idx);
       if (decision && !settleDecision(room, { ...decision, stepKey: key })) return;
       room.night.done.push(key);
     }
@@ -4446,17 +4417,84 @@ function finishDawn(room) {
 }
 
 // ── editions/tb/night.mjs ──
-// 暗流涌动的夜晚：行动顺序、每个角色的夜间步骤、恶魔击杀与传位、红唇女郎继任。
+// 暗流涌动的夜晚：唤醒顺序、每个角色的夜间步骤、AI 补位玩家的目标、恶魔击杀与传位、红唇女郎继任。
 
 
-function getNightRequiredCount(apparentRole, day) {
-  if (apparentRole === 'fortune') return 2;
-  if (apparentRole === 'poisoner') return 1;
-  if (apparentRole === 'butler') return 1;
-  if (apparentRole === 'monk' && day >= 2) return 1;
-  if (apparentRole === 'imp' && day >= 2) return 1;
-  if (apparentRole === 'ravenkeeper' && day >= 2) return 1;
-  return 0;
+/**
+ * 每个角色的夜晚信息：order = [首夜, 其他夜晚] 的唤醒顺序号（取自 townsquare 的 roles.json，0 = 该夜不唤醒），
+ * targets = [首夜, 其他夜晚] 需要选择的玩家数，notSelf = 不能选自己。
+ * 红唇女郎的顺序号只作记录：她的继任在恶魔死亡时立即结算，没有夜间步骤。
+ */
+const NIGHT_META = {
+  poisoner:     { order: [17, 7], targets: [1, 1] },
+  washerwoman:  { order: [33, 0] },
+  librarian:    { order: [34, 0] },
+  investigator: { order: [35, 0] },
+  chef:         { order: [36, 0] },
+  empath:       { order: [37, 53] },
+  fortune:      { order: [38, 54], targets: [2, 2] },
+  butler:       { order: [39, 67], targets: [1, 1], notSelf: true },
+  spy:          { order: [49, 68] },
+  monk:         { order: [0, 12], targets: [0, 1], notSelf: true },
+  scarlet:      { order: [0, 19] },
+  imp:          { order: [0, 24], targets: [0, 1] },
+  ravenkeeper:  { order: [0, 52], targets: [0, 1] },
+  undertaker:   { order: [0, 55] }
+};
+
+/** 今夜会收到信息的角色（用于"今夜待发的真人信息条数"这一局势特征）。 */
+function infoRolesTonight(room) {
+  return room.day === 1
+    ? ['washerwoman', 'librarian', 'investigator', 'chef', 'empath', 'fortune']
+    : ['empath', 'fortune', ...(room.lastExecutedSeat != null ? ['undertaker'] : [])];
+}
+
+/** 入夜结算开始时记下今夜行动的小恶魔：他当晚传位后，继任者不会在同一晚再行动一次。 */
+function onNightStart(room, night) {
+  night.impSeat = room.seats.findIndex(s => s.alive && s.role === 'imp');
+}
+
+/** 默认按"存活且持有该能力"唤醒；这里是例外。返回要唤醒的座位列表。 */
+const WAKE_SEATS = {
+  imp: room => (room.night.impSeat !== -1 ? [room.night.impSeat] : []),
+  ravenkeeper: room => room.night.deaths.filter(i => abilityOf(room.seats[i]) === 'ravenkeeper'),
+  undertaker: (room, seats) => (room.lastExecutedSeat == null ? [] : seats)
+};
+
+/** AI 补位玩家的夜间目标。 */
+function botTargets(room, i, role) {
+  const N = room.seats.length;
+  const living = room.seats.map((_, idx) => idx).filter(idx => room.seats[idx].alive);
+  if (role === 'poisoner' || role === 'imp') {
+    const good = living.filter(idx => alignOf(room, idx) === 'good');
+    return [pick(good.length ? good : living, miscRand)];
+  }
+  if (role === 'monk' || role === 'butler') {
+    const others = living.filter(idx => idx !== i);
+    return [pick(others.length ? others : Array.from({ length: N }, (_, idx) => idx).filter(idx => idx !== i), miscRand)];
+  }
+  if (role === 'ravenkeeper') return [pick(Array.from({ length: N }, (_, idx) => idx).filter(idx => idx !== i), miscRand) ?? 0];
+  if (role === 'fortune') return shuffle(Array.from({ length: N }, (_, idx) => idx).filter(idx => idx !== i), miscRand).slice(0, 2);
+  return null;
+}
+
+/** 玩家提交夜间行动后的回执（只发给本人）；返回 null 时用通用回执。 */
+function actionNote(room, idx, role, targets) {
+  const t = targets[0];
+  const tl = t != null ? `${t + 1} 号「${room.seats[t].name}」` : '';
+  const night = `第 ${room.day} 夜：`;
+  if (role === 'poisoner') return `${night}你对 ${tl}悄然下毒。`;
+  if (role === 'monk' && room.day >= 2) return `${night}你祈祷庇护 ${tl}今晚免受恶魔侵害。`;
+  if (role === 'imp' && room.day >= 2) return `${night}你选择在暗夜中袭击 ${tl}。`;
+  if (role === 'butler') return `${night}你选择 ${tl}作为明天白天的主人（只有他举手时你才能举手）。`;
+  if (role === 'ravenkeeper' && room.day >= 2) return `${night}你已预设若今夜不幸遇害，将临终查验 ${tl}的身份。`;
+  if (role === 'fortune') return `${night}你已提交占卜目标（${targets.map(x => `${x + 1}号`).join('、')}），天亮前将揭晓占卜结果。`;
+  return null;
+}
+
+/** 提交时立即生效的部分：管家的主人在提交时就记下（说书人魔典里马上能看到）。 */
+function onSubmit(room, idx, role, targets) {
+  if (role === 'butler') setMaster(room, idx, targets[0]);
 }
 
 function checkScarletWomanTakeover(room, aliveBeforeDeath) {
@@ -4467,7 +4505,7 @@ function checkScarletWomanTakeover(room, aliveBeforeDeath) {
   const scarlet = room.seats.find(s => s.alive && s.role === 'scarlet' && isHealthy(room, s.index));
   if (!scarlet) return false;
 
-  scarlet.role = 'imp';
+  scarlet.role = 'imp'; // 阵营不变（爪牙本来就是邪恶）
   room.ledger?.push({ t: 'scarlet', day: room.day, seat: scarlet.index });
   addLog(
     room,
@@ -4480,9 +4518,6 @@ function checkScarletWomanTakeover(room, aliveBeforeDeath) {
 // ───────────────────────── 夜晚：说书人按夜晚顺序结算 ─────────────────────────
 // 每一步要么直接生效，要么生成一个"裁量点"（合法候选 + AI 推荐）。
 // 无真人说书人时直接采纳 AI 推荐；有真人说书人时停在该步等待拍板。
-
-const NIGHT_ORDER_FIRST = ['poisoner', 'washerwoman', 'librarian', 'investigator', 'chef', 'empath', 'fortune', 'butler', 'spy'];
-const NIGHT_ORDER_OTHER = ['poisoner', 'monk', 'imp', 'ravenkeeper', 'empath', 'fortune', 'undertaker', 'butler', 'spy'];
 
 // 保护成功只记入魔典账本（复盘可见），不给任何玩家发回执：真实游戏里僧侣、士兵、镇长都不会得知自己挡下了袭击。
 function markSaved(room, i) {
@@ -4595,6 +4630,124 @@ const NIGHT_STEPS = {
   }
 };
 
+// ── editions/tb/edition.mjs ──
+// 暗流涌动（Trouble Brewing）的剧本定义：规则引擎通过 rules/registry.mjs 读取这里的角色、夜晚顺序与夜间步骤。
+
+
+let EDITION = null;
+// 用函数而不是顶层常量：本模块与规则模块互相引用，加载顺序不同时顶层常量可能读到还没初始化的绑定。
+function tbEdition() {
+  if (!EDITION) {
+    EDITION = {
+      id: 'tb',
+      name: '暗流涌动',
+      roles: ROLES,
+      groups: ROLE_GROUPS,
+      night: NIGHT_META,
+      steps: NIGHT_STEPS,
+      wakeSeats: WAKE_SEATS,
+      infoRolesTonight,
+      onNightStart,
+      botTargets,
+      actionNote,
+      onSubmit
+    };
+  }
+  return EDITION;
+}
+
+// ── rules/registry.mjs ──
+// 剧本与角色登记：规则引擎只通过这里查询角色信息与剧本的夜晚规则，不直接引用某个剧本的数据。
+//
+// 剧本（edition）提供：
+//   id, name
+//   roles   { 角色键: [名称, 类别名, 能力, 图标, 默认阵营] }
+//   groups  { townsfolk: [...], outsider: [...], minion: [...], demon: [...] }
+//   night   { 角色键: { order: [首夜, 其他夜晚], targets?: [首夜, 其他夜晚], notSelf? } }
+//   steps   { 角色键: (room, idx) => 裁量点 | null }   夜晚按 order 依次执行
+//   可选钩子：wakeSeats、infoRolesTonight、onNightStart、botTargets、actionNote、onSubmit（见 editions/tb/night.mjs）
+// 角色键在所有剧本之间唯一。房间用 room.edition 指定剧本，缺省为暗流涌动。
+
+
+const DEFAULT_EDITION = 'tb';
+
+// 第一次查询时才建立索引：剧本模块与规则模块互相引用，模块加载阶段不能读对方的常量。
+let EDITIONS = null;
+let ROLE_INDEX = null;
+function index() {
+  if (!ROLE_INDEX) {
+    EDITIONS = new Map([tbEdition()].map(ed => [ed.id, ed]));
+    ROLE_INDEX = new Map();
+    for (const ed of EDITIONS.values()) {
+      for (const [team, keys] of Object.entries(ed.groups)) {
+        for (const key of keys) {
+          const [name, teamName, ability, icon, align] = ed.roles[key];
+          ROLE_INDEX.set(key, { key, edition: ed.id, team, name, teamName, ability, icon, align, night: ed.night?.[key] || null });
+        }
+      }
+    }
+  }
+  return ROLE_INDEX;
+}
+
+function editionById(id) {
+  index();
+  return EDITIONS.get(id) || EDITIONS.get(DEFAULT_EDITION);
+}
+
+/** 房间所用的剧本。 */
+function editionOf(room) {
+  return editionById(room?.edition);
+}
+
+/** 角色定义 { key, edition, team, name, teamName, ability, icon, align, night }；未知角色为 null。 */
+function roleDef(key) {
+  return index().get(key) || null;
+}
+
+/** 'townsfolk' | 'outsider' | 'minion' | 'demon' | null */
+function roleTeam(key) {
+  return roleDef(key)?.team || null;
+}
+
+/** 角色的默认阵营 'good' | 'evil' | null。座位的实际阵营见 rules/seats.mjs 的 alignOf。 */
+function roleAlign(key) {
+  return roleDef(key)?.align || null;
+}
+
+function roleName(key) {
+  return roleDef(key)?.name || '未知';
+}
+
+/** 房间剧本的角色表与分组（与 ROLES / ROLE_GROUPS 同样的结构）。 */
+function scriptRoles(room) {
+  return editionOf(room).roles;
+}
+
+function scriptGroups(room) {
+  return editionOf(room).groups;
+}
+
+/** 某个能力今夜需要选择的玩家数（第 1 夜为首夜）。 */
+function getNightRequiredCount(role, day) {
+  const t = roleDef(role)?.night?.targets;
+  return t ? t[day >= 2 ? 1 : 0] : 0;
+}
+
+/** 今夜按顺序执行的步骤（有夜间步骤、且今夜顺序号不为 0 的角色）。 */
+function nightOrder(room) {
+  const ed = editionOf(room);
+  const k = room.day === 1 ? 0 : 1;
+  return Object.entries(ed.night || {})
+    .filter(([key, m]) => m.order[k] > 0 && ed.steps[key])
+    .sort((a, b) => a[1].order[k] - b[1].order[k])
+    .map(([key]) => key);
+}
+
+// ── core.mjs ──
+// 角色数据与通用工具的入口（门面）：实现在 core/、rules/、editions/ 下，这里只做转发，导出名字与 v1 相同。
+// 服务端、浏览器房主模式、单文件版共用，不依赖 DOM 或 Node API。
+
 // ── rules/chat.mjs ──
 // 公屏聊天与私聊（含 AI 补位玩家的回复）。
 
@@ -4685,13 +4838,13 @@ function sendWhisperState(room, { playerToken, target, text }) {
           `你好！我是 ${toSeat + 1} 号 AI 补位玩家「${dest.name}」，开局后我们可以随时私聊交换线索。`,
           `收到悄悄话！等钟声敲响后，欢迎随时找我对身份。`
         ]
-      : ROLES[dest.role]?.[4] === 'evil'
+      : alignOf(room, toSeat) === 'evil'
       ? [
           `嘘……我其实是善良阵营的（【${room.bluffs?.[0] || '士兵'}】），这轮我们可以合作保一下彼此。`,
           `我昨晚没查出异常，但我觉得场上有人在故意带节奏，你怎么看？`
         ]
       : [
-          `我这边是善良阵营的【${ROLES[getApparentRole(dest)]?.[0] || '镇民'}】，这轮可以先听听大家公屏怎么表水。`,
+          `我这边是善良阵营的【${roleDef(getApparentRole(dest))?.name || '镇民'}】，这轮可以先听听大家公屏怎么表水。`,
           `收到你的私聊！目前我还在观察票型，注意提防投毒者与间谍的干扰。`
         ];
     const replyText = pick(botReplies, miscRand);
@@ -4805,7 +4958,7 @@ function buildNightPromptForRole(appRole, day, alive, nightDone, isStoryteller, 
   if (appRole === 'ravenkeeper' && day >= 2) {
     return '【守鸦人】请点击圆桌上的 1 名玩家作为预设查验目标（若你今夜被恶魔杀害，将得知其真实角色）。';
   }
-  const rName = ROLES[appRole]?.[0] || '旅人';
+  const rName = roleDef(appRole)?.name || '旅人';
   return `【${rName}】今夜无需手动选人，请点击右侧「确认闭眼」以同步推进到黎明。`;
 }
 
@@ -4827,10 +4980,10 @@ function sanitizeRoomForViewer(room, viewerToken) {
   const seats = room.seats.map((s, i) => {
     const canSeeRole = revealAll || i === mySeat;
     const shownKey = revealAll ? s.role : i === mySeat ? getApparentRole(s) : null;
-    const roleMeta = shownKey && ROLES[shownKey] ? ROLES[shownKey] : null;
+    const roleMeta = shownKey ? roleDef(shownKey) : null;
     const roleName = revealAll && s.role === 'drunk' && s.drunkAs
       ? getTrueRoleDisplayName(s)
-      : (roleMeta ? roleMeta[0] : null);
+      : (roleMeta ? roleMeta.name : null);
 
     return {
       index: i,
@@ -4848,10 +5001,10 @@ function sanitizeRoomForViewer(room, viewerToken) {
       masterSeat: (i === mySeat || isStoryteller) ? masterOf(room, i) : null,
       role: shownKey,
       roleName,
-      roleTeam: roleMeta ? roleMeta[1] : null,
-      roleDesc: roleMeta ? roleMeta[2] : null,
-      roleSymbol: roleMeta ? roleMeta[3] : null,
-      roleAlign: roleMeta ? roleMeta[4] : null,
+      roleTeam: roleMeta ? roleMeta.teamName : null,
+      roleDesc: roleMeta ? roleMeta.ability : null,
+      roleSymbol: roleMeta ? roleMeta.icon : null,
+      roleAlign: roleMeta ? alignOf(room, i) : null,
       nightTargets: (i === mySeat || isStoryteller) ? s.nightTargets : []
     };
   });

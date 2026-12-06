@@ -5,10 +5,10 @@ import { analyzeRoom } from '../ai/policy.mjs';
 import { WIN_FEATURES } from '../ai/winmodel.mjs';
 import { clockNow } from '../core/clock.mjs';
 import { KNOWLEDGE } from '../editions/tb/knowledge.mjs';
-import { ROLES } from '../editions/tb/roles.mjs';
-import { roleAlign, roleTeam } from './registry.mjs';
+import { roleAlign, roleDef, roleTeam } from './registry.mjs';
 import { redHerringSeat } from './reminders.mjs';
 import { findSeatByToken, isStorytellerToken } from './room.mjs';
+import { alignOf } from './seats.mjs';
 import { getBaseSetup } from './setup-counts.mjs';
 
 // ───────────────────────── 开局：配板与发身份 ─────────────────────────
@@ -33,11 +33,11 @@ export function mergeClientHistory(room, clientHistory, playerToken) {
   if (!playerToken || !v || typeof v !== 'object' || room.playerHistory[key]) return;
   const num = x => Math.max(0, Math.min(999, Math.floor(Number(x) || 0)));
   const roles = {};
-  for (const [r, c] of Object.entries(v.roles || {})) if (ROLES[r]) roles[r] = num(c);
+  for (const [r, c] of Object.entries(v.roles || {})) if (roleDef(r)) roles[r] = num(c);
   const games = num(v.games);
   room.playerHistory[key] = {
     roles,
-    lastRole: ROLES[v.lastRole] ? v.lastRole : null,
+    lastRole: roleDef(v.lastRole) ? v.lastRole : null,
     lastAlign: v.lastAlign === 'good' || v.lastAlign === 'evil' ? v.lastAlign : null,
     alignStreak: num(v.alignStreak),
     games,
@@ -67,7 +67,7 @@ export function recordResults(room) {
     const h = room.playerHistory?.[historyKey(room, i)];
     if (!h) return;
     h.games = (h.games || 0) + 1;
-    if (roleAlign(s.role) === winAlign) h.wins = (h.wins || 0) + 1;
+    if (alignOf(room, i) === winAlign) h.wins = (h.wins || 0) + 1;
   });
 }
 

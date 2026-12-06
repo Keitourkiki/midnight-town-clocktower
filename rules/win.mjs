@@ -4,12 +4,13 @@ import { clockNow } from '../core/clock.mjs';
 import { recordAssignmentHistory, recordResults } from './history.mjs';
 import { addLog } from './log.mjs';
 import { randomCode } from './random.mjs';
+import { roleTeam } from './registry.mjs';
 import { buildGameReview } from './review.mjs';
 import { getTrueRoleDisplayName } from './seats.mjs';
 
 export function checkWin(room) {
   if (room.phase === 'end') return true;
-  const impAlive = room.seats.some(s => s.alive && s.role === 'imp');
+  const impAlive = room.seats.some(s => s.alive && roleTeam(s.role) === 'demon');
   const aliveCount = room.seats.filter(s => s.alive).length;
 
   if (!impAlive && !room.winner) {

@@ -1,13 +1,12 @@
 // 终局复盘：阵营、高光与时间线。
 
-import { ROLES } from '../editions/tb/roles.mjs';
-import { getTrueRoleDisplayName } from './seats.mjs';
+import { roleDef } from './registry.mjs';
+import { alignOf, getTrueRoleDisplayName } from './seats.mjs';
 
 export function buildGameReview(room) {
   const winAlign = String(room.winner || '').includes('邪恶') ? 'evil' : 'good';
   const roster = room.seats.map((s, i) => {
-    const meta = ROLES[s.role] || ['旅人', '镇民', '', '✧', 'good'];
-    const align = meta[4];
+    const align = alignOf(room, i) || 'good';
     const won = align === winAlign;
     let score = (won ? 55 : 28) + (s.alive ? 10 : 0);
     const highlights = [];
@@ -41,7 +40,7 @@ export function buildGameReview(room) {
       occupantType: s.occupantType,
       role: s.role,
       roleName: getTrueRoleDisplayName(s),
-      roleSymbol: meta[3],
+      roleSymbol: roleDef(s.role)?.icon ?? '✧',
       align,
       alive: s.alive,
       won,

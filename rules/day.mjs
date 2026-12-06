@@ -10,7 +10,7 @@ import { miscChance } from './random.mjs';
 import { roleAlign, roleTeam } from './registry.mjs';
 import { masterOf } from './reminders.mjs';
 import { findSeatByToken, isStorytellerToken } from './room.mjs';
-import { getApparentRole } from './seats.mjs';
+import { alignOf, getApparentRole } from './seats.mjs';
 import { startGameState } from './setup.mjs';
 import { isHealthy } from './status.mjs';
 import { checkWin } from './win.mjs';
@@ -171,8 +171,8 @@ export function nominateState(room, { playerToken, targetSeat }) {
       room.voteState.votes[i] = false;
       return;
     }
-    const isEvil = roleAlign(s.role) === 'evil';
-    const targetEvil = roleAlign(target.role) === 'evil';
+    const isEvil = alignOf(room, i) === 'evil';
+    const targetEvil = alignOf(room, targetSeat) === 'evil';
     let p = isEvil ? (targetEvil ? 0.12 : 0.82) : 0.52;
     if (!s.alive) p *= 0.5;
     room.voteState.votes[i] = miscChance(p);

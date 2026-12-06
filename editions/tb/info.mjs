@@ -9,7 +9,7 @@ import {
 import { ruleChance, sample } from '../../rules/random.mjs';
 import { redHerringSeat } from '../../rules/reminders.mjs';
 import { roleAlign, roleName, roleTeam } from '../../rules/registry.mjs';
-import { getTrueRoleDisplayName, livingNeighbors, othersOf, seatLabel } from '../../rules/seats.mjs';
+import { alignOf, getTrueRoleDisplayName, livingNeighbors, othersOf, seatLabel } from '../../rules/seats.mjs';
 import { isHealthy } from '../../rules/status.mjs';
 
 const PAIR_INFO = {
@@ -84,7 +84,7 @@ export function pairInfoDecision(room, idx, roleKey) {
  */
 function chefValues(room) {
   const N = room.seats.length;
-  const fixed = i => roleAlign(room.seats[i].role) === 'evil';
+  const fixed = i => alignOf(room, i) === 'evil';
   const vals = new Set();
   // 每一对的两个端点都可以独立选择登记方式：枚举每对 (i,i+1) 的"是否算作邪恶对"。
   const pairOptions = [];
@@ -112,7 +112,7 @@ function empathValues(room, nb) {
   let sums = new Set([0]);
   let truth = 0;
   for (const i of nb) {
-    const e = roleAlign(room.seats[i].role) === 'evil';
+    const e = alignOf(room, i) === 'evil';
     truth += e ? 1 : 0;
     const opts = canMisregister(room, i) ? [0, 1] : [e ? 1 : 0];
     const next = new Set();
@@ -136,7 +136,7 @@ export function chefDecision(room, idx) {
   }
   // 醉/毒上限按"假如有陌客"计算（邪恶数 + 1 名陌客 − 1）。若按真实魔典是否有陌客来定，
   // 7–9 人局厨师拿到 2 就等于告诉大家"场上一定有陌客"。
-  const evilCount = room.seats.filter(s => roleAlign(s.role) === 'evil').length;
+  const evilCount = room.seats.filter(s => alignOf(room, s.index) === 'evil').length;
   const cands = numberCandidates(room, idx, res, evilCount, coverN, n => ({
     key: `c${n}`, label: `${n} 对`, msg: `场上相邻而坐的邪恶玩家共有 ${n} 对。`, evidence: { k: 'chef', n }
   }));

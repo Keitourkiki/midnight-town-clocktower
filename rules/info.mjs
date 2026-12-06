@@ -2,9 +2,8 @@
 
 import { sampleCoverWorld } from '../ai/cover.mjs';
 import { pick, ruleRand } from '../core/random.mjs';
-import { ROLES, ROLE_GROUPS } from '../editions/tb/roles.mjs';
-import { roleAlign, roleName, roleTeam } from './registry.mjs';
-import { getApparentRole } from './seats.mjs';
+import { roleAlign, roleName, roleTeam, scriptGroups, scriptRoles } from './registry.mjs';
+import { alignOf, getApparentRole } from './seats.mjs';
 import { isHealthy } from './status.mjs';
 
 export const TAG_FALSE = '假信息（醉/毒）';
@@ -38,8 +37,9 @@ export function registrableAs(room, i, team, selfRole) {
   const out = new Set();
   if (roleTeam(r) === team) out.add(r);
   if (canMisregister(room, i)) {
-    if (r === 'spy' && (team === 'townsfolk' || team === 'outsider')) ROLE_GROUPS[team].forEach(x => out.add(x));
-    if (r === 'recluse' && team === 'minion') ROLE_GROUPS.minion.forEach(x => out.add(x));
+    const groups = scriptGroups(room);
+    if (r === 'spy' && (team === 'townsfolk' || team === 'outsider')) groups[team].forEach(x => out.add(x));
+    if (r === 'recluse' && team === 'minion') groups.minion.forEach(x => out.add(x));
   }
   if (team === 'townsfolk') out.delete(selfRole); // 洗衣妇不会被告知"有人是洗衣妇"
   return out;
@@ -52,7 +52,7 @@ export function registrableAs(room, i, team, selfRole) {
  */
 export function coverWorldFor(room, idx) {
   const droisoned = room.seats.filter(s => !isHealthy(room, s.index)).map(s => s.index);
-  const trueDemon = i => room.seats[i]?.role === 'imp';
+  const trueDemon = i => roleTeam(room.seats[i]?.role) === 'demon';
   let cw = room.coverWorld;
   // 掩护恶魔死了，或者真恶魔传位/继任后恰好成了掩护恶魔：做一次假传位，继任者不能是真恶魔。
   if (cw && (!room.seats[cw.demon]?.alive || trueDemon(cw.demon))) {
@@ -60,7 +60,7 @@ export function coverWorldFor(room, idx) {
     cw = heir != null ? { demon: heir, evil: cw.evil } : null;
   }
   if (cw && cw.evil.includes(idx)) {
-    const pool = room.seats.map(s => s.index).filter(i => !cw.evil.includes(i) && !droisoned.includes(i) && room.seats[i].alive && roleAlign(room.seats[i].role) === 'good');
+    const pool = room.seats.map(s => s.index).filter(i => !cw.evil.includes(i) && !droisoned.includes(i) && room.seats[i].alive && alignOf(room, i) === 'good');
     const swap = pick(pool, ruleRand);
     if (swap == null) cw = null;
     else cw = { demon: cw.demon === idx ? swap : cw.demon, evil: cw.evil.map(i => (i === idx ? swap : i)) };
@@ -94,11 +94,12 @@ export function revealCandidates(room, x, idx, msgOf) {
   const healthy = isHealthy(room, idx);
   const r = room.seats[x].role;
   const legal = new Set([r]);
+  const groups = scriptGroups(room);
   if (canMisregister(room, x)) {
-    if (r === 'recluse') ['imp', ...ROLE_GROUPS.minion].forEach(k => legal.add(k));
-    if (r === 'spy') [...ROLE_GROUPS.townsfolk, ...ROLE_GROUPS.outsider].forEach(k => legal.add(k));
+    if (r === 'recluse') [...groups.demon, ...groups.minion].forEach(k => legal.add(k));
+    if (r === 'spy') [...groups.townsfolk, ...groups.outsider].forEach(k => legal.add(k));
   }
-  const roles = healthy ? [...legal] : Object.keys(ROLES);
+  const roles = healthy ? [...legal] : Object.keys(scriptRoles(room));
   let coverTeam = null;
   if (!healthy) {
     const cw = coverWorldFor(room, idx);
@@ -110,7 +111,7 @@ export function revealCandidates(room, x, idx, msgOf) {
   return roles.map(role => {
     const good = roleAlign(role) === 'good';
     const clash = good && claimed.has(role);
-    const bluffMatch = r === 'imp' && (room.bluffKeys || []).includes(role);
+    const bluffMatch = roleTeam(r) === 'demon' && (room.bluffKeys || []).includes(role);
     const outOfPlay = good && role !== 'drunk' && !claimed.has(role) && role !== getApparentRole(room.seats[x]);
     const truthful = legal.has(role);
     const base = healthy ? (role === r ? '真实' : r === 'recluse' ? '陌客登记' : '间谍登记') : truthful ? TAG_TRUE_DROISONED : TAG_FALSE;

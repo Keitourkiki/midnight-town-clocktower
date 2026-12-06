@@ -3,14 +3,14 @@
 import { normalizeStConfig } from '../ai/config.mjs';
 import { clockNow } from '../core/clock.mjs';
 import { cleanPlayerName } from '../core/text.mjs';
-import { ROLES } from '../editions/tb/roles.mjs';
 import { checkVoteComplete } from './day.mjs';
 import { resumeAutoStoryteller } from './decision.mjs';
 import { addLog } from './log.mjs';
 import { botNightAct, checkNightComplete } from './night.mjs';
 import { randomCode } from './random.mjs';
+import { DEFAULT_EDITION, roleAlign, roleDef } from './registry.mjs';
 import { reminders } from './reminders.mjs';
-import { getApparentRole } from './seats.mjs';
+import { alignOf, getApparentRole } from './seats.mjs';
 import { clampSeatCount, getBaseSetup } from './setup-counts.mjs';
 
 export const BOT_NAMES = [
@@ -31,6 +31,7 @@ function makeDefaultSeat(i, fillBots) {
     ghostVote: true,
     role: null,
     drunkAs: null,
+    align: null,
     virginUsed: false,
     slayerUsed: false,
     nightDone: false,
@@ -57,6 +58,7 @@ export function createRoomState({ code, hostName, hostToken, fillBots = true, se
   const room = {
     version: 4,
     code,
+    edition: DEFAULT_EDITION,
     hostToken,
     seatCount: count,
     storyteller: null,
@@ -220,8 +222,8 @@ function takeOverSeat(room, target, playerToken, cleanName) {
   room.seatHistory[playerToken] = target;
   room.joinRequests = room.joinRequests.filter(r => r.token !== playerToken);
   addLog(room, `「${cleanName}」接管了 ${target + 1} 号座位。`);
-  const r = ROLES[getApparentRole(s)];
-  if (r) addLog(room, `你接管了 ${target + 1} 号位。你的秘密身份是【${r[0]}】（${r[4] === 'evil' ? '邪恶阵营' : '善良阵营'} · ${r[1]}）：${r[2]}`, { seat: target });
+  const r = roleDef(getApparentRole(s));
+  if (r) addLog(room, `你接管了 ${target + 1} 号位。你的秘密身份是【${r.name}】（${alignOf(room, target) === 'evil' ? '邪恶阵营' : '善良阵营'} · ${r.teamName}）：${r.ability}`, { seat: target });
   room.updatedAt = clockNow();
   return { seat: target, joined: true };
 }
@@ -396,6 +398,8 @@ export function ensureRoomFields(room) {
   for (const k of ['ledger', 'stLog', 'bluffKeys', 'forecasts', 'joinRequests', 'grimoireSeen']) if (!Array.isArray(room[k])) room[k] = [];
   for (const k of ['stPending', 'setupDraft', 'night', 'recordId', 'advisor', 'coverWorld']) if (room[k] === undefined) room[k] = null;
   reminders(room); // 旧版的中毒、保护、红鲱鱼、管家主人字段迁移成提醒标记
+  if (!room.edition) room.edition = DEFAULT_EDITION;
+  for (const s of room.seats || []) if (s.align === undefined) s.align = s.role ? roleAlign(s.role) : null;
   if (!room.feedback || typeof room.feedback !== 'object') room.feedback = {};
   if (!room.seatHistory || typeof room.seatHistory !== 'object') room.seatHistory = {};
   delete room.coverWorlds;

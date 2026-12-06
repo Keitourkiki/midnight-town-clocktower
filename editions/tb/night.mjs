@@ -1,5 +1,6 @@
-// 暗流涌动的夜晚：行动顺序、每个角色的夜间步骤、恶魔击杀与传位、红唇女郎继任。
+// 暗流涌动的夜晚：唤醒顺序、每个角色的夜间步骤、AI 补位玩家的目标、恶魔击杀与传位、红唇女郎继任。
 
+import { miscRand, pick, shuffle } from '../../core/random.mjs';
 import { grimoireText, grimoireView, poisonedSpyView } from './grimoire.mjs';
 import {
   chefDecision, empathDecision, fortuneDecision, pairInfoDecision, ravenkeeperDecision, undertakerDecision
@@ -8,16 +9,84 @@ import { addLog } from '../../rules/log.mjs';
 import { killAtNight, nightPrivate } from '../../rules/night.mjs';
 import { roleName, roleTeam } from '../../rules/registry.mjs';
 import { protectedSeat, setMaster, setMonkProtection, setPoisonerPoison } from '../../rules/reminders.mjs';
+import { abilityOf, alignOf } from '../../rules/seats.mjs';
 import { isHealthy } from '../../rules/status.mjs';
 
-export function getNightRequiredCount(apparentRole, day) {
-  if (apparentRole === 'fortune') return 2;
-  if (apparentRole === 'poisoner') return 1;
-  if (apparentRole === 'butler') return 1;
-  if (apparentRole === 'monk' && day >= 2) return 1;
-  if (apparentRole === 'imp' && day >= 2) return 1;
-  if (apparentRole === 'ravenkeeper' && day >= 2) return 1;
-  return 0;
+/**
+ * 每个角色的夜晚信息：order = [首夜, 其他夜晚] 的唤醒顺序号（取自 townsquare 的 roles.json，0 = 该夜不唤醒），
+ * targets = [首夜, 其他夜晚] 需要选择的玩家数，notSelf = 不能选自己。
+ * 红唇女郎的顺序号只作记录：她的继任在恶魔死亡时立即结算，没有夜间步骤。
+ */
+export const NIGHT_META = {
+  poisoner:     { order: [17, 7], targets: [1, 1] },
+  washerwoman:  { order: [33, 0] },
+  librarian:    { order: [34, 0] },
+  investigator: { order: [35, 0] },
+  chef:         { order: [36, 0] },
+  empath:       { order: [37, 53] },
+  fortune:      { order: [38, 54], targets: [2, 2] },
+  butler:       { order: [39, 67], targets: [1, 1], notSelf: true },
+  spy:          { order: [49, 68] },
+  monk:         { order: [0, 12], targets: [0, 1], notSelf: true },
+  scarlet:      { order: [0, 19] },
+  imp:          { order: [0, 24], targets: [0, 1] },
+  ravenkeeper:  { order: [0, 52], targets: [0, 1] },
+  undertaker:   { order: [0, 55] }
+};
+
+/** 今夜会收到信息的角色（用于"今夜待发的真人信息条数"这一局势特征）。 */
+export function infoRolesTonight(room) {
+  return room.day === 1
+    ? ['washerwoman', 'librarian', 'investigator', 'chef', 'empath', 'fortune']
+    : ['empath', 'fortune', ...(room.lastExecutedSeat != null ? ['undertaker'] : [])];
+}
+
+/** 入夜结算开始时记下今夜行动的小恶魔：他当晚传位后，继任者不会在同一晚再行动一次。 */
+export function onNightStart(room, night) {
+  night.impSeat = room.seats.findIndex(s => s.alive && s.role === 'imp');
+}
+
+/** 默认按"存活且持有该能力"唤醒；这里是例外。返回要唤醒的座位列表。 */
+export const WAKE_SEATS = {
+  imp: room => (room.night.impSeat !== -1 ? [room.night.impSeat] : []),
+  ravenkeeper: room => room.night.deaths.filter(i => abilityOf(room.seats[i]) === 'ravenkeeper'),
+  undertaker: (room, seats) => (room.lastExecutedSeat == null ? [] : seats)
+};
+
+/** AI 补位玩家的夜间目标。 */
+export function botTargets(room, i, role) {
+  const N = room.seats.length;
+  const living = room.seats.map((_, idx) => idx).filter(idx => room.seats[idx].alive);
+  if (role === 'poisoner' || role === 'imp') {
+    const good = living.filter(idx => alignOf(room, idx) === 'good');
+    return [pick(good.length ? good : living, miscRand)];
+  }
+  if (role === 'monk' || role === 'butler') {
+    const others = living.filter(idx => idx !== i);
+    return [pick(others.length ? others : Array.from({ length: N }, (_, idx) => idx).filter(idx => idx !== i), miscRand)];
+  }
+  if (role === 'ravenkeeper') return [pick(Array.from({ length: N }, (_, idx) => idx).filter(idx => idx !== i), miscRand) ?? 0];
+  if (role === 'fortune') return shuffle(Array.from({ length: N }, (_, idx) => idx).filter(idx => idx !== i), miscRand).slice(0, 2);
+  return null;
+}
+
+/** 玩家提交夜间行动后的回执（只发给本人）；返回 null 时用通用回执。 */
+export function actionNote(room, idx, role, targets) {
+  const t = targets[0];
+  const tl = t != null ? `${t + 1} 号「${room.seats[t].name}」` : '';
+  const night = `第 ${room.day} 夜：`;
+  if (role === 'poisoner') return `${night}你对 ${tl}悄然下毒。`;
+  if (role === 'monk' && room.day >= 2) return `${night}你祈祷庇护 ${tl}今晚免受恶魔侵害。`;
+  if (role === 'imp' && room.day >= 2) return `${night}你选择在暗夜中袭击 ${tl}。`;
+  if (role === 'butler') return `${night}你选择 ${tl}作为明天白天的主人（只有他举手时你才能举手）。`;
+  if (role === 'ravenkeeper' && room.day >= 2) return `${night}你已预设若今夜不幸遇害，将临终查验 ${tl}的身份。`;
+  if (role === 'fortune') return `${night}你已提交占卜目标（${targets.map(x => `${x + 1}号`).join('、')}），天亮前将揭晓占卜结果。`;
+  return null;
+}
+
+/** 提交时立即生效的部分：管家的主人在提交时就记下（说书人魔典里马上能看到）。 */
+export function onSubmit(room, idx, role, targets) {
+  if (role === 'butler') setMaster(room, idx, targets[0]);
 }
 
 export function checkScarletWomanTakeover(room, aliveBeforeDeath) {
@@ -28,7 +97,7 @@ export function checkScarletWomanTakeover(room, aliveBeforeDeath) {
   const scarlet = room.seats.find(s => s.alive && s.role === 'scarlet' && isHealthy(room, s.index));
   if (!scarlet) return false;
 
-  scarlet.role = 'imp';
+  scarlet.role = 'imp'; // 阵营不变（爪牙本来就是邪恶）
   room.ledger?.push({ t: 'scarlet', day: room.day, seat: scarlet.index });
   addLog(
     room,
@@ -41,9 +110,6 @@ export function checkScarletWomanTakeover(room, aliveBeforeDeath) {
 // ───────────────────────── 夜晚：说书人按夜晚顺序结算 ─────────────────────────
 // 每一步要么直接生效，要么生成一个"裁量点"（合法候选 + AI 推荐）。
 // 无真人说书人时直接采纳 AI 推荐；有真人说书人时停在该步等待拍板。
-
-export const NIGHT_ORDER_FIRST = ['poisoner', 'washerwoman', 'librarian', 'investigator', 'chef', 'empath', 'fortune', 'butler', 'spy'];
-export const NIGHT_ORDER_OTHER = ['poisoner', 'monk', 'imp', 'ravenkeeper', 'empath', 'fortune', 'undertaker', 'butler', 'spy'];
 
 // 保护成功只记入魔典账本（复盘可见），不给任何玩家发回执：真实游戏里僧侣、士兵、镇长都不会得知自己挡下了袭击。
 export function markSaved(room, i) {

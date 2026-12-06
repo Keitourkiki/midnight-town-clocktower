@@ -1,9 +1,9 @@
 // 午夜镇规则引擎的入口（门面）：房间状态机、夜晚结算、投票处决、视角过滤。实现在 rules/ 与 editions/ 下，
 // 这里只做转发，导出名字与 v1 相同。服务端与浏览器共用。
-export { getNightRequiredCount } from './editions/tb/night.mjs';
+export { getNightRequiredCount, roleDef, editionOf, scriptRoles, scriptGroups, DEFAULT_EDITION } from './rules/registry.mjs';
 export { isHealthy } from './rules/status.mjs';
 export { reminders, stPoisonSeat, protectedSeat, redHerringSeat, masterOf } from './rules/reminders.mjs';
-export { getApparentRole, getTrueRoleDisplayName } from './rules/seats.mjs';
+export { getApparentRole, getTrueRoleDisplayName, abilityOf, alignOf } from './rules/seats.mjs';
 export { randomCode, secureCode } from './rules/random.mjs';
 export { addLog } from './rules/log.mjs';
 export { PRESET_ROOMS, resolvePreset } from './rules/presets.mjs';

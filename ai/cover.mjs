@@ -2,7 +2,7 @@
 
 import { makeContext } from './belief.mjs';
 import { ruleRand } from '../core/random.mjs';
-import { roleAlign } from '../rules/registry.mjs';
+import { alignOf } from '../rules/seats.mjs';
 
 /**
  * 房间级"掩护世界"：说书人为醉/毒玩家虚构的一套邪恶阵营（恶魔 + 爪牙），所有醉/毒玩家的假信息都按它回答，
@@ -13,7 +13,7 @@ export function sampleCoverWorld(room, excludeSeats = []) {
   const ctx = makeContext(room);
   const { W, w, N } = ctx;
   let trueMask = 0;
-  room.seats.forEach((s, i) => { if (roleAlign(s.role) === 'evil') trueMask |= 1 << i; });
+  room.seats.forEach((s, i) => { if (alignOf(room, i) === 'evil') trueMask |= 1 << i; });
   const trueDemon = room.seats.findIndex(s => s.alive && s.role === 'imp');
   let excl = 0;
   for (const i of excludeSeats) excl |= 1 << i;

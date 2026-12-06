@@ -4,13 +4,13 @@ import { normalizeStConfig } from '../ai/config.mjs';
 import { clockNow } from '../core/clock.mjs';
 import { pick, ruleRand } from '../core/random.mjs';
 import { checkScarletWomanTakeover } from '../editions/tb/night.mjs';
-import { ROLES, ROLE_GROUPS } from '../editions/tb/roles.mjs';
 import { anonText, findCandidate, resolvePending } from './decision.mjs';
 import { addLog, pushStLog } from './log.mjs';
 import { checkNightComplete } from './night.mjs';
+import { roleAlign, roleDef, scriptGroups, scriptRoles } from './registry.mjs';
 import { setStPoison } from './reminders.mjs';
 import { isStorytellerToken } from './room.mjs';
-import { getApparentRole, getTrueRoleDisplayName, seatLabel } from './seats.mjs';
+import { alignOf, getApparentRole, getTrueRoleDisplayName, seatLabel } from './seats.mjs';
 import { checkWin } from './win.mjs';
 
 // ───────────────────────── 真人说书人操作 ─────────────────────────
@@ -97,12 +97,13 @@ export function storytellerToolState(room, { playerToken, tool, seat, text, role
     desc = s ? `将 ${i + 1}号 设为中毒（持续到手动清除）` : '清除中毒状态';
   } else if (tool === 'role') {
     needSeat();
-    if (!ROLES[role]) throw new Error('请选择有效的角色');
+    if (!scriptRoles(room)[role]) throw new Error('请选择有效的角色');
     s.role = role;
-    s.drunkAs = role === 'drunk' ? pick(ROLE_GROUPS.townsfolk.filter(r => !room.seats.some(x => x.role === r)), ruleRand) || 'soldier' : null;
+    s.align = roleAlign(role); // 与 v1 一致：说书人改身份时阵营跟着新角色走
+    s.drunkAs = role === 'drunk' ? pick(scriptGroups(room).townsfolk.filter(r => !room.seats.some(x => x.role === r)), ruleRand) || 'soldier' : null;
     if (notify) {
-      const r = ROLES[getApparentRole(s)];
-      addLog(room, `📖 说书人告知：你的身份现在是【${r[0]}】（${r[4] === 'evil' ? '邪恶阵营' : '善良阵营'} · ${r[1]}）。能力：${r[2]}`, { seat: i });
+      const r = roleDef(getApparentRole(s));
+      addLog(room, `📖 说书人告知：你的身份现在是【${r.name}】（${alignOf(room, i) === 'evil' ? '邪恶阵营' : '善良阵营'} · ${r.teamName}）。能力：${r.ability}`, { seat: i });
     }
     desc = `将 ${i + 1}号 身份改为 ${getTrueRoleDisplayName(s)}${notify ? '（已告知）' : ''}`;
   } else if (tool === 'skip_night') {

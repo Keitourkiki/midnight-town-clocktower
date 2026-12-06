@@ -4,15 +4,14 @@ import { describeSetup, planSetup, washerwomanStranded } from '../ai/setup.mjs';
 import { clockNow } from '../core/clock.mjs';
 import { pick, setupRand, shuffle } from '../core/random.mjs';
 import { KNOWLEDGE } from '../editions/tb/knowledge.mjs';
-import { ROLES, ROLE_GROUPS } from '../editions/tb/roles.mjs';
 import { isStandardSetup, mergeClientHistory, seatInfoOf } from './history.mjs';
 import { addLog, pushStLog } from './log.mjs';
 import { setupNight } from './night.mjs';
 import { resolvePreset } from './presets.mjs';
 import { setRedHerring } from './reminders.mjs';
-import { roleAlign, roleName, roleTeam } from './registry.mjs';
+import { roleAlign, roleDef, roleName, roleTeam, scriptGroups, scriptRoles } from './registry.mjs';
 import { BOT_NAMES, findSeatByToken, isStorytellerToken } from './room.mjs';
-import { getApparentRole } from './seats.mjs';
+import { alignOf, getApparentRole } from './seats.mjs';
 import { getBaseSetup } from './setup-counts.mjs';
 import { requireStoryteller } from './st-tools.mjs';
 
@@ -36,7 +35,7 @@ export function startGameState(room, { playerToken, clientHistory }) {
       s.name = BOT_NAMES[i] || `旅人${i + 1}`;
     }
     Object.assign(s, {
-      ready: true, alive: true, ghostVote: true, role: null, drunkAs: null,
+      ready: true, alive: true, ghostVote: true, role: null, drunkAs: null, align: null,
       virginUsed: false, slayerUsed: false, slayerHit: false, nightDone: false, nightTargets: [], dayEndReady: false
     });
   });
@@ -69,11 +68,13 @@ function validateSetupDraft(room, d) {
   const N = room.seats.length;
   if (!Array.isArray(d.roles) || d.roles.length !== N) throw new Error('身份列表与座位数不一致');
   const roles = d.roles.map(r => String(r));
-  if (roles.some(r => !ROLES[r])) throw new Error('存在未知角色');
+  const script = scriptRoles(room);
+  const groups = scriptGroups(room);
+  if (roles.some(r => !script[r])) throw new Error('存在未知角色');
   if (new Set(roles).size !== N) throw new Error('同一角色不能分给两名玩家');
-  if (roles.filter(r => r === 'imp').length !== 1) throw new Error('场上需要恰好一名小恶魔');
+  if (roles.filter(r => roleTeam(r) === 'demon').length !== 1) throw new Error('场上需要恰好一名小恶魔');
 
-  const outTownsfolk = ROLE_GROUPS.townsfolk.filter(r => !roles.includes(r));
+  const outTownsfolk = groups.townsfolk.filter(r => !roles.includes(r));
   let drunkAs = null;
   if (roles.includes('drunk')) {
     drunkAs = outTownsfolk.includes(d.drunkAs) ? d.drunkAs : pick(outTownsfolk, setupRand) || null;
@@ -81,9 +82,9 @@ function validateSetupDraft(room, d) {
   const goodSeats = roles.map((_, i) => i).filter(i => roleAlign(roles[i]) === 'good');
   const rh = Number(d.redHerring);
   const redHerring = goodSeats.includes(rh) ? rh : goodSeats.length ? pick(goodSeats, setupRand) : null;
-  const bluffOk = r => ROLES[r] && roleAlign(r) === 'good' && r !== 'drunk' && r !== drunkAs && !roles.includes(r);
+  const bluffOk = r => script[r] && roleAlign(r) === 'good' && r !== 'drunk' && r !== drunkAs && !roles.includes(r);
   const bluffKeys = [...new Set((Array.isArray(d.bluffKeys) ? d.bluffKeys : []).filter(bluffOk))].slice(0, 3);
-  for (const r of shuffle([...ROLE_GROUPS.townsfolk, ...ROLE_GROUPS.outsider], setupRand)) {
+  for (const r of shuffle([...groups.townsfolk, ...groups.outsider], setupRand)) {
     if (bluffKeys.length >= 3) break;
     if (bluffOk(r) && !bluffKeys.includes(r)) bluffKeys.push(r);
   }
@@ -122,6 +123,7 @@ export function applySetupPlan(room, plan, by) {
   room.seats.forEach((s, i) => {
     s.role = plan.roles[i];
     s.drunkAs = s.role === 'drunk' ? plan.drunkAs : null;
+    s.align = roleAlign(s.role);
   });
   setRedHerring(room, plan.redHerring ?? null);
   room.bluffKeys = [...(plan.bluffKeys || [])];
@@ -150,8 +152,8 @@ export function applySetupPlan(room, plan, by) {
   addLog(room, `═══ 钟声敲响，${N} 人局新故事开启（${humanCount} 真人 / ${N - humanCount} AI${stDesc} · 标准基准 ${baseDist.townsfolk}镇/${baseDist.outsider}外/${baseDist.minion}爪/${baseDist.demon}恶魔）═══`);
   addLog(room, '第 1 夜降临。所有旅人请闭眼，查看右侧你的秘密身份与首夜指引。');
   room.seats.forEach((s, i) => {
-    const r = ROLES[getApparentRole(s)];
-    addLog(room, `你的秘密身份是【${r[0]}】（${r[4] === 'evil' ? '邪恶阵营' : '善良阵营'} · ${r[1]}）。能力：${r[2]}`, { seat: i });
+    const r = roleDef(getApparentRole(s));
+    addLog(room, `你的秘密身份是【${r.name}】（${alignOf(room, i) === 'evil' ? '邪恶阵营' : '善良阵营'} · ${r.teamName}）。能力：${r.ability}`, { seat: i });
   });
   announceEvilTeam(room);
   setupNight(room);

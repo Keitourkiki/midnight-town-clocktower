@@ -10,7 +10,8 @@ import { ONGOING_INFO } from './strength.mjs';
 import { pendingInfoOf, stateFeatures } from './winmodel.mjs';
 import { ruleRand } from '../core/random.mjs';
 import { KNOWLEDGE } from '../editions/tb/knowledge.mjs';
-import { roleAlign, roleName } from '../rules/registry.mjs';
+import { roleName } from '../rules/registry.mjs';
+import { alignOf } from '../rules/seats.mjs';
 
 /** 本局实际使用的目标胜率：风格目标 + 开局时抽的隐藏偏移（只有说书人可见）。 */
 export function gameTarget(room) {
@@ -51,7 +52,7 @@ export function analyzeRoom(room) {
     if (room.seats.some(s => s.alive && s.role === 'saint')) flags.push('圣徒存活');
     if (room.seats.some(s => s.alive && s.role === 'mayor')) flags.push('镇长存活');
     if (flags.length) notes.push(flags.join(' · '));
-    const goodAlive = room.seats.filter(s => s.alive && roleAlign(s.role) === 'good');
+    const goodAlive = room.seats.filter(s => s.alive && alignOf(room, s.index) === 'good');
     const goodBots = goodAlive.filter(s => s.occupantType !== 'human').length;
     if (goodBots * 2 > goodAlive.length) {
       notes.push(`善良阵营 ${goodBots}/${goodAlive.length} 为 AI 补位玩家（不分享信息、不主动提名），估算已按此下调；发给 AI 的信息不影响局势`);

@@ -1,13 +1,11 @@
 // 视角过滤：按玩家/说书人身份裁剪房间状态，生成夜间行动提示。
 
 import { analyzeRoom } from '../ai/policy.mjs';
-import { getNightRequiredCount } from '../editions/tb/night.mjs';
-import { ROLES } from '../editions/tb/roles.mjs';
 import { historyKey } from './history.mjs';
-import { roleName } from './registry.mjs';
+import { getNightRequiredCount, roleDef, roleName } from './registry.mjs';
 import { masterOf, poisonedSeat, protectedSeat, redHerringSeat, stPoisonSeat } from './reminders.mjs';
 import { findSeatByToken, isStorytellerToken } from './room.mjs';
-import { getApparentRole, getTrueRoleDisplayName } from './seats.mjs';
+import { alignOf, getApparentRole, getTrueRoleDisplayName } from './seats.mjs';
 
 export function buildStorytellerView(room) {
   const draft = room.setupDraft;
@@ -73,7 +71,7 @@ export function buildNightPromptForRole(appRole, day, alive, nightDone, isStoryt
   if (appRole === 'ravenkeeper' && day >= 2) {
     return '【守鸦人】请点击圆桌上的 1 名玩家作为预设查验目标（若你今夜被恶魔杀害，将得知其真实角色）。';
   }
-  const rName = ROLES[appRole]?.[0] || '旅人';
+  const rName = roleDef(appRole)?.name || '旅人';
   return `【${rName}】今夜无需手动选人，请点击右侧「确认闭眼」以同步推进到黎明。`;
 }
 
@@ -95,10 +93,10 @@ export function sanitizeRoomForViewer(room, viewerToken) {
   const seats = room.seats.map((s, i) => {
     const canSeeRole = revealAll || i === mySeat;
     const shownKey = revealAll ? s.role : i === mySeat ? getApparentRole(s) : null;
-    const roleMeta = shownKey && ROLES[shownKey] ? ROLES[shownKey] : null;
+    const roleMeta = shownKey ? roleDef(shownKey) : null;
     const roleName = revealAll && s.role === 'drunk' && s.drunkAs
       ? getTrueRoleDisplayName(s)
-      : (roleMeta ? roleMeta[0] : null);
+      : (roleMeta ? roleMeta.name : null);
 
     return {
       index: i,
@@ -116,10 +114,10 @@ export function sanitizeRoomForViewer(room, viewerToken) {
       masterSeat: (i === mySeat || isStoryteller) ? masterOf(room, i) : null,
       role: shownKey,
       roleName,
-      roleTeam: roleMeta ? roleMeta[1] : null,
-      roleDesc: roleMeta ? roleMeta[2] : null,
-      roleSymbol: roleMeta ? roleMeta[3] : null,
-      roleAlign: roleMeta ? roleMeta[4] : null,
+      roleTeam: roleMeta ? roleMeta.teamName : null,
+      roleDesc: roleMeta ? roleMeta.ability : null,
+      roleSymbol: roleMeta ? roleMeta.icon : null,
+      roleAlign: roleMeta ? alignOf(room, i) : null,
       nightTargets: (i === mySeat || isStoryteller) ? s.nightTargets : []
     };
   });

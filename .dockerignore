@@ -1,0 +1,16 @@
+# 构建上下文只需要服务端模块、dist/ 和 scripts/（见 Dockerfile 的 COPY 列表）
+.env
+.env.*
+.data/
+.backup/
+data/
+node_modules/
+test/
+docs/
+index.html
+午夜镇-血染钟楼-跨网联机单文件版.html
+*.bat
+start-linux.sh
+README.md
+.git/
+.gitignore

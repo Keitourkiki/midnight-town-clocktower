@@ -703,7 +703,7 @@ node server.mjs            # Windows 可双击 start-windows.bat
 ## 开发命令
 
 ```bash
-npm test            # 50 个测试（规则、防泄露、说书人、加密与云桥、服务端与大模型编排）
+npm test            # 63 个测试（规则、防泄露、说书人、加密与云桥、服务端与大模型编排、反代与 SSE 部署适配）
 npm run build       # 由 dist/ 与 *.mjs 生成根目录的单文件版 HTML（请勿手改单文件版）
 npm run simulate    # 自对局：--compare 比较各风格、各人数下的善良胜率
 npm run calibrate   # 校准：--sim 自对局 / --records 真实记录 / --csv 线下历史对局

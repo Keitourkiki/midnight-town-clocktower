@@ -135,6 +135,59 @@ test('投毒者死亡后中毒立即解除；说书人手动设置的中毒不�
   assert.equal(isPoisoned(room, 4), false);
 });
 
+// 10 人标准配板（7 镇民 / 0 外来者 / 2 爪牙 / 1 恶魔）：0 投毒者、1 小恶魔、2 红唇女郎。
+const SCARLET_TABLE = ['poisoner', 'imp', 'scarlet', 'chef', 'empath', 'monk', 'soldier', 'washerwoman', 'librarian', 'investigator'];
+
+test('中毒的红唇女郎：≥5 人存活时小恶魔被处决，不会继任，善良直接获胜', () => {
+  const room = rigged(SCARLET_TABLE);
+  nightActs(room, { 0: [2] }); // 首夜投毒者毒红唇女郎，毒持续到白天
+  resolveAll(room);
+  assert.equal(room.phase, 'day');
+  assert.equal(isPoisoned(room, 2), true);
+  applyAction(room, 'nominate', { targetSeat: 1 }, tok(3));
+  for (let i = 0; i < SCARLET_TABLE.length; i++) applyAction(room, 'vote', { yes: true }, tok(i));
+  assert.equal(room.onTheBlock?.seat, 1);
+  applyAction(room, 'advance', {}, ST); // 10 人存活时处决小恶魔
+  assert.equal(room.seats[1].alive, false);
+  assert.equal(room.seats[2].role, 'scarlet', '中毒的红唇女郎不继任');
+  assert.ok(!room.ledger.some(e => e.t === 'scarlet'));
+  assert.equal(room.phase, 'end');
+  assert.match(room.winner, /善良/);
+});
+
+test('中毒的红唇女郎：小恶魔自刀时不强制继任，但仍可作为普通存活爪牙被选为继任者', () => {
+  const room = rigged(SCARLET_TABLE);
+  toNight2(room);
+  nightActs(room, { 0: [2], 1: [1], 5: [3] }); // 投毒者毒红唇（先于小恶魔结算），小恶魔自刀，僧侣守 3 号
+  let starpass = null;
+  resolveAll(room, p => {
+    if (p.kind !== 'starpass') return undefined;
+    starpass = p;
+    return 'h2';
+  });
+  assert.ok(starpass, '红唇中毒时不走强制继任，而是由说书人在存活爪牙里挑继任者');
+  assert.deepEqual(allCands(starpass).map(c => c.key).sort(), ['h0', 'h2'], '候选包含中毒的红唇女郎与投毒者');
+  assert.equal(room.phase, 'day');
+  assert.equal(room.seats[1].alive, false);
+  assert.equal(room.seats[2].role, 'imp', '中毒的红唇女郎被选中继任');
+  assert.equal(room.seats[0].role, 'poisoner');
+  assert.ok(room.ledger.some(e => e.t === 'starpass' && e.seat === 2));
+  assert.ok(!room.ledger.some(e => e.t === 'scarlet'));
+  assert.equal(room.winner, null);
+});
+
+test('健康的红唇女郎：≥5 人存活时小恶魔自刀，强制由她继任，不再让说书人挑选', () => {
+  const room = rigged(SCARLET_TABLE);
+  toNight2(room);
+  nightActs(room, { 0: [3], 1: [1], 5: [4] }); // 投毒者毒 3 号厨师，红唇健康
+  let starpass = null;
+  resolveAll(room, p => { if (p.kind === 'starpass') starpass = p; });
+  assert.equal(starpass, null);
+  assert.equal(room.phase, 'day');
+  assert.equal(room.seats[2].role, 'imp');
+  assert.equal(room.seats[0].role, 'poisoner');
+});
+
 test('黎明前：玩家看到的生死冻结在入夜时，私密信息在黎明统一送达', () => {
   const room = rigged(['empath', 'imp', 'poisoner', 'chef', 'monk', 'soldier', 'washerwoman']);
   toNight2(room);

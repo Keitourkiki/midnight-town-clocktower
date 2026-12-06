@@ -94,7 +94,15 @@ export function playGame({ players = 7, mode = 'balanced', intensity = 0.7, stor
   applyAction(room, 'st_config', { mode, intensity }, tok(0));
   applyAction(room, 'start', {}, tok(0));
   if (storyteller) applyAction(room, 'st_setup', { op: 'confirm' }, 'sim_st');
+  return playRoom(room, { onDay });
+}
 
+/**
+ * 把一个已经开局的房间按模拟策略打到终局。座位令牌须为 sim_<座位号>，真人说书人令牌为 sim_st（有挂起裁定时一律采纳 AI 推荐）。
+ * onDay(room) 在每个白天开始时调用，可以自己处理整个白天（推进到夜晚或终局后，本轮就不再执行默认的提名投票）。
+ * 400 步内没打完的局抛出 stalled 错误，由 playGameSafe 计为僵局；胜负（含镇长和平胜利）由引擎在黄昏时先判定，所以已分胜负的局不会被当成僵局。
+ */
+export function playRoom(room, { onDay = null } = {}) {
   const forecasts = [];
   let guard = 0;
   while (room.phase !== 'end' && guard++ < 400) {
@@ -109,7 +117,7 @@ export function playGame({ players = 7, mode = 'balanced', intensity = 0.7, stor
     } else if (room.phase === 'day') {
       forecasts.push({ day: room.day, p: analyzeRoom(room).pGood });
       onDay?.(room);
-      playDay(room);
+      if (room.phase === 'day') playDay(room);
       if (room.phase === 'vote') applyAction(room, 'advance', { force: true }, tok(0));
       if (room.phase === 'day') applyAction(room, 'advance', { force: true }, tok(0));
     } else if (room.phase === 'vote') {

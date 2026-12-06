@@ -8,17 +8,19 @@
 
 ```bash
 DATA_DIR=/var/lib/midnight-town CLOUD_BRIDGE=0 TRUST_PROXY=1 \
-ADMIN_TOKEN=换成长随机串 \
+ADMIN_PASSWORD=换成长随机串 \
 LLM_PROVIDER=deepseek LLM_API_KEY=sk-xxx LLM_MODE=advise LLM_DAILY_LIMIT=2000 \
 node server.mjs
 ```
 
-Nginx 关键配置（SSE 需要关闭缓冲；服务端也会发 `X-Accel-Buffering: no`）：
+Nginx 关键配置（SSE 需要关闭缓冲；服务端也会发 `X-Accel-Buffering: no`）。`TRUST_PROXY=1` 时服务端先认 `CF-Connecting-IP`、再认 `X-Real-IP`，所以不经 Cloudflare 时反代必须覆盖这两个头，否则客户端可以自己伪造 IP 绕过限流和口令锁定：
 
 ```nginx
 location / {
   proxy_pass http://127.0.0.1:3000;
   proxy_set_header Host $host;
+  proxy_set_header CF-Connecting-IP "";   # 不经 Cloudflare 时清掉客户端自带的值
+  proxy_set_header X-Real-IP $remote_addr;
   proxy_set_header X-Forwarded-For $remote_addr;
   proxy_http_version 1.1;
   proxy_buffering off;          # /api/rooms/:code/events 是 SSE 长连接
@@ -43,8 +45,8 @@ docker run -d --name midnight-town -p 3000:3000 \
 | 配置 | 建议值 | 原因 |
 |---|---|---|
 | `CLOUD_BRIDGE` | `0`（默认） | 公网网站人人可直连，不需要公共 MQTT 中转。开启后命令虽然加密、快照有签名，但房间号仍会出现在公共主题上，知道房间号的陌生人可以加入空位。开启时必须同时设置 `CLOUD_NAMESPACE` |
-| `TRUST_PROXY` | 在反向代理后面时为 `1` | 否则所有人共享代理的 IP |
-| `ADMIN_TOKEN` | 32 位以上随机串 | 开启统计与记录下载接口 |
+| `TRUST_PROXY` | 在反向代理后面时为 `1` | 否则所有人共享代理的 IP。开启后依次取 `CF-Connecting-IP` → `X-Real-IP` → `X-Forwarded-For` 第一段（非法值跳过）；只在服务端不直接暴露公网时开启，并让反代覆盖这些头 |
+| `ADMIN_PASSWORD` | 32 位以上随机串 | 开启统计与记录下载接口（旧名 `ADMIN_TOKEN` 仍可用） |
 | `CORS_ORIGIN` | 你的域名 | 只给自己的网站用时收紧 |
 | `ENABLE_PRESETS` | 不设（关闭） | `IMP001` 这类测试房间号会锁定身份，只在开发演示时打开 |
 | `LLM_DAILY_LIMIT` / `LLM_ROOM_CODE` | 按预算设置 | 见下文"费用护栏" |
@@ -54,6 +56,9 @@ docker run -d --name midnight-town -p 3000:3000 \
 - **房主**：房主在场时其他人不能接管房主；对局中途接手的房主（包括房主离开后自动移交）终局前不能入座说书人席。
 - **限流**按"令牌 + IP"计（同一校园网/NAT 后的多名玩家互不影响）：创建房间 6 次/分钟，房间操作 240 次/分钟，读取 600 次/分钟；另有宽松的单 IP 总上限（创建 30 次/分钟、全部接口 6000 次/分钟、SSE 同时 60 个）。
 - **管理口令**只认 `Authorization: Bearer` 头，常量时间比较；同一 IP 连续错 5 次锁 10 分钟。
+- **令牌不进 URL**：`/api/` 下带 `token`、`key`、`auth`、`pass`、`secret` 这类参数的请求直接返回 400。
+- **SSE**：响应头 `Cache-Control: no-cache, no-transform`、`X-Accel-Buffering: no`，每 25 秒一次 `: ping` 注释心跳；前端 60 秒收不到任何字节就断开重连（指数退避 1–15 秒），重连后第一帧是完整快照。
+- **数据目录**：`DATA_DIR` 不可写时启动即失败，并报出当前进程 uid。
 - 房间总数上限 `MAX_ROOMS`（默认 2000），24 小时无活动的房间自动清理。
 - 数据文件先写临时文件再改名，进程中途被杀不会留下损坏的 JSON。
 - 静态文件只开放 `dist/` 与五个共享模块；`server.mjs`、`llm.mjs`、`records.mjs`、`.data/` 不对外。
@@ -133,12 +138,12 @@ docker run -d --name midnight-town -p 3000:3000 \
 
 | 方法与路径 | 说明 |
 |---|---|
-| `GET /api/health` | 健康检查：房间数、是否接入大模型、云桥状态 |
+| `GET /health`、`GET /api/health` | 健康检查（不计入限流）：房间数、是否接入大模型、云桥状态 |
 | `POST /api/rooms` | 创建房间 `{ name, seatCount, fillBots, customCode, profileId }` |
 | `GET /api/rooms/:code` | 按令牌视角获取房间（请求头 `X-Player-Token`） |
 | `GET /api/rooms/:code/events` | SSE 实时推送，令牌同样放在 `X-Player-Token` 头里（浏览器端用 `fetch` 读取流，因为 `EventSource` 不能带请求头） |
 | `POST /api/rooms/:code` | 执行操作 `{ action, ... }`，动作列表见 `engine.mjs` 的 `applyAction` |
-| `GET /api/admin/stats` | 对局统计与大模型用量（`Authorization: Bearer ADMIN_TOKEN`） |
+| `GET /api/admin/stats` | 对局统计与大模型用量（`Authorization: Bearer <ADMIN_PASSWORD>`） |
 | `GET /api/admin/records` | 下载全部对局记录 JSONL |
 
 常用动作：

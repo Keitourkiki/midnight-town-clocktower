@@ -4,7 +4,7 @@ import { createRoomState, applyAction, sanitizeRoomForViewer, getApparentRole, g
 import { createCloudSnapshot, decodeCloudSnapshotForViewer, ensureCloudKeys } from '../cloud.mjs';
 import { planSetup, sampleBag } from '../storyteller.mjs';
 import { ROLES, ROLE_GROUPS, roleTeam, roleAlign, getBaseSetup } from '../core.mjs';
-import { playGame } from '../scripts/simulate.mjs';
+import { playGame, playRoom } from '../scripts/simulate.mjs';
 
 const tok = i => `p_testtoken${String(i).padStart(3, '0')}`;
 
@@ -249,6 +249,87 @@ test('旧版持久化房间（缺少说书人字段）仍可继续操作', () =>
   applyAction(room, 'start', {}, tok(0));
   assert.equal(room.phase, 'night');
   assert.ok(sanitizeRoomForViewer(room, tok(0)));
+});
+
+// ── 自对局僵局判定与镇长和平胜利的边界 ──
+// 自对局沿用 sim_<座位号> / sim_st 的令牌约定，所以这里按同样的约定摆局面，再交给 playRoom 打完。
+const simTok = i => `sim_${i}`;
+const STOP = new Error('stop');
+
+function simRigged(roles, { drunkAs = null } = {}) {
+  const N = roles.length;
+  const room = createRoomState({ code: 'MAYOR3', hostName: 'p0', hostToken: simTok(0), fillBots: false, seatCount: N });
+  for (let i = 1; i < N; i++) applyAction(room, 'join', { name: `p${i}`, preferredSeat: i }, simTok(i));
+  applyAction(room, 'claim_storyteller', { name: 'ST' }, 'sim_st');
+  applyAction(room, 'start', {}, simTok(0));
+  const redHerring = roles.findIndex(r => roleAlign(r) === 'good' && r !== 'drunk');
+  applyAction(room, 'st_setup', { op: 'update', roles, drunkAs, redHerring, bluffKeys: [] }, 'sim_st');
+  applyAction(room, 'st_setup', { op: 'confirm' }, 'sim_st');
+  return room;
+}
+
+/** 用自对局打完首夜，停在第一个白天。 */
+function toFirstDay(room) {
+  try { playRoom(room, { onDay: () => { throw STOP; } }); } catch (e) { if (e !== STOP) throw e; }
+  assert.equal(room.phase, 'day');
+  assert.equal(room.day, 1);
+}
+
+/** 说书人宣布 keep 以外的存活座位死亡，只剩 3 人。 */
+function downToThree(room, keep) {
+  for (const s of room.seats) if (s.alive && !keep.includes(s.index)) applyAction(room, 'st_tool', { tool: 'kill', seat: s.index }, 'sim_st');
+  assert.equal(room.seats.filter(s => s.alive).length, 3);
+}
+
+const MAYOR_TABLE = ['mayor', 'imp', 'scarlet', 'chef', 'empath', 'monk', 'soldier'];
+
+test('自对局跳过僵局时不会吞掉"3 人存活 + 健康清醒镇长 + 无人处决"的善良胜利', () => {
+  const room = simRigged(MAYOR_TABLE);
+  // 第一个白天只剩镇长、小恶魔、士兵 3 人，不提名、直接结束白天。
+  const r = playRoom(room, {
+    onDay: rm => {
+      if (rm.day !== 1) return;
+      downToThree(rm, [0, 1, 6]);
+      applyAction(rm, 'advance', { force: true }, simTok(0));
+    }
+  });
+  assert.equal(r.room.phase, 'end', '这局在黄昏就已分出胜负，不会走到 400 步上限被计为僵局');
+  assert.match(r.winner, /镇长和平胜利/);
+  assert.equal(r.goodWin, true);
+  assert.equal(r.days, 1);
+});
+
+test('镇长和平胜利的反例：有人被处决、镇长中毒、酒鬼以为自己是镇长，都不会触发', () => {
+  // 有处决：3 人里处决士兵 → 剩 2 人，邪恶屠城。
+  const exec = simRigged(MAYOR_TABLE);
+  toFirstDay(exec);
+  downToThree(exec, [0, 1, 6]);
+  applyAction(exec, 'nominate', { targetSeat: 6 }, simTok(0));
+  for (const i of [0, 1, 6]) applyAction(exec, 'vote', { yes: true }, simTok(i));
+  if (exec.phase === 'vote') applyAction(exec, 'advance', { force: true }, simTok(0)); // 死者留着亡灵票不表决，由房主结束投票
+  assert.equal(exec.onTheBlock?.seat, 6);
+  applyAction(exec, 'advance', { force: true }, simTok(0));
+  assert.equal(exec.phase, 'end');
+  assert.doesNotMatch(exec.winner, /镇长/);
+  assert.match(exec.winner, /邪恶/);
+
+  // 镇长中毒（说书人手动下毒，持续到清除）。
+  const poisoned = simRigged(MAYOR_TABLE);
+  toFirstDay(poisoned);
+  downToThree(poisoned, [0, 1, 6]);
+  applyAction(poisoned, 'st_tool', { tool: 'poison', seat: 0 }, 'sim_st');
+  applyAction(poisoned, 'advance', { force: true }, simTok(0));
+  assert.equal(poisoned.phase, 'night', '中毒的镇长不触发，进入下一夜');
+  assert.equal(poisoned.winner, null);
+
+  // 酒鬼以为自己是镇长（真实身份是酒鬼）。
+  const drunk = simRigged(['drunk', 'imp', 'scarlet', 'chef', 'empath', 'monk', 'soldier'], { drunkAs: 'mayor' });
+  assert.equal(drunk.seats[0].drunkAs, 'mayor');
+  toFirstDay(drunk);
+  downToThree(drunk, [0, 1, 6]);
+  applyAction(drunk, 'advance', { force: true }, simTok(0));
+  assert.equal(drunk.phase, 'night');
+  assert.equal(drunk.winner, null);
 });
 
 test('角色表完整', () => {

@@ -3,6 +3,7 @@
 
 import http from 'node:http';
 import fs from 'node:fs';
+import net from 'node:net';
 import path from 'node:path';
 import os from 'node:os';
 import crypto from 'node:crypto';
@@ -29,6 +30,29 @@ const CSP = [
 ].join('; ');
 // 无真人说书人、由大模型代为裁定时，夜晚至少持续这么久：否则"天亮得慢"就说明夜里出现了分歧裁定（例如有醉酒/中毒的信息位）。
 const DEFAULT_DECIDE_NIGHT_MS = 8000;
+// SSE 注释心跳间隔：低于 Cloudflare（100 秒）和常见 NAT/反代的空闲超时，客户端也靠它判断连接是否已经半断。
+const SSE_HEARTBEAT_MS = 25000;
+// /api/ 下带这类 URL 参数的请求一律拒绝：令牌和口令只走请求头，URL 会落进 Cloudflare / Caddy 访问日志与浏览器历史。
+const SECRET_QUERY = /token|key|auth|pass|secret/i;
+
+const normIp = v => {
+  const s = String(v ?? '').trim().replace(/^\[(.*)\]$/, '$1').replace(/^::ffff:(?=\d+\.\d+\.\d+\.\d+$)/i, '').toLowerCase();
+  return net.isIP(s) ? s : '';
+};
+
+/**
+ * 客户端 IP。TRUST_PROXY 开启时依次取 CF-Connecting-IP（Cloudflare）→ X-Real-IP（反代设置）→ X-Forwarded-For 第一段，
+ * 不是合法 IP 的值跳过；都没有时用 TCP 对端地址。未开启时只认 TCP 对端（直接暴露在公网时这些头可以被任意伪造）。
+ */
+export function clientIpOf(req, trustProxy) {
+  if (trustProxy) {
+    const h = req.headers;
+    const ip = normIp(h['cf-connecting-ip']) || normIp(h['x-real-ip']) || normIp(String(h['x-forwarded-for'] || '').split(',')[0]);
+    if (ip) return ip;
+  }
+  const peer = req.socket?.remoteAddress;
+  return normIp(peer) || peer || '?';
+}
 
 export function configFromEnv(env = process.env) {
   const flag = (v, d) => (v == null || v === '' ? d : !['0', 'false', 'off', 'no'].includes(String(v).toLowerCase()));
@@ -41,7 +65,8 @@ export function configFromEnv(env = process.env) {
     // 公共 MQTT 云桥默认关闭；开启时必须设置自己的命名空间，否则不同部署会在同一批公共主题上互相覆盖。
     cloudBridge: flag(env.CLOUD_BRIDGE, false),
     cloudNamespace: String(env.CLOUD_NAMESPACE || ''),
-    adminToken: env.ADMIN_TOKEN || '',
+    // ADMIN_PASSWORD 与旧名 ADMIN_TOKEN 等价，前者优先。
+    adminToken: env.ADMIN_PASSWORD || env.ADMIN_TOKEN || '',
     trustProxy: flag(env.TRUST_PROXY, false),
     corsOrigin: env.CORS_ORIGIN || '*',
     maxRooms: int(env.MAX_ROOMS, 2000),
@@ -94,7 +119,14 @@ export async function createAppServer(options = {}) {
   const USAGE_FILE = path.join(DATA, 'llm-usage.json');
   const KEYS_FILE = path.join(DATA, 'cloud-keys.json');
   const RECORD_DIR = path.join(DATA, 'records');
-  fs.mkdirSync(RECORD_DIR, { recursive: true });
+  // 房间、档案、记录、密钥全部写在 DATA_DIR 下；目录不可写时（例如宿主机挂载目录属主不对）启动即失败，并说明原因。
+  try {
+    fs.mkdirSync(RECORD_DIR, { recursive: true });
+    for (const d of [DATA, RECORD_DIR]) fs.accessSync(d, fs.constants.R_OK | fs.constants.W_OK);
+  } catch (e) {
+    const uid = process.getuid?.();
+    throw new Error(`DATA_DIR 不可写：${DATA}（${e.code || e.message}）。当前进程 uid=${uid ?? '?'}，请把该目录的属主设为这个用户`);
+  }
   const readJson = (file, d) => { try { return JSON.parse(fs.readFileSync(file, 'utf8')) ?? d; } catch { return d; } };
 
   // 匿名化对局记录里的档案号：HMAC(服务器密钥, 档案号)，不可逆、同一玩家跨局一致。
@@ -413,7 +445,8 @@ export async function createAppServer(options = {}) {
   const limitCreateIp = rateLimiter(30, 60e3);
   const limitAction = rateLimiter(240, 60e3);
   const limitRead = rateLimiter(600, 60e3);
-  const limitIp = rateLimiter(6000, 60e3);
+  const limitIp = rateLimiter(cfg.ipLimitPerMin ?? 6000, 60e3);
+  const heartbeatMs = cfg.sseHeartbeatMs ?? SSE_HEARTBEAT_MS;
   const adminFails = new Map();
   const sseByIp = new Map();
   const cors = { 'Access-Control-Allow-Origin': cfg.corsOrigin, 'Access-Control-Allow-Headers': 'Content-Type, X-Player-Token, Authorization', 'Access-Control-Allow-Methods': 'GET, POST, OPTIONS' };
@@ -426,7 +459,7 @@ export async function createAppServer(options = {}) {
     req.on('data', c => { s += c; if (s.length > 65536) { fail(new Error('请求体过大')); req.destroy(); } });
     req.on('end', () => { try { ok(s ? JSON.parse(s) : {}); } catch { fail(new Error('JSON 格式错误')); } });
   });
-  const clientIp = req => (cfg.trustProxy && String(req.headers['x-forwarded-for'] || '').split(',')[0].trim()) || req.socket.remoteAddress || '?';
+  const clientIp = req => clientIpOf(req, cfg.trustProxy);
   // 管理口令只认 Authorization 头（不接受 URL 参数，避免落进访问日志）；同一 IP 连续输错 5 次锁 10 分钟。
   const adminCheck = (req, ip) => {
     const now = Date.now();
@@ -448,10 +481,15 @@ export async function createAppServer(options = {}) {
       const ip = clientIp(req);
       const token = String(req.headers['x-player-token'] || '');
 
-      if (p === '/api/health') return json(res, 200, { ok: true, rooms: rooms.size, llm: Boolean(llm), cloudBridge: Boolean(bus) });
+      // 健康检查在限流之前：容器 HEALTHCHECK、反代探活和前端探测服务端都不占配额，也不会被 429。
+      if (p === '/health' || p === '/api/health') return json(res, 200, { ok: true, rooms: rooms.size, llm: Boolean(llm), cloudBridge: Boolean(bus) });
+
+      if (p.startsWith('/api/') && [...url.searchParams.keys()].some(k => SECRET_QUERY.test(k))) {
+        return json(res, 400, { ok: false, error: '令牌和口令只能放在请求头里（X-Player-Token / Authorization），不接受 URL 参数' });
+      }
 
       if (p.startsWith('/api/admin/')) {
-        if (!cfg.adminToken) return json(res, 404, { ok: false, error: '未启用管理接口（设置 ADMIN_TOKEN 后开启）' });
+        if (!cfg.adminToken) return json(res, 404, { ok: false, error: '未启用管理接口（设置 ADMIN_PASSWORD 后开启）' });
         const st = adminCheck(req, ip);
         if (st === 429) return json(res, 429, { ok: false, error: '口令错误次数过多，请 10 分钟后再试' });
         if (st !== 200) return json(res, 401, { ok: false, error: '管理口令错误' });
@@ -491,12 +529,14 @@ export async function createAppServer(options = {}) {
         if (m[2]) {
           if ((sseByIp.get(ip) || 0) >= 60) return json(res, 429, { ok: false, error: '连接数过多' });
           sseByIp.set(ip, (sseByIp.get(ip) || 0) + 1);
-          res.writeHead(200, { 'Content-Type': 'text/event-stream; charset=utf-8', 'Cache-Control': 'no-cache', Connection: 'keep-alive', 'X-Accel-Buffering': 'no', ...cors });
+          // no-transform：Cloudflare 与 Caddy 的 encode 都不会压缩/缓冲这条流；X-Accel-Buffering 给 Nginx 类反代。
+          res.writeHead(200, { 'Content-Type': 'text/event-stream; charset=utf-8', 'Cache-Control': 'no-cache, no-transform', Connection: 'keep-alive', 'X-Accel-Buffering': 'no', ...cors });
           const c = { res, token };
           if (!sseClients.has(code)) sseClients.set(code, new Set());
           sseClients.get(code).add(c);
+          // 每次（重）连接的第一帧都是该令牌视角的完整快照，断线期间错过的变化由它补齐。
           res.write(`data: ${JSON.stringify(sanitizeRoomForViewer(room, token))}\n\n`);
-          const hb = setInterval(() => res.write(': ping\n\n'), 15000);
+          const hb = setInterval(() => { try { res.write(': ping\n\n'); } catch {} }, heartbeatMs);
           return req.on('close', () => {
             clearInterval(hb);
             sseClients.get(code)?.delete(c);
@@ -560,6 +600,7 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
   const gate = c.llm.roomCode ? '需房间解锁码' : `至少 ${c.llm.minHumans} 名真人`;
   console.log(`  ➜ 大模型：${c.llm.enabled ? `${c.llm.model}（${c.llm.mode === 'decide' ? '无真人说书人时代为裁定' : '仅给真人说书人建议'}；${gate}；每日上限 ${c.llm.dailyLimit || '不限'} 次）` : '未配置'}`);
   console.log(`  ➜ 跨网云桥：${c.cloudBridge ? `开启（命名空间 ${c.cloudNamespace}）` : '关闭'} · 对局记录：${c.recordGames ? `${path.join(c.dataDir, 'records')}（≥${c.recordMinHumans} 名真人、≥${c.recordMinMinutes} 分钟）` : '关闭'} · 管理接口：${c.adminToken ? '开启' : '关闭'}`);
+  console.log(`  ➜ 数据目录：${c.dataDir} · 反代真实 IP（TRUST_PROXY）：${c.trustProxy ? '开启（CF-Connecting-IP → X-Real-IP → X-Forwarded-For）' : '关闭'}`);
   if (c.enablePresets) console.log('  ➜ 测试预设房间号（IMP001 等）：开启');
   const stop = async () => { await app.close(); process.exit(0); };
   process.on('SIGINT', stop);

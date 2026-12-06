@@ -339,14 +339,23 @@ function disconnect() {
 }
 
 // 服务端推送：用 fetch 读取 SSE 流，令牌放在请求头里（EventSource 只能把令牌写进 URL，会落进代理日志）。
+// 服务端每 25 秒发一次 ": ping" 心跳；超过 SSE_STALL_MS 没收到任何字节，说明连接已经半断（手机切网、NAT 超时、
+// 页面冻结后恢复），reader.read() 不会自己结束，所以主动断开重连。每次重连后服务端的第一帧就是当前完整快照。
+const SSE_STALL_MS = 60000;
 function openStream(code) {
   const ctrl = new AbortController();
   let alive = true;
   (async () => {
     let delay = 1000;
     while (alive) {
+      const attempt = new AbortController();
+      const stop = () => attempt.abort();
+      ctrl.signal.addEventListener('abort', stop);
+      let idle = null;
+      const kick = () => { clearTimeout(idle); idle = setTimeout(stop, SSE_STALL_MS); };
       try {
-        const res = await fetch(`${apiBase}/rooms/${encodeURIComponent(code)}/events`, { headers: { 'X-Player-Token': TOKEN, Accept: 'text/event-stream' }, cache: 'no-store', signal: ctrl.signal });
+        kick();
+        const res = await fetch(`${apiBase}/rooms/${encodeURIComponent(code)}/events`, { headers: { 'X-Player-Token': TOKEN, Accept: 'text/event-stream' }, cache: 'no-store', signal: attempt.signal });
         if (!res.ok || !res.body) throw new Error(String(res.status));
         streamOk = true;
         delay = 1000;
@@ -356,6 +365,7 @@ function openStream(code) {
         for (;;) {
           const { value, done } = await reader.read();
           if (done) break;
+          kick();
           buf += dec.decode(value, { stream: true });
           let k;
           while ((k = buf.indexOf('\n\n')) !== -1) {
@@ -366,9 +376,12 @@ function openStream(code) {
           }
         }
       } catch {}
+      clearTimeout(idle);
+      ctrl.signal.removeEventListener('abort', stop);
       streamOk = false;
       if (!alive) break;
-      await new Promise(r => setTimeout(r, delay));
+      // 指数退避 1s → 15s，加 ±20% 抖动：Caddy 重载或服务端重启时，同一房间的人不会在同一时刻一起重连。
+      await new Promise(r => setTimeout(r, delay * (0.8 + Math.random() * 0.4)));
       delay = Math.min(15000, delay * 2);
     }
   })();

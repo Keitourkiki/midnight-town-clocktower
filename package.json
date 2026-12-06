@@ -6,7 +6,7 @@
   "description": "午夜镇 · 血染钟楼 多人同房联机版（零外部依赖，支持国内免代理直连部署）",
   "scripts": {
     "start": "node server.mjs",
-    "test": "node --test test/",
+    "test": "node --test test/*.test.mjs",
     "build": "node scripts/build.mjs",
     "simulate": "node scripts/simulate.mjs --compare",
     "calibrate": "node scripts/calibrate.mjs"

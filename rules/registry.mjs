@@ -39,6 +39,12 @@ function index() {
   return ROLE_INDEX;
 }
 
+/** 全部剧本（按登记顺序）。 */
+export function allEditions() {
+  index();
+  return [...EDITIONS.values()];
+}
+
 export function editionById(id) {
   index();
   return EDITIONS.get(id) || EDITIONS.get(DEFAULT_EDITION);

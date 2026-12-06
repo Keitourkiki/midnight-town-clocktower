@@ -21,6 +21,9 @@ import { KNOWLEDGE } from '../knowledge.mjs';
 import { ROLES, roleAlign, clampSeatCount } from '../core.mjs';
 import { readRecordLines, joinRecords, summarizeGames } from '../records.mjs';
 import { moduleOrder } from './build.mjs';
+import { WIN_GROUPS, winGroupOf, winCoefFor } from '../ai/winmodel.mjs';
+import { modelVariant, setModelVariant } from '../ai/model.mjs';
+import { runPool } from './lib/sim-pool.mjs';
 
 const arg = (k, d = null) => {
   const i = process.argv.indexOf(`--${k}`);
@@ -52,14 +55,16 @@ function solve(A, b) {
 
 function fit(rows, K, { prior = new Array(K).fill(0), lambda = null, sign = new Array(K).fill(0), fixed = new Array(K).fill(false), iters = 40 } = {}) {
   const n = Math.max(1e-9, rows.reduce((a, r) => a + (r.wt ?? 1), 0));
-  const lam = lambda ?? 1e-3 * n;
+  const lamAll = lambda ?? 1e-3 * n;
+  const lamOf = Array.isArray(lamAll) ? k => lamAll[k] : () => lamAll;
+  const nzOf = new Map(rows.map(r => [r, r.x.map((v, k) => (v ? k : -1)).filter(k => k >= 0)]));
   const objective = w => {
     let s = 0;
     for (const r of rows) {
       const z = r.x.reduce((a, v, k) => a + v * w[k], 0);
       s += (r.wt ?? 1) * (Math.max(z, 0) - z * r.y + Math.log1p(Math.exp(-Math.abs(z))));
     }
-    return s + lam * w.reduce((a, v, k) => a + (v - prior[k]) ** 2, 0);
+    return s + w.reduce((a, v, k) => a + lamOf(k) * (v - prior[k]) ** 2, 0);
   };
   const clampSign = (v, k) => (sign[k] > 0 ? Math.max(0, v) : sign[k] < 0 ? Math.min(0, v) : v);
   let w = prior.map(clampSign);
@@ -73,16 +78,17 @@ function fit(rows, K, { prior = new Array(K).fill(0), lambda = null, sign = new 
       const wt = r.wt ?? 1;
       const e = wt * (p - r.y);
       const h = wt * p * (1 - p);
-      for (let a = 0; a < K; a++) {
+      const nz = nzOf.get(r);
+      for (let i = 0; i < nz.length; i++) {
+        const a = nz[i];
         const xa = r.x[a];
-        if (!xa) continue;
         g[a] += e * xa;
-        for (let b = a; b < K; b++) H[a][b] += h * xa * r.x[b];
+        for (let j = i; j < nz.length; j++) H[a][nz[j]] += h * xa * r.x[nz[j]];
       }
     }
     for (let a = 0; a < K; a++) {
-      g[a] += 2 * lam * (w[a] - prior[a]);
-      H[a][a] += 2 * lam + 1e-9;
+      g[a] += 2 * lamOf(a) * (w[a] - prior[a]);
+      H[a][a] += 2 * lamOf(a) + 1e-9;
       for (let b = 0; b < a; b++) H[a][b] = H[b][a];
     }
     // 钉在边界上的系数：梯度指向可行域内部时放开。
@@ -113,15 +119,17 @@ function fit(rows, K, { prior = new Array(K).fill(0), lambda = null, sign = new 
   return w;
 }
 
-const predict = (row, w) => sigmoid(row.x.reduce((a, v, k) => a + v * w[k], 0));
+const predict = (row, w) => sigmoid(row.x.reduce((a, v, k) => a + v * (w[k] ?? 0), 0));
 
-function report(rows, w) {
+const report = (rows, w) => reportFn(rows, r => predict(r, w));
+
+function reportFn(rows, pr) {
   let ll = 0;
   let br = 0;
   let n = 0;
   const buckets = Array.from({ length: 10 }, () => ({ n: 0, y: 0 }));
   for (const row of rows) {
-    const p = predict(row, w);
+    const p = pr(row);
     const wt = row.wt ?? 1;
     ll += wt * (row.y ? Math.log(p) : Math.log(1 - p));
     br += wt * (p - row.y) ** 2;
@@ -146,8 +154,9 @@ function groupedCvBrier(rows, fitFn, k = 5, perGame = null) {
     const test = rows.filter(r => r.g % k === fold);
     if (!train.length || !test.length) continue;
     const w = fitFn(train);
+    const pr = typeof w === 'function' ? w : r => predict(r, w);
     for (const r of test) {
-      const e = (r.wt ?? 1) * (predict(r, w) - r.y) ** 2;
+      const e = (r.wt ?? 1) * (pr(r) - r.y) ** 2;
       br += e;
       n += r.wt ?? 1;
       if (perGame) {
@@ -182,7 +191,7 @@ function pairedBrierCI(a, b, reps = 2000) {
 const SIGN = {
   bias: 0, logitDemonBelief: 1, executionsLeft: 1, goodMinusEvil: 1, infoAlive: 1,
   scarlet: -1, slayer: 1, saint: -1, mayor: 1, soldier: 1, monk: 1, poisoner: -1, spy: -1,
-  beliefXlate: 1, aliveCount: 0, day: 0,
+  beliefXlate: 1, aliveCount: 0, day: 0, seats: 0, setupZ: 1, d1: 0, d2: 0,
   aiGoodShare: -1, aiEvilShare: 1, infoPendingTonight: 1, aliveFour: -1, deadEvil: 1, drunkInfo: -1, bigGame: 0, bigEarly: 0
 };
 const signs = WIN_FEATURES.map(f => SIGN[f] ?? 0);
@@ -229,6 +238,8 @@ function csvGames(file) {
 const suggestions = {};
 const simN = Number(arg('sim', 0)) || (arg('records') || arg('csv') ? 0 : 1200);
 const allRecords = arg('records') ? joinRecords(readRecordLines(arg('records'))) : [];
+// --model v1：用 v1 的推理与胜率模型跑自对局、并以 v1 系数为"当前"（见 ai/model.mjs）。
+setModelVariant(arg('model', 'v2'));
 const noFilter = process.argv.includes('--all');
 const minHumans = Number(arg('min-humans', 3));
 // 够格的真实对局：真人足够多（AI 补位多的局主要反映 AI 的水平）、没用测试预设。
@@ -239,9 +250,17 @@ const csv = arg('csv') ? csvGames(arg('csv')) : [];
 // ── 1. 实时局势系数 ──
 // 样本 = 每局记录的若干时刻（入夜、黎明、黄昏）的特征；标签 = 该局善良是否获胜；每局总权重为 1。
 const stateRows = [];
+// 样本权重（--weight）：day（缺省）= 每局每天总权重 1，局面在每一天都按局等权校准；game（v1）= 每局总权重 1，
+// 样本大多来自长局的后半程，第一天的预测会系统性偏高（长局与短局的胜负比例不同，第一天的样本在长局里权重很小）。
+const WEIGHTING = arg('weight', 'day');
+const DAY_IDX = WIN_FEATURES.indexOf('day');
 const pushGame = (xs, y, real, g) => {
-  const wt = 1 / Math.max(1, xs.length);
-  for (const x of xs) stateRows.push({ x, y, real, g, wt });
+  const perDay = new Map();
+  for (const x of xs) perDay.set(x[DAY_IDX], (perDay.get(x[DAY_IDX]) || 0) + 1);
+  for (const x of xs) {
+    const wt = WEIGHTING === 'game' ? 1 / Math.max(1, xs.length) : 1 / perDay.get(x[DAY_IDX]);
+    stateRows.push({ x, y, real, g, wt });
+  }
 };
 realGames.forEach((g, gi) => {
   const y = g.outcome?.winAlign === 'good' ? 1 : 0;
@@ -262,70 +281,119 @@ if (simN) {
   // --cache 文件：保存/复用自对局样本（同样的局数与特征定义时直接读取）。
   const cacheFile = arg('cache');
   const seed = arg('seed');
+  const agents = arg('agents'); // 模拟玩家档：缺省为简单档，v2 见 simulate.mjs
+  // --modes random：只用某些风格的自对局拟合（缺省一半纯随机、一半有目标的风格）。
+  const calModes = arg('modes') ? String(arg('modes')).split(',') : null;
   // 缓存键带上代码版本：规则、推理、模拟玩家的源码任何一处变了，都不再复用旧的自对局样本。
   // 从 simulate.mjs 出发沿 import 收集（含 core/ rules/ ai/ editions/ 下的全部模块）。
   const codeVersion = crypto.createHash('sha256').update(moduleOrder('scripts/simulate.mjs')
     .map(f => fs.readFileSync(new URL(`../${f}`, import.meta.url), 'utf8')).join('\n')).digest('hex').slice(0, 16);
   let cached = null;
   try { cached = cacheFile && JSON.parse(fs.readFileSync(cacheFile, 'utf8')); } catch {}
-  if (cached?.simN === simN && (cached.seed ?? null) === seed && cached.codeVersion === codeVersion && JSON.stringify(cached.features) === JSON.stringify(WIN_FEATURES)) {
+  if (cached?.simN === simN && (cached.seed ?? null) === seed && (cached.agents ?? null) === (agents ?? null) && (cached.model ?? 'v2') === arg('model', 'v2') && (cached.modes ?? null) === (arg('modes') ?? null) && cached.codeVersion === codeVersion && JSON.stringify(cached.features) === JSON.stringify(WIN_FEATURES)) {
     console.error(`读取自对局缓存 ${cacheFile}（${simN} 局）`);
     cached.games.forEach(([xs, y], g) => pushGame(xs, y, false, 100000 + g));
   } else {
     console.error(`自对局 ${simN} 局${seed != null ? `（种子 ${seed}）` : ''}…`);
     const games = [];
-    // --seed：第 g 局的种子为 `${seed}:cal:${g}`，同一份代码重跑结果相同。
-    if (seed != null) warmSetupBaselines();
-    try {
-      for (let g = 0; g < simN; g++) {
-        const players = [5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15][g % 11];
-        const mode = g % 2 === 0 ? 'random' : ['balanced', 'balanced', 'newbie', 'hard'][Math.floor(g / 2) % 4];
-        if (seed != null) seedGame(`${seed}:cal:${g}`);
-        const res = playGameSafe({ players, mode, intensity: 0.7 });
-        if (!res) continue;
-        const xs = (res.room.forecasts || []).map(f => f.x).filter(Boolean);
-        games.push([xs, res.goodWin ? 1 : 0]);
-        pushGame(xs, res.goodWin ? 1 : 0, false, 100000 + g);
-      }
-    } finally {
-      if (seed != null) unseedGame();
-    }
-    if (cacheFile) fs.writeFileSync(cacheFile, JSON.stringify({ simN, seed, codeVersion, features: WIN_FEATURES, games }));
+    // --seed：第 g 局的种子为 `${seed}:cal:${g}`，同一份代码重跑结果相同。没给种子时每次随机取一个。并行执行（scripts/lib/sim-pool.mjs）。
+    const base = seed ?? `rand-${crypto.randomBytes(6).toString('hex')}`;
+    const jobs = Array.from({ length: simN }, (_, g) => ({
+      players: [5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15][g % 11],
+      mode: calModes ? calModes[g % calModes.length] : g % 2 === 0 ? 'random' : ['balanced', 'balanced', 'newbie', 'hard'][Math.floor(g / 2) % 4],
+      intensity: 0.7, gameSeed: `${base}:cal:${g}`, agents
+    }));
+    const rows = await runPool(jobs, { kind: 'features', model: arg('model', 'v2') });
+    rows.forEach((res, g) => {
+      if (!res) return;
+      games.push([res.xs, res.y]);
+      pushGame(res.xs, res.y, false, 100000 + g);
+    });
+    if (cacheFile) fs.writeFileSync(cacheFile, JSON.stringify({ simN, seed, agents, model: arg('model', 'v2'), modes: arg('modes') ?? null, codeVersion, features: WIN_FEATURES, games }));
   }
 }
 if (stateRows.length) {
   const real = stateRows.filter(r => r.real);
   const rows = real.length ? real : stateRows;
   const K = WIN_FEATURES.length;
+  const seatsIdx = WIN_FEATURES.indexOf('seats');
   // 数据里没有变化的特征保持当前系数（例如自对局里没有 AI 补位玩家，aiGoodShare 恒为 0）。
   const fixed = WIN_FEATURES.map((_, k) => {
     if (k === 0) return false;
     const vals = rows.map(r => r.x[k]);
     return Math.max(...vals) - Math.min(...vals) < 1e-9;
   });
-  const prior = real.length ? WIN_COEF : WIN_COEF.map((c, k) => (fixed[k] ? c : 0));
+  // "当前"= 现在实际使用的系数（随 --model：v1 为单组，v2 为按人数分组）。
+  const currentOf = r => winCoefFor(r.x[seatsIdx]);
+  const current = Object.assign(r => predict(r, currentOf(r)), {});
+  const prior = real.length ? WIN_COEF.map((c, k) => c ?? 0) : WIN_COEF.map((c, k) => (fixed[k] ? c ?? 0 : 0));
+  while (prior.length < K) prior.push(0);
   const opts = real.length ? { prior, lambda: 60, sign: signs, fixed } : { prior, sign: signs, fixed };
-  console.log(`\n① 实时局势系数（${real.length ? `真实对局 ${realGames.length} 局，以当前系数为先验` : '自对局'}）`);
+  console.log(`\n① 实时局势系数（${real.length ? `真实对局 ${realGames.length} 局，以当前系数为先验` : '自对局'}，模型 ${modelVariant().coef}）`);
   console.log('  当前系数：');
-  report(rows, WIN_COEF);
+  reportFn(rows, current);
   const w = fit(rows, K, opts);
-  console.log('  拟合后：');
+  console.log('  重新拟合（单组）：');
   report(rows, w);
+
+  // 按人数分组：x → [x, x·[小局], x·[中局], x·[大局]]，组内偏离向 0 收缩（λ 由按局分组的交叉验证选）。
+  const G = WIN_GROUPS.length;
+  const gIdx = r => WIN_GROUPS.findIndex(([name]) => name === winGroupOf(r.x[seatsIdx]));
+  const expand = r => {
+    const gi = gIdx(r);
+    return { ...r, x: [...r.x, ...Array.from({ length: G }, (_, j) => r.x.map(v => (j === gi ? v : 0))).flat()] };
+  };
+  const KE = K * (1 + G);
+  const fitGrouped = (train, lamGroup) => {
+    const n = train.reduce((a, r) => a + (r.wt ?? 1), 0);
+    const lam = [...new Array(K).fill(1e-3 * n), ...new Array(K * G).fill(lamGroup)];
+    const pe = [...prior, ...new Array(K * G).fill(0)];
+    const se = [...signs, ...new Array(K * G).fill(0)];
+    const fe = [...fixed, ...Array.from({ length: G }, () => fixed).flat()];
+    const we = fit(train.map(expand), KE, { prior: pe, lambda: lam, sign: se, fixed: fe });
+    return Object.fromEntries(WIN_GROUPS.map(([name], j) => [name, we.slice(0, K).map((v, k) => v + we[K * (1 + j) + k])]));
+  };
+  const groupedPredictor = W => r => predict(r, W[winGroupOf(r.x[seatsIdx])]);
   const games = new Set(rows.map(r => r.g)).size;
+  let lamBest = null;
+  let Wg = null;
   if (games >= 10) {
     const pgNow = new Map();
-    const pgFit = new Map();
-    const cvNow = groupedCvBrier(rows, () => WIN_COEF, 5, pgNow);
-    const cvFit = groupedCvBrier(rows, train => fit(train, K, opts), 5, pgFit);
-    const diffCI = pairedBrierCI(pgNow, pgFit);
-    console.log(`  按整局分组的 5 折交叉验证 Brier：当前 ${cvNow.toFixed(4)} → 重新拟合 ${cvFit.toFixed(4)}（越低越好，0.25 = 瞎猜；差值的 95% 区间 ${diffCI.join(' ~ ')}）`);
-    suggestions.cvBrier = { current: Math.round(cvNow * 1e4) / 1e4, fitted: Math.round(cvFit * 1e4) / 1e4, diffCI };
-    if (cvFit >= cvNow) console.log('  ⚠ 重新拟合没有改善交叉验证分数，建议保留当前系数。');
+    const pgFlat = new Map();
+    const cvNow = groupedCvBrier(rows, () => current, 5, pgNow);
+    // 与 v1 系数在同一批局面上配对比较（两者都不在这批数据上拟合；请用没参与过拟合的种子生成这批局面）。
+    const pgV1 = new Map();
+    const cvV1 = groupedCvBrier(rows, () => r => predict(r, WIN_COEF), 5, pgV1);
+    const vsV1 = pairedBrierCI(pgV1, pgNow);
+    console.log(`  当前系数 − v1 系数（同一批局面）：Brier ${cvNow.toFixed(4)} − ${cvV1.toFixed(4)}，差值 95% 区间 ${vsV1.join(' ~ ')}`);
+    suggestions.vsV1 = { v1: Math.round(cvV1 * 1e4) / 1e4, current: Math.round(cvNow * 1e4) / 1e4, diffCI: vsV1 };
+    const cvFlat = groupedCvBrier(rows, train => { const wf = fit(train, K, opts); return r => predict(r, wf); }, 5, pgFlat);
+    const lams = String(arg('group-lambda', '2,5,10,20,50')).split(',').map(Number);
+    let best = null;
+    for (const lg of lams) {
+      const pg = new Map();
+      const cv = groupedCvBrier(rows, train => groupedPredictor(fitGrouped(train, lg)), 5, pg);
+      console.log(`  分组系数 λ=${lg}：交叉验证 Brier ${cv.toFixed(4)}`);
+      if (!best || cv < best.cv) best = { lg, cv, pg };
+    }
+    lamBest = best.lg;
+    const flatCI = pairedBrierCI(pgNow, pgFlat);
+    const groupedCI = pairedBrierCI(pgNow, best.pg);
+    console.log(`  按整局分组的 5 折交叉验证 Brier：当前 ${cvNow.toFixed(4)} · 单组重拟合 ${cvFlat.toFixed(4)}（差值 95% 区间 ${flatCI.join(' ~ ')}） · 分组重拟合 λ=${lamBest} ${best.cv.toFixed(4)}（差值 95% 区间 ${groupedCI.join(' ~ ')}）`);
+    suggestions.cvBrier = { current: Math.round(cvNow * 1e4) / 1e4, fitted: Math.round(best.cv * 1e4) / 1e4, diffCI: groupedCI, flat: Math.round(cvFlat * 1e4) / 1e4, flatDiffCI: flatCI, groupLambda: lamBest };
+    if (best.cv >= cvNow) console.log('  ⚠ 重新拟合没有改善交叉验证分数，建议保留当前系数。');
+    Wg = fitGrouped(rows, lamBest);
+    console.log('  分组重拟合（全部数据）：');
+    reportFn(rows, groupedPredictor(Wg));
   }
-  WIN_FEATURES.forEach((f, k) => console.log(`  ${f.padEnd(18)} ${WIN_COEF[k].toFixed(2)} → ${w[k].toFixed(2)}${fixed[k] ? '（数据无变化，保持不变）' : ''}`));
+  WIN_FEATURES.forEach((f, k) => console.log(`  ${f.padEnd(18)} ${(WIN_COEF[k] ?? 0).toFixed(2)} → ${w[k].toFixed(2)}${Wg ? `  ｜ 分组 ${WIN_GROUPS.map(([name]) => Wg[name][k].toFixed(2)).join(' / ')}` : ''}${fixed[k] ? '（数据无变化，保持不变）' : ''}`));
   if (real.length && games < 300) console.log(`  ⚠ 真实对局只有 ${games} 局，建议积累到 300–500 局再替换系数。`);
   suggestions.WIN_COEF = w.map(r2);
   console.log(`  export const WIN_COEF = [${suggestions.WIN_COEF.join(', ')}];`);
+  if (Wg) {
+    suggestions.WIN_COEF_V2 = Object.fromEntries(Object.entries(Wg).map(([name, ws]) => [name, ws.map(r2)]));
+    console.log(`  export const WIN_COEF_V2 = {\n${Object.entries(suggestions.WIN_COEF_V2).map(([name, ws]) => `    ${name}: [${ws.join(', ')}]`).join(',\n')}\n  };`);
+  }
 }
 
 // ── 2. 角色强度与各人数胜率偏置（真实对局 + 线下历史）──

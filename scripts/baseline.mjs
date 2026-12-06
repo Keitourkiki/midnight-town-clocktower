@@ -15,7 +15,7 @@ import crypto from 'node:crypto';
 import { spawnSync, execFileSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { playGameSafe, warmSetupBaselines, seedGame, unseedGame } from './simulate.mjs';
-import { auditLedger } from './lib/oracle-tb.mjs';
+import { runPool } from './lib/sim-pool.mjs';
 import { seededRandom } from '../core.mjs';
 import { setDecisionProbe, ST_MODES } from '../storyteller.mjs';
 import { KNOWLEDGE } from '../knowledge.mjs';
@@ -54,36 +54,9 @@ function gitInfo() {
 }
 const machine = () => ({ cpu: os.cpus()[0]?.model || '?', cores: os.cpus().length, os: `${os.type()} ${os.release()}`, node: process.version });
 
-/** 跑一格：返回逐局结果。 */
-function runCell(players, mode, seeds, games, intensity) {
-  const out = [];
-  for (const seed of seeds) {
-    for (let g = 0; g < games; g++) {
-      seedGame(`${seed}:${players}:${g}`);
-      let r;
-      try {
-        r = playGameSafe({ players, mode, intensity });
-      } finally {
-        unseedGame();
-      }
-      if (!r) { out.push({ seed, g, stalled: 1 }); continue; }
-      const audit = auditLedger(r.room);
-      const st = (r.room.stLog || []).filter(d => d.title !== '开局配板与发身份');
-      out.push({
-        seed, g, stalled: 0,
-        y: r.goodWin ? 1 : 0,
-        days: r.days,
-        setupP: r.setupP,
-        setup: crypto.createHash('sha256').update((r.room.setupRoles || []).join(',')).digest('hex').slice(0, 8),
-        day1: r.forecasts.find(f => f.day === 1)?.p ?? null,
-        brier: mean(r.forecasts.map(f => (f.p - (r.goodWin ? 1 : 0)) ** 2)), // 每局等权
-        branching: st.filter(d => (d.options || 0) > 1).length,
-        checked: audit.checked,
-        violations: audit.violations.length
-      });
-    }
-  }
-  return out;
+/** 一格的全部对局（每个种子 games 局）。逐局结果由 scripts/lib/sim-worker.mjs 的 baselineRow 生成，并行执行。 */
+function cellJobs(players, mode, seeds, games, intensity, agents) {
+  return seeds.flatMap(seed => Array.from({ length: games }, (_, g) => ({ players, mode, seed, g, intensity, agents })));
 }
 
 function summarizeCell(players, mode, rows) {
@@ -207,6 +180,10 @@ const sizes = String(arg('sizes', '5,7,10,13')).split(',').map(Number);
 const modes = String(arg('modes', 'random,balanced,newbie,hard')).split(',');
 const calN = Number(arg('calibrate', 1650));
 const intensity = Number(arg('intensity', 0.7));
+// --agents v2：模拟 v2（善良只把信息告诉部分玩家，AI 说书人看不到这个线下通道）。缺省为 v1 的"简单档"。
+const threads = arg('threads') ? Number(arg('threads')) : undefined;
+// --model v1：在同一份代码里用 v1 的推理与胜率模型（见 ai/model.mjs），与 v2 做配对比较。
+const model = arg('model', 'v2');
 
 if (flag('perf')) {
   const out = path.resolve(ROOT, arg('out', 'docs/baseline/tb-v1-perf'));
@@ -226,13 +203,19 @@ const useSeeds = oldReport ? oldReport.seeds : seeds;
 const useGames = oldReport ? oldReport.games : games;
 const useSizes = oldReport ? [...new Set(oldReport.cells.map(c => c.players))] : sizes;
 const useModes = oldReport ? [...new Set(oldReport.cells.map(c => c.mode))] : modes;
+const simVariant = arg('agents', oldReport?.agents ?? null);
 
-warmSetupBaselines();
 const t0 = Date.now();
 const cells = [];
-for (const players of useSizes) {
-  for (const mode of useModes) {
-    const c = summarizeCell(players, mode, runCell(players, mode, useSeeds, useGames, intensity));
+const grid = useSizes.flatMap(players => useModes.map(mode => ({ players, mode })));
+const jobs = grid.map(({ players, mode }) => cellJobs(players, mode, useSeeds, useGames, intensity, simVariant));
+const flat = await runPool(jobs.flat(), { kind: 'row', threads, model });
+let offset = 0;
+for (const [k, { players, mode }] of grid.entries()) {
+  {
+    const rows = flat.slice(offset, offset + jobs[k].length);
+    offset += jobs[k].length;
+    const c = summarizeCell(players, mode, rows);
     cells.push(c);
     console.log(`${String(players).padStart(2)} 人 ${mode.padEnd(8)} 善良 ${pct(c.goodRate)} [${pct(c.ci95[0])}, ${pct(c.ci95[1])}]  第一天预测 ${pct(c.day1Forecast)}  僵局 ${c.stalled}  合法性违规 ${c.oracleViolations}/${c.oracleChecked}`);
   }
@@ -241,6 +224,7 @@ const simSeconds = Math.round((Date.now() - t0) / 1000);
 
 if (oldReport) {
   const cmp = compareReports(oldReport, { cells });
+  if ((oldReport.agents ?? null) !== simVariant) console.log(`注意：旧报表的模拟档是 ${oldReport.agents ?? '简单档'}，本次是 ${simVariant ?? '简单档'}。`);
   console.log(`\n与 ${oldFile} 逐局配对比较（Holm 校正 α=${cmp.alpha}，合并上界 ≤ ${pp(cmp.margin)} 个百分点）：`);
   for (const c of cmp.cells) {
     console.log(`  ${String(c.players).padStart(2)} 人 ${c.mode.padEnd(8)} ${pct(c.oldRate)} → ${pct(c.newRate)}  平衡误差 ${pp(c.dErr)}  配板相同 ${pct(c.sameSetup)}  结局相同 ${pct(c.sameOutcome)}${c.holm != null ? `  Holm p=${c.holm}` : ''}`);
@@ -258,7 +242,7 @@ if (calN > 0) {
   console.log(`\n校准：自对局 ${calN} 局（种子 ${seeds[0]}）…`);
   const tmp = path.join(os.tmpdir(), `mt-baseline-cal-${process.pid}.json`);
   const t1 = Date.now();
-  const r = spawnSync(process.execPath, [path.join(ROOT, 'scripts', 'calibrate.mjs'), '--sim', String(calN), '--seed', seeds[0], '--out', tmp], { encoding: 'utf8', maxBuffer: 64 * 1024 * 1024 });
+  const r = spawnSync(process.execPath, [path.join(ROOT, 'scripts', 'calibrate.mjs'), '--sim', String(calN), '--seed', seeds[0], '--out', tmp, '--model', model, ...(simVariant ? ['--agents', simVariant] : [])], { encoding: 'utf8', maxBuffer: 64 * 1024 * 1024 });
   if (r.status === 0 && fs.existsSync(tmp)) {
     const s = JSON.parse(fs.readFileSync(tmp, 'utf8'));
     fs.rmSync(tmp, { force: true });
@@ -273,7 +257,7 @@ if (calN > 0) {
 const out = path.resolve(ROOT, arg('out', 'docs/baseline/tb-v1'));
 const report = {
   generatedAt: new Date().toISOString(), ...gitInfo(), machine: machine(), knowledge: KNOWLEDGE.version,
-  seeds, games, intensity, simulator: 'simple', simSeconds, cells, calibration
+  seeds, games, intensity, simulator: simVariant ? `agents-${simVariant}` : 'simple', agents: simVariant, model, simSeconds, cells, calibration
 };
 fs.mkdirSync(path.dirname(out), { recursive: true });
 fs.writeFileSync(`${out}.json`, JSON.stringify(report) + '\n');

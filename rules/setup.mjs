@@ -1,6 +1,6 @@
 // 开局：配板、说书人审阅配板、发身份、邪恶阵营互认。
 
-import { describeSetup, planSetup, washerwomanStranded } from '../ai/setup.mjs';
+import { describeSetup, evaluateSetup, planSetup, setupZ, washerwomanStranded } from '../ai/setup.mjs';
 import { clockNow } from '../core/clock.mjs';
 import { pick, setupRand, shuffle } from '../core/random.mjs';
 import { KNOWLEDGE } from '../editions/tb/knowledge.mjs';
@@ -40,7 +40,7 @@ export function startGameState(room, { playerToken, clientHistory }) {
     });
   });
   Object.assign(room, {
-    review: null, winner: null, day: 0, reminders: [], lastExecutedSeat: null,
+    review: null, winner: null, day: 0, reminders: [], setupZ: null, lastExecutedSeat: null,
     nominated: [], nominators: [], voteState: null, onTheBlock: null, bluffs: [], bluffKeys: [],
     ledger: [], stLog: [], stPending: null, night: null, setupDraft: null, setupSummary: null, setupRoles: null,
     forecasts: [], coverWorld: null, feedback: {}, recordId: null, joinRequests: [], midGameHost: false,
@@ -133,6 +133,8 @@ export function applySetupPlan(room, plan, by) {
     drunkAs: plan.drunkAs ?? null, aiRoles: plan.ai?.roles || null, aiPGood: plan.ai?.pGood ?? null
   };
   room.setupRoles = [...plan.roles];
+  // 开局强度（相对同人数随机配板的 z 分），作为实时胜率模型的一项特征。
+  room.setupZ = Math.round(setupZ(evaluateSetup({ roles: plan.roles, seatInfo: seatInfoOf(room), drunkAs: plan.drunkAs ?? null, redHerring: plan.redHerring ?? null, bluffKeys: plan.bluffKeys || [] }).score, N) * 1000) / 1000;
   room.setupDraft = null;
   pushStLog(room, {
     title: '开局配板与发身份',

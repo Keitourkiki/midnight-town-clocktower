@@ -1,6 +1,6 @@
 import { ROLES, ROLE_GROUPS, SETUP_TABLE, clampSeatCount, getBaseSetup, roleAlign } from './core.mjs';
 import {
-  BOT_NAMES, SEAT_SYMBOLS, randomCode, secureCode, createRoomState, applyAction, sanitizeRoomForViewer, cueFromText, nextTimerAt, runTimers
+  BOT_NAMES, SEAT_SYMBOLS, randomCode, secureCode, createRoomState, applyAction, sanitizeRoomForViewer, cueFromText, nextTimerAt, runTimers, editionOf
 } from './engine.mjs';
 import {
   createCloudSnapshot, decodeCloudSnapshotForViewer, cloudCryptoAvailable, MqttRoomBus,
@@ -1205,17 +1205,19 @@ $('newGame').onclick = () => {
 };
 
 $('rolesNav').onclick = () => {
-  const group = keys => `<div class="rolegrid">${keys.map(k => { const r = ROLES[k]; return `<div class="rolecard" data-cs-role="${k}"><b>${r[3]} ${r[0]}</b><small> · ${r[1]} · <span class="gold">▶ 动画</span></small><p>${r[2]}</p></div>`; }).join('')}</div>`;
+  const tips = editionOf(room).guide?.tips || {};
+  const group = keys => `<div class="rolegrid">${keys.map(k => { const r = ROLES[k]; return `<div class="rolecard" data-cs-role="${k}"><b>${r[3]} ${r[0]}</b><small> · ${r[1]} · <span class="gold">▶ 动画</span></small><p>${r[2]}</p>${tips[k] ? `<p class="tip">💡 ${esc(tips[k])}</p>` : ''}</div>`; }).join('')}</div>`;
   modal('角色图鉴 · 暗流涌动 22 角色（点击卡片可预览动画）', `<h4 class="role-section-title">👥 5–15 人配比（男爵在场 +2 外来 / -2 镇民）</h4>
     <div class="setup-grid">${Object.keys(SETUP_TABLE).map(n => `<div class="setup-chip"><b>${n}人</b>：${distText(n)}</div>`).join('')}</div>` +
     [['⚜ 镇民', 'townsfolk'], ['🍺 外来者', 'outsider'], ['⚗ 爪牙', 'minion'], ['♆ 恶魔', 'demon']].map(([t, k]) => `<h4 class="role-section-title">${t}</h4>${group(ROLE_GROUPS[k])}`).join(''));
 };
 
-$('rulesNav').onclick = () => modal('暗流涌动 · 规则速览', `
-  <p>① <b>人数</b>：5–15 人自由选择；5–6 人弦月局邪恶互不相识且无伪装，7 人起首夜邪恶互认、恶魔获得 3 个伪装。</p>
-  <p>② <b>流程</b>：夜晚按角色行动 → 白天讨论、提名、投票（过半且超过当前最高票者上处决台）→ 黄昏处决。</p>
-  <p>③ <b>胜负</b>：恶魔死亡善良胜（红唇女郎可继任）；仅剩 2 人存活邪恶胜；圣徒被处决邪恶胜；镇长 3 人存活且无处决善良胜。</p>
-  <p>④ <b>其它</b>：独立说书人席不占玩家位；右下角可公屏或一对一私聊；右上角可切换色调；刀人、被刀、查验、处决均有过场动画（点击可跳过）。</p>`);
+// 玩法指南：内容来自剧本数据（editions/*/guide.mjs），与 docs/玩法指南.md 相同。
+$('rulesNav').onclick = () => {
+  const g = editionOf(room).guide;
+  modal(g.title, g.sections.map(s => `<h4 class="role-section-title">${esc(s.h)}</h4>${s.items.map(x => `<p>${esc(x)}</p>`).join('')}`).join('') +
+    '<p class="tip">💡 每个角色的玩法提示见"角色图鉴"。独立说书人席不占玩家位；右下角可公屏或一对一私聊；刀人、被刀、查验、处决均有过场动画（点击可跳过）。</p>');
+};
 
 $('about').onclick = () => modal('关于午夜镇', `<p>非官方中文《血染钟楼 · 暗流涌动》多人网页版，规则参照 <a href="https://clocktower-wiki.gstonegames.com/index.php?title=%E9%A6%96%E9%A1%B5" target="_blank" rel="noopener">钟楼百科</a>。无境外依赖，国内直连。</p>`);
 

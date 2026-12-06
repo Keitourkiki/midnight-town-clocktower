@@ -11,6 +11,55 @@ import { pathToFileURL } from 'node:url';
 import { createRoomState, applyAction, getApparentRole, getNightRequiredCount, releaseDawn } from '../engine.mjs';
 import { publicDemonBelief, analyzeRoom, setupScale } from '../storyteller.mjs';
 import { roleAlign, pick, shuffle, setRandomSource, setRandomStreams, seededRandom, cryptoRand } from '../core.mjs';
+import { beliefFromLedger } from '../ai/evaluate.mjs';
+import { sourceParams } from '../ai/evidence.mjs';
+
+// ── 模拟玩家档 ──
+// v1（简单档）：所有善良玩家都按 AI 说书人的"公开信念"行动，等于假设信息都按 AI 设想的比例分享了。
+// v2：善良玩家只把信息告诉部分人（公开说、私下告诉两个人、或不说，比例与 AI 的假设不同），每人按自己知道的信息推理。
+// AI 说书人看不到这个线下通道，所以 v2 用来检验模型在"假设分享程度不对"时是否还稳健。
+let AGENTS = 'v1';
+const SHARE_V2 = {
+  firstNight: { pub: 0.45, priv: 0.3 },
+  early: { pub: 0.25, priv: 0.3 },
+  late: { pub: 0.55, priv: 0.25 },
+  dead: { pub: 0.85, priv: 0.1 }
+};
+const FIRST_NIGHT_KINDS = new Set(['pair_tf', 'pair_out', 'pair_min', 'chef', 'no_out']);
+const shares = new WeakMap();
+const beliefCache = new WeakMap();
+
+function updateShares(room) {
+  let m = shares.get(room);
+  if (!m) shares.set(room, (m = new Map()));
+  (room.ledger || []).forEach((e, k) => {
+    if (e.t !== 'info' || !e.ev || e.custom || m.has(k)) return;
+    const s = room.seats[e.seat];
+    const p = !s?.alive ? SHARE_V2.dead : FIRST_NIGHT_KINDS.has(e.ev.k) ? SHARE_V2.firstNight : (room.day || 1) <= 2 ? SHARE_V2.early : SHARE_V2.late;
+    const r = agentRand();
+    const others = room.seats.map(x => x.index).filter(x => x !== e.seat);
+    m.set(k, r < p.pub ? 'all' : r < p.pub + p.priv ? new Set(shuffle(others, agentRand).slice(0, 2)) : null);
+  });
+}
+
+/** 座位 i 的模拟玩家眼中每个座位是恶魔的概率。 */
+function agentBelief(room, i) {
+  if (AGENTS !== 'v2') return publicDemonBelief(room);
+  updateShares(room);
+  let c = beliefCache.get(room);
+  if (!c || c.len !== room.ledger.length || c.day !== room.day) beliefCache.set(room, (c = { len: room.ledger.length, day: room.day, by: new Map() }));
+  if (c.by.has(i)) return c.by.get(i);
+  const m = shares.get(room);
+  const ledger = room.ledger.filter((e, k) => {
+    if (e.t !== 'info') return true;
+    if (e.seat === i) return true;
+    const a = m.get(k);
+    return a === 'all' || (a instanceof Set && a.has(i));
+  });
+  const bel = beliefFromLedger(room, { ledger, sourceParams: e => { const p = sourceParams(room, e.seat, e.role); return p && { ...p, sh: 1 }; } });
+  c.by.set(i, bel);
+  return bel;
+}
 
 const tok = i => `sim_${i}`;
 
@@ -42,7 +91,7 @@ function nightTargets(room, i, need) {
   const goodAlive = othersAlive.filter(x => roleAlign(room.seats[x].role) === 'good');
   if (role === 'imp' || role === 'poisoner') return [apick(goodAlive.length ? goodAlive : othersAlive)];
   if (role === 'fortune') {
-    const bel = publicDemonBelief(room);
+    const bel = agentBelief(room, i);
     const top = [...othersAlive].sort((a, b) => bel[b] - bel[a])[0] ?? everyoneElse[0];
     return [top, apick(everyoneElse.filter(x => x !== top))];
   }
@@ -50,7 +99,7 @@ function nightTargets(room, i, need) {
 }
 
 function wakeTargets(room, w) {
-  const bel = publicDemonBelief(room);
+  const bel = agentBelief(room, w.seat);
   const others = room.seats.filter(s => s.alive && s.index !== w.seat).map(s => s.index);
   const pool = others.length ? others : room.seats.map(s => s.index);
   return [...pool].sort((a, b) => bel[b] - bel[a]).slice(0, w.count);
@@ -63,14 +112,26 @@ function playDay(room) {
 
   const slayer = room.seats.find(s => s.alive && getApparentRole(s) === 'slayer' && !s.slayerUsed);
   if (slayer && room.day >= 2) {
-    const t = ranked.find(x => x !== slayer.index);
+    const own = agentBelief(room, slayer.index);
+    const t = [...alive].sort((a, b) => own[b] - own[a]).find(x => x !== slayer.index);
     if (t != null) applyAction(room, 'slayer_shot', { targetSeat: t }, tok(slayer.index));
     if (room.phase !== 'day') return;
   }
 
-  const target = ranked[0];
-  const nominators = alive.filter(x => x !== target && roleAlign(room.seats[x].role) === 'good');
-  const nominator = apick(nominators.length ? nominators : alive.filter(x => x !== target));
+  let target = ranked[0];
+  let nominator;
+  if (AGENTS === 'v2') {
+    // v2：先选一名善良提名者，他提名自己最怀疑的人。
+    const goods = alive.filter(x => roleAlign(room.seats[x].role) === 'good');
+    nominator = apick(goods.length ? goods : alive);
+    if (nominator == null) return;
+    const own = agentBelief(room, nominator);
+    target = [...alive].sort((a, b) => own[b] - own[a]).find(x => x !== nominator);
+    if (target == null) return;
+  } else {
+    const nominators = alive.filter(x => x !== target && roleAlign(room.seats[x].role) === 'good');
+    nominator = apick(nominators.length ? nominators : alive.filter(x => x !== target));
+  }
   if (nominator == null) return;
   try {
     applyAction(room, 'nominate', { targetSeat: target }, tok(nominator));
@@ -104,7 +165,10 @@ function castVotes(room, target, confident, A) {
   for (const s of shuffle(room.seats, agentRand)) {
     if (room.phase !== 'vote') break;
     if (!s.alive && !s.ghostVote) continue;
-    let yes = roleAlign(s.role) === 'evil' ? targetGood : confident;
+    // v2：每名善良玩家按自己的信念决定是否赞成：比"在其余存活玩家里平均分配"明显更可疑就赞成；只剩 5 人时总是赞成
+    // （信息少的玩家也知道不处决就会被慢慢屠城）。
+    const sure = AGENTS === 'v2' && roleAlign(s.role) !== 'evil' ? agentBelief(room, s.index)[target] > 1.2 / Math.max(1, A - 1) || A <= 5 : confident;
+    let yes = roleAlign(s.role) === 'evil' ? targetGood : sure;
     if (!s.alive) yes = yes && A <= 5;
     try {
       applyAction(room, 'vote', { yes }, tok(s.index));
@@ -114,7 +178,8 @@ function castVotes(room, target, confident, A) {
   }
 }
 
-export function playGame({ players = 7, mode = 'balanced', intensity = 0.7, storyteller = false, onDay = null, code = 'SIM' } = {}) {
+export function playGame({ players = 7, mode = 'balanced', intensity = 0.7, storyteller = false, onDay = null, code = 'SIM', agents = 'v1' } = {}) {
+  AGENTS = agents || 'v1';
   const room = createRoomState({ code, hostName: 'p0', hostToken: tok(0), fillBots: false, seatCount: players });
   for (let i = 1; i < players; i++) applyAction(room, 'join', { name: `p${i}`, preferredSeat: i }, tok(i));
   if (storyteller) applyAction(room, 'claim_storyteller', { name: 'ST' }, 'sim_st');

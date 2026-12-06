@@ -56,3 +56,8 @@ export function evaluate(ctx, hyp = {}) {
 export function publicDemonBelief(room) {
   return evaluate(makeContext(room)).belief;
 }
+
+/** 只用部分信息时每个座位是恶魔的概率（模拟 v2：某名玩家自己知道的信息）。opts 见 makeContext。 */
+export function beliefFromLedger(room, opts) {
+  return evaluate(makeContext(room, opts)).belief;
+}

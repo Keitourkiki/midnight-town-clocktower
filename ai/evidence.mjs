@@ -1,6 +1,7 @@
 // 证据似然：每条私密信息与公开事件在某个世界里是否成立、按信息来源合并。
 
 import { KNOWLEDGE } from '../editions/tb/knowledge.mjs';
+import { modelVariant } from './model.mjs';
 import { infoEvidence, publicEvidence } from '../rules/registry.mjs';
 
 // ───────────────────────── 公开信息推理（可能世界） ─────────────────────────
@@ -12,7 +13,20 @@ import { infoEvidence, publicEvidence } from '../rules/registry.mjs';
 
 const ONE_SHOT = new Set(['washerwoman', 'librarian', 'investigator', 'chef']);
 const MISS = 0.05; // 可靠来源给出与该世界矛盾的信息的概率
-const NOISE = 0.5; // 不可靠来源每条信息的似然（与世界无关）
+const NOISE = 0.5; // v1：不可靠来源每条信息的似然（与世界无关），所有信息种类都一样
+
+/**
+ * 不可靠来源（醉/毒）的一条信息的似然。v2 按答案空间计算：说书人随便给一个答案时，它恰好与某个世界相容的概率
+ * （各剧本在证据定义里给出 noise(ev, N, m)，N = 人数，m = 爪牙数）。v1 固定为 0.5，等于假设每种信息都只有两种答案，
+ * 共情者（0/1/2）、送葬者（任意角色）这类答案多的信息会被低估，洗衣妇这类几乎总与世界相容的信息会被高估。
+ * 没有登记的种类（例如"没有外来者"）与任何世界都相容，不说明来源是否可靠，记为 1。
+ */
+export function itemNoise(ev, N, m) {
+  if (modelVariant().noise === 'flat') return NOISE;
+  const def = infoEvidence(ev.k);
+  if (!def) return 1;
+  return def.noise ? def.noise(ev, N, m) : NOISE;
+}
 
 // ── 世界与时间的小工具（各剧本的证据定义共用） ──
 
@@ -89,4 +103,5 @@ export function sourceParams(room, seat, role) {
   return { sh, q };
 }
 
-export const mixSource = (p, lrel, k) => (1 - p.sh) + p.sh * ((1 - p.q) * lrel + p.q * NOISE ** k);
+/** P(来源的全部信息 | 世界) = (1−分享) + 分享 × [(1−不可靠)·Π一致性 + 不可靠·Π噪声]；nz 为该来源各条（不重复）信息的噪声之积。 */
+export const mixSource = (p, lrel, nz) => (1 - p.sh) + p.sh * ((1 - p.q) * lrel + p.q * nz);

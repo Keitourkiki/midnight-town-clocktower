@@ -4,6 +4,7 @@ import {
   NIGHT_META, NIGHT_PACE, NIGHT_STEPS, WAKE_SEATS, actionNote, botTargets, infoRolesTonight, onNightStart, onSubmit, tbWakePrompt
 } from './night.mjs';
 import { TB_INFO_EVIDENCE, TB_PUBLIC_EVIDENCE, tbPublicEvidence } from './evidence.mjs';
+import { TB_GUIDE } from './guide.mjs';
 import { ROLES, ROLE_GROUPS } from './roles.mjs';
 
 let EDITION = null;
@@ -15,6 +16,7 @@ export function tbEdition() {
       name: '暗流涌动',
       roles: ROLES,
       groups: ROLE_GROUPS,
+      guide: TB_GUIDE,
       night: NIGHT_META,
       steps: NIGHT_STEPS,
       wakeSeats: WAKE_SEATS,

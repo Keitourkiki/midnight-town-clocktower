@@ -80,6 +80,7 @@ export function analyzeRoom(room) {
  * 返回按效用由高到低排序的候选（附 pGood、surprise、prob）与推荐 key。
  */
 export function rankCandidates(room, candidates, meta = {}) {
+  if (decisionCapture) decisionCapture({ room, candidates, meta });
   const t0 = decisionProbe ? performance.now() : 0;
   const cfg = normalizeStConfig(room.stConfig);
   const target = gameTarget(room);
@@ -147,6 +148,12 @@ export function rankCandidates(room, candidates, meta = {}) {
   const f = stateFeatures(room, room.seats.map(s => s.role), base.alive, base.demonSeat, base.pTrue, pendingInfoOf(room));
   if (decisionProbe) decisionProbe({ ms: performance.now() - t0, candidates: candidates.length, players: room.seats.length });
   return { recommended: chosen?.key ?? null, pBefore: round2(base.pGood), target, sorted: order, features: f.x || null };
+}
+
+let decisionCapture = null;
+/** 裁定点采集：每次打分之前回调 { room, candidates, meta }（打分前的状态）。只供 scripts/decisions.mjs 比较两个模型版本；传 null 关闭。 */
+export function setDecisionCapture(fn) {
+  decisionCapture = typeof fn === 'function' ? fn : null;
 }
 
 let decisionProbe = null;

@@ -1,0 +1,178 @@
+// 裁量点：候选排序与截断、挂起等待真人说书人或大模型顾问、采纳后生效。
+
+import { normalizeStConfig } from '../ai/config.mjs';
+import { rankCandidates } from '../ai/policy.mjs';
+import { clockNow } from '../core/clock.mjs';
+import { idRand } from '../core/random.mjs';
+import { becomeImpByStarpass, markSaved } from '../editions/tb/night.mjs';
+import { pushStLog } from './log.mjs';
+import { killAtNight, nightPrivate, runNightQueue } from './night.mjs';
+import { ensureRoomFields } from './room.mjs';
+import { getApparentRole } from './seats.mjs';
+import { applySetupPlan } from './setup.mjs';
+import { isHealthy } from './status.mjs';
+
+function trimCandidates(sorted, recommended) {
+  const keep = sorted.slice(0, 10);
+  const add = c => c && !keep.includes(c) && keep.push(c);
+  add(sorted.find(c => c.key === recommended));
+  add(sorted.find(c => c.truthful));
+  add(sorted.find(c => c.cover));
+  add(sorted.find(c => c.bluff));
+  return keep;
+}
+
+// 大模型代为裁定时，只能在"与统计最优项效用接近"的候选里选（至少 2 个、至多 5 个），局势仍由统计模型把关。
+function advisorPool(sorted) {
+  const best = sorted[0]?.util ?? 0;
+  const ok = c => best - (c.util ?? best) <= 0.04 && (c.surprise ?? 0) < 2.5;
+  let pool = sorted.filter(ok).slice(0, 5);
+  if (pool.length < 2) pool = sorted.slice(0, 2);
+  // 给大模型留一个有叙事素材的选项（掩护世界一致 / 顺着恶魔伪装）。
+  const flavored = sorted.find(c => ok(c) && (c.cover || c.bluff || c.bluffMatch) && !pool.includes(c));
+  if (flavored) pool = pool.length >= 5 ? [...pool.slice(0, 4), flavored] : [...pool, flavored];
+  return pool.map(c => c.key);
+}
+
+// 返回 true 表示已结算；false 表示已挂起，等待真人说书人或服务端的大模型顾问。
+export function settleDecision(room, d) {
+  if (!d.candidates.length) return true;
+  const ranked = rankCandidates(room, d.candidates, d.meta || { seat: d.infoSeat });
+  const kept = trimCandidates(ranked.sorted, ranked.recommended);
+  const pending = {
+    id: `${room.day}-${d.stepKey || d.kind}-${room.stLog.length}-${Math.floor(idRand() * 1e6)}`,
+    kind: d.kind,
+    title: d.title,
+    desc: d.desc || '',
+    seat: d.seat ?? null,
+    prefix: d.prefix || '',
+    stepKey: d.stepKey || null,
+    allowCustom: Boolean(d.allowCustom),
+    pBefore: ranked.pBefore,
+    target: ranked.target,
+    recommended: ranked.recommended,
+    candidates: kept,
+    more: ranked.sorted.filter(c => !kept.includes(c)).slice(0, 60),
+    advisorKeys: advisorPool(ranked.sorted),
+    features: ranked.features,
+    awaiting: null,
+    advice: null
+  };
+  const pause = normalizeStConfig(room.stConfig).pause;
+  const branching = pending.candidates.length + pending.more.length > 1;
+  const humanReview = room.storyteller && !room.night?.autoRest && (branching || (pause === 'all' && pending.allowCustom));
+  const advisorReview = !room.storyteller && room.advisor === 'llm' && !room.night?.autoRest && branching && !room.llmPaused;
+  if (humanReview || advisorReview) {
+    pending.awaiting = humanReview ? 'storyteller' : 'advisor';
+    room.stPending = pending;
+    room.updatedAt = clockNow();
+    return false;
+  }
+  applyDecision(room, pending, pending.recommended, null, room.storyteller ? '说书人（自动放行）' : 'AI');
+  return true;
+}
+
+export const anonText = text => String(text || '').replace(/「[^」]*」/g, '');
+export const findCandidate = (p, key) => p.candidates.find(c => c.key === key) || (p.more || []).find(c => c.key === key);
+
+function applyDecision(room, p, key, customText, by, note = null) {
+  const cand = customText ? null : findCandidate(p, key);
+  if (!cand && !customText) throw new Error('无效的选项');
+  if (p.kind === 'info') {
+    const text = customText || cand.msg;
+    nightPrivate(room, `${p.prefix}${text}`, p.seat);
+    if (room.night && room.seats[p.seat]?.occupantType === 'human') room.night.pendingInfo = Math.max(0, room.night.pendingInfo - 1);
+    room.ledger.push({
+      t: 'info', day: room.day, seat: p.seat, human: room.seats[p.seat]?.occupantType === 'human',
+      role: getApparentRole(room.seats[p.seat]), healthy: isHealthy(room, p.seat),
+      ev: cand?.evidence || null, truthful: cand ? cand.truthful : null, tag: cand?.tag || null,
+      cover: Boolean(cand?.cover), custom: Boolean(customText), text: anonText(`${p.prefix}${text}`).slice(0, 200)
+    });
+  } else if (p.kind === 'kill') {
+    const { victim, bounced, mayor } = cand.effect;
+    if (bounced != null) room.ledger.push({ t: 'saved', day: room.day, seat: mayor, by: 'mayor', to: bounced });
+    if (bounced != null && victim == null) markSaved(room, bounced);
+    if (victim != null) killAtNight(room, victim);
+  } else if (p.kind === 'starpass') {
+    becomeImpByStarpass(room, cand.effect.heir);
+  }
+  const rec = findCandidate(p, p.recommended);
+  pushStLog(room, {
+    title: p.title,
+    chosen: customText ? `自定义：${customText}` : `${cand.label}${cand.tag ? `（${cand.tag}）` : ''}`,
+    recommended: rec ? rec.label : null,
+    followed: !customText && key === p.recommended,
+    by,
+    pBefore: p.pBefore,
+    pAfter: cand ? cand.pGood : null,
+    target: p.target,
+    prob: cand?.prob ?? null,
+    options: (p.candidates.length + (p.more?.length || 0)),
+    x: p.features || null,
+    advice: p.advice?.key ? { key: p.advice.key, followed: !customText && key === p.advice.key } : null,
+    note
+  });
+}
+
+export function resolvePending(room, key, customText, by, note = null) {
+  const p = room.stPending;
+  applyDecision(room, p, key, customText, by, note);
+  room.stPending = null;
+  if (p.stepKey && room.night) {
+    room.night.done.push(p.stepKey);
+    runNightQueue(room);
+  }
+}
+
+export function resumeAutoStoryteller(room) {
+  if (room.storyteller) return;
+  if (room.phase === 'setup' && room.setupDraft) {
+    applySetupPlan(room, room.setupDraft, 'AI');
+    return;
+  }
+  if (!room.stPending) return;
+  if (room.advisor === 'llm' && room.stPending.candidates.length > 1) {
+    room.stPending.awaiting = 'advisor';
+    return;
+  }
+  resolvePending(room, room.stPending.recommended, null, 'AI');
+}
+
+/**
+ * 服务端大模型顾问的回调（不经过玩家令牌，只由服务端调用）。
+ * awaiting = 'advisor'：代为裁定，只接受 advisorKeys 里的 key，否则退回统计推荐。
+ * awaiting = 'storyteller'：只附上建议，供真人说书人参考。
+ */
+export function applyAdvisorResult(room, { pendingId, key = null, reason = '', model = '', error = '' }) {
+  ensureRoomFields(room);
+  const p = room.stPending;
+  if (!p || p.id !== pendingId) return false;
+  const valid = key != null && Boolean(findCandidate(p, key));
+  if (p.awaiting === 'advisor') {
+    const allowed = valid && p.advisorKeys.includes(key);
+    const note = allowed ? `大模型（${model}）：${reason}`.slice(0, 160) : `大模型${error ? '不可用' : '建议越界'}，采用统计推荐`;
+    p.advice = allowed ? { key, reason, model } : { error: error || '建议不在允许范围内', model };
+    resolvePending(room, allowed ? key : p.recommended, null, allowed ? 'AI（大模型）' : 'AI', note);
+  } else {
+    p.advice = valid ? { key, reason: String(reason).slice(0, 200), model } : { error: error || '大模型返回了无效选项', model };
+  }
+  room.updatedAt = clockNow();
+  return true;
+}
+
+// ───────────────────────── 白天的即时裁定 ─────────────────────────
+
+export function instantRuling(room, rulingKey, title, candidates, meta = {}) {
+  const ranked = rankCandidates(room, candidates, { ...meta, highLeverage: true });
+  const preset = room.stConfig?.rulings?.[rulingKey];
+  let key = ranked.recommended;
+  let by = 'AI';
+  if (room.storyteller && (preset === 'yes' || preset === 'no')) {
+    key = preset;
+    by = '说书人预设';
+  }
+  const cand = candidates.find(c => c.key === key) || candidates[0];
+  const rec = candidates.find(c => c.key === ranked.recommended);
+  pushStLog(room, { title, chosen: cand.label, recommended: rec?.label || null, followed: key === ranked.recommended, by, pBefore: ranked.pBefore, pAfter: cand.pGood, target: ranked.target, prob: cand.prob ?? null, options: candidates.length, x: ranked.features });
+  return cand.key === 'yes';
+}

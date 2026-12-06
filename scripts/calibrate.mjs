@@ -7,7 +7,7 @@
 //   node scripts/calibrate.mjs --csv docs/templates/历史对局模板.csv
 //       手工整理的线下历史对局（只需人数、角色、胜方）：按角色微调强度、按人数给出胜率偏置。
 //
-// 输出可直接粘贴到 storyteller.mjs（WIN_COEF）与 knowledge.mjs（roleStrength / setupBias）的建议值。
+// 输出可直接粘贴到 ai/winmodel.mjs（WIN_COEF）与 editions/tb/knowledge.mjs（roleStrength / setupBias）的建议值。
 // 加 --out 文件名 可把建议保存为 JSON。
 //
 // 网站记录默认只用"够格"的对局：真人 ≥ 3（--min-humans 调整）、未使用测试预设；角色强度另要求标准配比。
@@ -20,6 +20,7 @@ import { WIN_FEATURES, WIN_COEF, currentFeatures, roleStrength, setupScale } fro
 import { KNOWLEDGE } from '../knowledge.mjs';
 import { ROLES, roleAlign, clampSeatCount } from '../core.mjs';
 import { readRecordLines, joinRecords, summarizeGames } from '../records.mjs';
+import { moduleOrder } from './build.mjs';
 
 const arg = (k, d = null) => {
   const i = process.argv.indexOf(`--${k}`);
@@ -262,7 +263,8 @@ if (simN) {
   const cacheFile = arg('cache');
   const seed = arg('seed');
   // 缓存键带上代码版本：规则、推理、模拟玩家的源码任何一处变了，都不再复用旧的自对局样本。
-  const codeVersion = crypto.createHash('sha256').update(['core.mjs', 'knowledge.mjs', 'storyteller.mjs', 'engine.mjs', 'scripts/simulate.mjs']
+  // 从 simulate.mjs 出发沿 import 收集（含 core/ rules/ ai/ editions/ 下的全部模块）。
+  const codeVersion = crypto.createHash('sha256').update(moduleOrder('scripts/simulate.mjs')
     .map(f => fs.readFileSync(new URL(`../${f}`, import.meta.url), 'utf8')).join('\n')).digest('hex').slice(0, 16);
   let cached = null;
   try { cached = cacheFile && JSON.parse(fs.readFileSync(cacheFile, 'utf8')); } catch {}

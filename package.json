@@ -13,7 +13,7 @@
     "golden": "node scripts/golden.mjs check",
     "baseline": "node scripts/baseline.mjs",
     "e2e": "node scripts/e2e.mjs",
-    "coverage": "node --test --experimental-test-coverage --test-coverage-include=engine.mjs --test-coverage-include=storyteller.mjs --test-coverage-include=core.mjs --test-coverage-include=cloud.mjs test/*.test.mjs"
+    "coverage": "node --test --experimental-test-coverage --test-coverage-include=cloud.mjs --test-coverage-include=core/** --test-coverage-include=rules/** --test-coverage-include=ai/** --test-coverage-include=editions/** test/*.test.mjs"
   },
   "engines": {
     "node": ">=20.0.0"

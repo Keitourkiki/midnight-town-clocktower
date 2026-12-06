@@ -1,0 +1,169 @@
+// 裁量点打分：每个候选的胜率影响、与目标胜率的距离、意外度，给出推荐与抽样概率。
+
+import { makeContext } from './belief.mjs';
+import { choose } from './choice.mjs';
+import { nearestKey, normalizeStConfig, targetOf } from './config.mjs';
+import { evaluate } from './evaluate.mjs';
+import { consistent } from './evidence.mjs';
+import { round2 } from './math.mjs';
+import { ONGOING_INFO } from './strength.mjs';
+import { pendingInfoOf, stateFeatures } from './winmodel.mjs';
+import { ruleRand } from '../core/random.mjs';
+import { KNOWLEDGE } from '../editions/tb/knowledge.mjs';
+import { roleAlign, roleName } from '../rules/registry.mjs';
+
+/** 本局实际使用的目标胜率：风格目标 + 开局时抽的隐藏偏移（只有说书人可见）。 */
+export function gameTarget(room) {
+  const cfg = normalizeStConfig(room.stConfig);
+  const base = targetOf(cfg);
+  if (base == null) return null;
+  const j = Number(room.stTargetJitter) || 0;
+  return Math.max(0.25, Math.min(0.75, base + j));
+}
+
+const ANALYSIS_CACHE = new WeakMap();
+
+/** 说书人魔典里显示的实时局势。 */
+export function analyzeRoom(room) {
+  const stamp = `${room.updatedAt}:${room.ledger?.length || 0}:${room.phase}:${pendingInfoOf(room)}`;
+  const hit = ANALYSIS_CACHE.get(room);
+  if (hit && hit.stamp === stamp) return hit.value;
+
+  const cfg = normalizeStConfig(room.stConfig);
+  let value;
+  if (!room.seats.some(s => s.role)) {
+    value = null;
+  } else {
+    const r = evaluate(makeContext(room));
+    const ranked = r.belief.map((p, i) => ({ seat: i, p })).filter(x => r.alive[x.seat]).sort((a, b) => b.p - a.p);
+    const rank = 1 + ranked.filter(x => x.p > r.pTrue + 1e-6).length; // 并列不算排在前面
+    const A = r.alive.filter(Boolean).length;
+    const notes = [];
+    if (r.demonSeat !== -1) {
+      notes.push(`公开信息指向真恶魔 ${r.demonSeat + 1} 号的概率 ${Math.round(r.pTrue * 100)}%（嫌疑排名第 ${rank}/${ranked.length}）`);
+    }
+    notes.push(`存活 ${A} 人，按常规节奏善良约剩 ${Math.max(1, r.execLeft)} 次处决机会`);
+    const infoHumans = room.seats.filter(s => s.alive && s.occupantType === 'human' && ONGOING_INFO.has(s.role)).map(s => `${s.index + 1}号${roleName(s.role)}`);
+    if (infoHumans.length) notes.push(`仍在产出信息的真人：${infoHumans.join('、')}`);
+    const flags = [];
+    if (room.seats.some(s => s.alive && s.role === 'scarlet') && A >= 5) flags.push('红唇女郎可继任');
+    if (room.seats.some(s => s.alive && s.role === 'slayer' && !s.slayerUsed)) flags.push('猎手未开枪');
+    if (room.seats.some(s => s.alive && s.role === 'saint')) flags.push('圣徒存活');
+    if (room.seats.some(s => s.alive && s.role === 'mayor')) flags.push('镇长存活');
+    if (flags.length) notes.push(flags.join(' · '));
+    const goodAlive = room.seats.filter(s => s.alive && roleAlign(s.role) === 'good');
+    const goodBots = goodAlive.filter(s => s.occupantType !== 'human').length;
+    if (goodBots * 2 > goodAlive.length) {
+      notes.push(`善良阵营 ${goodBots}/${goodAlive.length} 为 AI 补位玩家（不分享信息、不主动提名），估算已按此下调；发给 AI 的信息不影响局势`);
+    }
+    value = {
+      pGood: round2(r.pGood),
+      target: gameTarget(room),
+      mode: cfg.mode,
+      intensity: cfg.intensity,
+      demonSeat: r.demonSeat,
+      pTrue: round2(r.pTrue),
+      suspects: ranked.slice(0, 5).map(x => ({ seat: x.seat, p: round2(x.p), evil: round2(r.evilBelief[x.seat]) })),
+      notes
+    };
+  }
+  ANALYSIS_CACHE.set(room, { stamp, value });
+  return value;
+}
+
+/**
+ * 给一个裁量点的所有合法候选打分并选出 AI 推荐。
+ * 候选字段：key, label, evidence?(私密信息内容), publicEvidence?(全场可见的后果), kills?, roleChanges?,
+ *          truthful(是否与魔典本体相符), cover(是否与掩护世界一致)。
+ * meta：seat 私密信息接收者；role 接收者的表面角色；highLeverage 高杠杆裁定；droisoned 接收者醉/毒。
+ * 返回按效用由高到低排序的候选（附 pGood、surprise、prob）与推荐 key。
+ */
+export function rankCandidates(room, candidates, meta = {}) {
+  const t0 = decisionProbe ? performance.now() : 0;
+  const cfg = normalizeStConfig(room.stConfig);
+  const target = gameTarget(room);
+  const ctx = makeContext(room);
+  const base = evaluate(ctx);
+  const st = KNOWLEDGE.storyteller || {};
+  const memo = new Map();
+  for (const c of candidates) {
+    const info = c.evidence && meta.seat != null ? { seat: meta.seat, role: meta.role || room.seats[meta.seat]?.role, ev: c.evidence } : null;
+    const hyp = { info, public: c.publicEvidence || [], kills: c.kills, roleChanges: c.roleChanges };
+    const key = JSON.stringify(hyp);
+    if (!memo.has(key)) memo.set(key, evaluate(ctx, hyp));
+    const r = memo.get(key);
+    c.pGood = round2(r.pGood);
+    c.pTrueAfter = r.pTrue;
+    c.execLeftAfter = r.execLeft;
+    // 假信息的"意外程度"：按公开信息，这条信息与多少可能世界相容（只算一致/不一致，不含折扣）。
+    c.surprise = c.evidence && c.truthful === false ? round2(surprise(ctx, c.evidence)) : 0;
+  }
+  const gap = target == null ? 0 : Math.abs(base.pGood - target);
+  const band = st.toleranceBand ?? 0.15;
+  const bw = st.bandWeight ?? 0.4;
+  const wBal = gap >= band ? 1 : bw + (1 - bw) * (gap / band);
+  // 悬念：还剩 2 次以上处决机会时，不希望一方提前"锁死"局面。只惩罚已经领先（相对目标）的一方继续锁死：
+  // 善良落后时锁定恶魔是翻盘，不该被压；否则这一项会系统性地偏向邪恶（自对局 13 人局约 −4 个百分点）。
+  // "彻底隐身"的下限相对均匀先验 1/(存活−1)：15 人局开局先验本来只有 0.07，7 人局是 0.17，用固定的 0.03 尺度不一致。
+  const aliveNow = base.alive.filter(Boolean).length;
+  const lockLow = st.lockLowRel != null ? st.lockLowRel / Math.max(1, aliveNow - 1) : st.lockLow ?? 0.03;
+  const suspense = c => {
+    if (c.execLeftAfter < 2) return 0;
+    const goodAhead = target == null || c.pGood >= target;
+    const hi = goodAhead ? Math.max(0, c.pTrueAfter - (st.lockHigh ?? 0.6)) : 0;
+    const lo = !goodAhead || target == null ? Math.max(0, lockLow - c.pTrueAfter) : 0;
+    return -(hi + lo);
+  };
+  // 送葬者/守鸦人的假角色：与别人自认的身份撞车会让双方当场对质，最容易露馅；
+  // 顺着恶魔的伪装说最自然；不在场的角色次之。真信息不受影响。
+  const naturalness = c => {
+    if (c.truthful !== false || c.evidence?.k !== 'reveal') return 0;
+    return (c.bluffMatch ? st.revealBluffBonus ?? 0 : 0) + (c.outOfPlay ? st.revealOutOfPlayBonus ?? 0 : 0) - (c.clash ? st.revealClashPenalty ?? 0 : 0);
+  };
+  const util = c => (target == null ? 0
+    : -wBal * Math.abs(c.pGood - target) + (st.suspenseWeight ?? 0) * suspense(c)
+      - (st.falseInfoPlausibility ?? 0) * c.surprise + (c.cover ? st.coverWorldBonus ?? 0 : 0) + naturalness(c));
+  const utils = candidates.map(util);
+  candidates.forEach((c, i) => { c.util = Math.round(utils[i] * 10000) / 10000; });
+  const explore = meta.highLeverage ? Math.max(st.highLeverageExplore ?? 0.2, nearestKey(st.explore, cfg.intensity) ?? 0.1) : null;
+  let { probs } = choose(candidates, utils, target == null ? null : cfg, { explore });
+  // 醉/毒玩家保留拿到真信息的最低概率，避免"信息怪 = 必中毒"。
+  const floor = st.droisonedTruthFloor ?? 0;
+  if (meta.droisoned && floor > 0 && target != null) {
+    const tMass = candidates.reduce((a, c, i) => a + (c.truthful ? probs[i] : 0), 0);
+    if (tMass > 0 && tMass < floor) {
+      probs = probs.map((p, i) => (candidates[i].truthful ? (p * floor) / tMass : (p * (1 - floor)) / (1 - tMass)));
+    }
+  }
+  candidates.forEach((c, i) => { c.prob = Math.round(probs[i] * 1000) / 1000; });
+  let r = ruleRand();
+  let chosen = candidates[candidates.length - 1];
+  for (let i = 0; i < candidates.length; i++) {
+    r -= probs[i];
+    if (r <= 0) { chosen = candidates[i]; break; }
+  }
+  const order = candidates.map((c, i) => [c, utils[i]]).sort((a, b) => b[1] - a[1]).map(x => x[0]);
+  const f = stateFeatures(room, room.seats.map(s => s.role), base.alive, base.demonSeat, base.pTrue, pendingInfoOf(room));
+  if (decisionProbe) decisionProbe({ ms: performance.now() - t0, candidates: candidates.length, players: room.seats.length });
+  return { recommended: chosen?.key ?? null, pBefore: round2(base.pGood), target, sorted: order, features: f.x || null };
+}
+
+let decisionProbe = null;
+/** 性能探针：每次裁定打分后回调 { ms, candidates, players }。只供基线报表测量单次裁定耗时；传 null 关闭。 */
+export function setDecisionProbe(fn) {
+  decisionProbe = typeof fn === 'function' ? fn : null;
+}
+
+/** 假信息的意外程度 = −ln(与它相容的世界所占的权重)，加 1% 底数避免无穷大。 */
+function surprise(ctx, ev) {
+  const { W, w, N, alive, deathKey, room } = ctx;
+  const tm = { day: room.day || 1, deathKey };
+  let z0 = 0;
+  let z1 = 0;
+  for (let j = 0; j < W.n; j++) {
+    if (!alive[W.demon[j]]) continue;
+    z0 += w[j];
+    if (consistent(ev, W.demon[j], W.mask[j], N, alive, tm)) z1 += w[j];
+  }
+  return z0 > 0 ? -Math.log((z1 + 0.01 * z0) / (1.01 * z0)) : 0;
+}

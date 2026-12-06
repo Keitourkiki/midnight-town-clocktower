@@ -142,7 +142,7 @@ docker run -d --name midnight-town -p 3000:3000 \
 | `POST /api/rooms` | 创建房间 `{ name, seatCount, fillBots, customCode, profileId }` |
 | `GET /api/rooms/:code` | 按令牌视角获取房间（请求头 `X-Player-Token`） |
 | `GET /api/rooms/:code/events` | SSE 实时推送，令牌同样放在 `X-Player-Token` 头里（浏览器端用 `fetch` 读取流，因为 `EventSource` 不能带请求头） |
-| `POST /api/rooms/:code` | 执行操作 `{ action, ... }`，动作列表见 `engine.mjs` 的 `applyAction` |
+| `POST /api/rooms/:code` | 执行操作 `{ action, ... }`，动作列表见 `rules/actions.mjs` 的 `applyAction` |
 | `GET /api/admin/stats` | 对局统计与大模型用量（`Authorization: Bearer <ADMIN_PASSWORD>`） |
 | `GET /api/admin/records` | 下载全部对局记录 JSONL |
 

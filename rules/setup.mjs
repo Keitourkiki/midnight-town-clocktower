@@ -1,0 +1,179 @@
+// 开局：配板、说书人审阅配板、发身份、邪恶阵营互认。
+
+import { describeSetup, planSetup, washerwomanStranded } from '../ai/setup.mjs';
+import { clockNow } from '../core/clock.mjs';
+import { pick, setupRand, shuffle } from '../core/random.mjs';
+import { KNOWLEDGE } from '../editions/tb/knowledge.mjs';
+import { ROLES, ROLE_GROUPS } from '../editions/tb/roles.mjs';
+import { isStandardSetup, mergeClientHistory, seatInfoOf } from './history.mjs';
+import { addLog, pushStLog } from './log.mjs';
+import { setupNight } from './night.mjs';
+import { resolvePreset } from './presets.mjs';
+import { roleAlign, roleName, roleTeam } from './registry.mjs';
+import { BOT_NAMES, findSeatByToken, isStorytellerToken } from './room.mjs';
+import { getApparentRole } from './seats.mjs';
+import { getBaseSetup } from './setup-counts.mjs';
+import { requireStoryteller } from './st-tools.mjs';
+
+function setupLabel(roles) {
+  return roles.map((r, i) => `${i + 1}${roleName(r)}`).join(' ');
+}
+
+export function startGameState(room, { playerToken, clientHistory }) {
+  const seatIdx = findSeatByToken(room, playerToken);
+  const isSt = isStorytellerToken(room, playerToken);
+  if (room.hostToken !== playerToken && !isSt && seatIdx !== 0) {
+    throw new Error('仅房主或说书人可以开启新对局');
+  }
+  mergeClientHistory(room, clientHistory, playerToken);
+
+  const N = room.seats.length;
+  room.seatCount = N;
+  room.seats.forEach((s, i) => {
+    if (s.occupantType === 'empty') {
+      s.occupantType = 'bot';
+      s.name = BOT_NAMES[i] || `旅人${i + 1}`;
+    }
+    Object.assign(s, {
+      ready: true, alive: true, ghostVote: true, role: null, drunkAs: null, masterSeat: null,
+      virginUsed: false, slayerUsed: false, slayerHit: false, nightDone: false, nightTargets: [], dayEndReady: false
+    });
+  });
+  Object.assign(room, {
+    review: null, winner: null, day: 0, poisoned: null, monkProtected: null, lastExecutedSeat: null,
+    nominated: [], nominators: [], voteState: null, onTheBlock: null, redHerring: null, bluffs: [], bluffKeys: [],
+    ledger: [], stLog: [], stPending: null, night: null, setupDraft: null, setupSummary: null, setupRoles: null,
+    forecasts: [], coverWorld: null, feedback: {}, recordId: null, poisonedBy: null, stPoison: null, joinRequests: [], midGameHost: false,
+    grimoireSeen: room.storyteller ? [room.storyteller.playerToken] : [],
+    seatHistory: Object.fromEntries(room.seats.filter(s => s.occupantType === 'human').map(s => [s.playerToken, s.index])),
+    startedAt: clockNow(),
+    stTargetJitter: Math.round(((setupRand() + setupRand() + setupRand() - 1.5) / 1.5) * (KNOWLEDGE.storyteller?.targetJitter ?? 0) * 1000) / 1000
+  });
+  delete room.coverWorlds;
+
+  const locks = room.allowPresets ? resolvePreset(room.code, N) : {};
+  room.presetLocks = Object.keys(locks).length;
+  const plan = planSetup({ seatInfo: seatInfoOf(room), locks, config: room.stConfig });
+  if (room.storyteller) {
+    room.phase = 'setup';
+    room.setupDraft = { ...plan, edited: false, ai: { roles: [...plan.roles], pGood: plan.pGood } };
+    addLog(room, `📖 说书人「${room.storyteller.name}」正在为 ${N} 人局分配身份，请稍候…`);
+    return room;
+  }
+  applySetupPlan(room, plan, 'AI');
+  return room;
+}
+
+function validateSetupDraft(room, d) {
+  const N = room.seats.length;
+  if (!Array.isArray(d.roles) || d.roles.length !== N) throw new Error('身份列表与座位数不一致');
+  const roles = d.roles.map(r => String(r));
+  if (roles.some(r => !ROLES[r])) throw new Error('存在未知角色');
+  if (new Set(roles).size !== N) throw new Error('同一角色不能分给两名玩家');
+  if (roles.filter(r => r === 'imp').length !== 1) throw new Error('场上需要恰好一名小恶魔');
+
+  const outTownsfolk = ROLE_GROUPS.townsfolk.filter(r => !roles.includes(r));
+  let drunkAs = null;
+  if (roles.includes('drunk')) {
+    drunkAs = outTownsfolk.includes(d.drunkAs) ? d.drunkAs : pick(outTownsfolk, setupRand) || null;
+  }
+  const goodSeats = roles.map((_, i) => i).filter(i => roleAlign(roles[i]) === 'good');
+  const rh = Number(d.redHerring);
+  const redHerring = goodSeats.includes(rh) ? rh : goodSeats.length ? pick(goodSeats, setupRand) : null;
+  const bluffOk = r => ROLES[r] && roleAlign(r) === 'good' && r !== 'drunk' && r !== drunkAs && !roles.includes(r);
+  const bluffKeys = [...new Set((Array.isArray(d.bluffKeys) ? d.bluffKeys : []).filter(bluffOk))].slice(0, 3);
+  for (const r of shuffle([...ROLE_GROUPS.townsfolk, ...ROLE_GROUPS.outsider], setupRand)) {
+    if (bluffKeys.length >= 3) break;
+    if (bluffOk(r) && !bluffKeys.includes(r)) bluffKeys.push(r);
+  }
+  return { roles, drunkAs, redHerring, bluffKeys };
+}
+
+export function storytellerSetupState(room, { playerToken, op, roles, drunkAs, redHerring, bluffKeys }) {
+  requireStoryteller(room, playerToken);
+  if (room.phase !== 'setup' || !room.setupDraft) throw new Error('当前不在发身份阶段');
+  if (op === 'regen') {
+    const plan = planSetup({ seatInfo: seatInfoOf(room), locks: room.allowPresets ? resolvePreset(room.code, room.seats.length) : {}, config: room.stConfig });
+    room.setupDraft = { ...plan, edited: false, ai: { roles: [...plan.roles], pGood: plan.pGood } };
+  } else if (op === 'update') {
+    const draft = validateSetupDraft(room, { roles, drunkAs, redHerring, bluffKeys });
+    const desc = describeSetup({ ...draft, seatInfo: seatInfoOf(room) });
+    if (!isStandardSetup(draft.roles)) {
+      const base = getBaseSetup(draft.roles.length);
+      const baron = draft.roles.includes('baron');
+      const want = `${base.townsfolk - (baron ? 2 : 0)} 镇民 / ${Math.min(4, base.outsider + (baron ? 2 : 0))} 外来者 / ${base.minion} 爪牙 / 1 恶魔`;
+      desc.notes = [`⚠ 非标准配比（标准应为 ${want}${baron ? '，含男爵 +2 外来者' : ''}）：允许开局，但胜率估算不再可靠，本局也不参与角色强度校准。`, ...(desc.notes || [])];
+    }
+    if (washerwomanStranded(draft.roles)) {
+      desc.notes = ['⚠ 洗衣妇是场上唯一的镇民、又没有间谍：健康的洗衣妇首夜没有任何合法信息可给。建议换掉洗衣妇或加入间谍。', ...(desc.notes || [])];
+    }
+    room.setupDraft = { ...room.setupDraft, ...draft, ...desc, edited: true };
+  } else if (op === 'confirm') {
+    applySetupPlan(room, room.setupDraft, room.setupDraft.edited ? '说书人' : '说书人（采纳 AI）');
+  } else {
+    throw new Error('未知的发身份操作');
+  }
+  room.updatedAt = clockNow();
+}
+
+export function applySetupPlan(room, plan, by) {
+  const N = room.seats.length;
+  room.seats.forEach((s, i) => {
+    s.role = plan.roles[i];
+    s.drunkAs = s.role === 'drunk' ? plan.drunkAs : null;
+  });
+  room.redHerring = plan.redHerring ?? null;
+  room.bluffKeys = [...(plan.bluffKeys || [])];
+  room.bluffs = room.bluffKeys.map(roleName);
+  room.setupSummary = {
+    pGood: plan.pGood, score: plan.score ?? null, notes: plan.notes || [], by,
+    drunkAs: plan.drunkAs ?? null, aiRoles: plan.ai?.roles || null, aiPGood: plan.ai?.pGood ?? null
+  };
+  room.setupRoles = [...plan.roles];
+  room.setupDraft = null;
+  pushStLog(room, {
+    title: '开局配板与发身份',
+    chosen: setupLabel(plan.roles),
+    recommended: plan.ai ? setupLabel(plan.ai.roles) : null,
+    followed: !plan.edited,
+    by,
+    pAfter: plan.pGood,
+    target: plan.target ?? null
+  });
+
+  room.day = 1;
+  room.phase = 'night';
+  const baseDist = getBaseSetup(N);
+  const humanCount = room.seats.filter(s => s.occupantType === 'human').length;
+  const stDesc = room.storyteller ? ` · 说书人「${room.storyteller.name}」主持` : ' · AI 说书人主持';
+  addLog(room, `═══ 钟声敲响，${N} 人局新故事开启（${humanCount} 真人 / ${N - humanCount} AI${stDesc} · 标准基准 ${baseDist.townsfolk}镇/${baseDist.outsider}外/${baseDist.minion}爪/${baseDist.demon}恶魔）═══`);
+  addLog(room, '第 1 夜降临。所有旅人请闭眼，查看右侧你的秘密身份与首夜指引。');
+  room.seats.forEach((s, i) => {
+    const r = ROLES[getApparentRole(s)];
+    addLog(room, `你的秘密身份是【${r[0]}】（${r[4] === 'evil' ? '邪恶阵营' : '善良阵营'} · ${r[1]}）。能力：${r[2]}`, { seat: i });
+  });
+  announceEvilTeam(room);
+  setupNight(room);
+}
+
+function announceEvilTeam(room) {
+  const N = room.seats.length;
+  const hasBaron = room.seats.some(s => s.role === 'baron');
+  const impIdx = room.seats.findIndex(s => s.role === 'imp');
+  const minionIdxs = room.seats.map((_, i) => i).filter(i => roleTeam(room.seats[i].role) === 'minion');
+  const baronNote = i => (hasBaron && room.seats[i].role === 'baron' ? '你的【男爵】能力已使场上额外增加了 2 名外来者！' : '');
+  if (impIdx === -1) return;
+  if (N >= 7) {
+    const minionText = minionIdxs.map(m => `${m + 1}号「${room.seats[m].name}」`).join('、');
+    addLog(room, `【恶魔首夜信息】你的爪牙同伴是：${minionText || '无'}。本局不在场的三个善良身份伪装：${room.bluffs.join('、')}。`, { seat: impIdx });
+    for (const mIdx of minionIdxs) {
+      const otherMinions = minionIdxs.filter(x => x !== mIdx).map(x => `${x + 1}号「${room.seats[x].name}」`);
+      addLog(room, `【爪牙首夜信息】你的恶魔（小恶魔）是 ${impIdx + 1} 号「${room.seats[impIdx].name}」${otherMinions.length ? `；其他爪牙同伴：${otherMinions.join('、')}` : ''}。${baronNote(mIdx)}`, { seat: mIdx });
+    }
+  } else {
+    addLog(room, `【弦月局规则】当前为 ${N} 人弦月局，恶魔与爪牙首夜互不认识，且恶魔不获得不在场伪装身份。`, { seat: impIdx });
+    for (const mIdx of minionIdxs) {
+      addLog(room, `【弦月局规则】当前为 ${N} 人弦月局，爪牙与恶魔首夜互不认识，请通过发言寻找同伴。${baronNote(mIdx)}`, { seat: mIdx });
+    }
+  }
+}

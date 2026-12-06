@@ -6,11 +6,11 @@ import { pick, ruleRand } from '../core/random.mjs';
 import { checkScarletWomanTakeover } from '../editions/tb/night.mjs';
 import { anonText, findCandidate, resolvePending } from './decision.mjs';
 import { addLog, pushStLog } from './log.mjs';
-import { checkNightComplete } from './night.mjs';
-import { roleAlign, roleDef, scriptGroups, scriptRoles } from './registry.mjs';
+import { checkNightComplete, onSeatDeath } from './night.mjs';
+import { editionOf, roleAlign, roleDef, scriptGroups, scriptRoles } from './registry.mjs';
 import { setStPoison } from './reminders.mjs';
 import { isStorytellerToken } from './room.mjs';
-import { alignOf, getApparentRole, getTrueRoleDisplayName, seatLabel } from './seats.mjs';
+import { alignOf, getApparentRole, getTrueRoleDisplayName, hasAbility, seatLabel } from './seats.mjs';
 import { checkWin } from './win.mjs';
 
 // ───────────────────────── 真人说书人操作 ─────────────────────────
@@ -81,6 +81,7 @@ export function storytellerToolState(room, { playerToken, tool, seat, text, role
       const aliveBefore = room.seats.filter(x => x.alive).length;
       s.alive = false;
       room.ledger.push({ t: 'death', day: room.day, seat: i, cause: 'st' });
+      onSeatDeath(room, i, 'st');
       addLog(room, `☠ 说书人宣布：${seatLabel(room, i)}死亡。`);
       if (s.role === 'imp') checkScarletWomanTakeover(room, aliveBefore);
       desc = `宣布 ${i + 1}号 死亡`;
@@ -108,7 +109,7 @@ export function storytellerToolState(room, { playerToken, tool, seat, text, role
     desc = `将 ${i + 1}号 身份改为 ${getTrueRoleDisplayName(s)}${notify ? '（已告知）' : ''}`;
   } else if (tool === 'skip_night') {
     if (room.phase !== 'night' || room.night) throw new Error('只有在夜晚等待玩家行动时可以跳过');
-    const waiting = room.seats.filter(x => x.alive && x.occupantType === 'human' && !x.nightDone);
+    const waiting = room.seats.filter(x => hasAbility(x) && x.occupantType === 'human' && !x.nightDone);
     waiting.forEach(x => {
       x.nightDone = true;
       x.nightTargets = [];
@@ -123,6 +124,8 @@ export function storytellerToolState(room, { playerToken, tool, seat, text, role
     if (align !== 'good' && align !== 'evil') throw new Error('请选择获胜阵营');
     room.winner = align === 'good' ? '善良阵营获胜（说书人裁定）' : '邪恶阵营获胜（说书人裁定）';
     desc = `裁定${align === 'good' ? '善良' : '邪恶'}阵营获胜`;
+  } else if (editionOf(room).stTools?.[tool]) {
+    desc = editionOf(room).stTools[tool](room, i, { text, role });
   } else {
     throw new Error('未知的魔典工具');
   }

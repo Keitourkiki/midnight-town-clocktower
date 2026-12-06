@@ -1,6 +1,6 @@
 // 座位相关的小工具：表面角色、持有的能力、阵营、显示名、存活邻座、编号文字。
 
-import { roleAlign, roleDef } from './registry.mjs';
+import { editionOf, roleAlign, roleDef } from './registry.mjs';
 
 export function getApparentRole(seat) {
   if (!seat) return null;
@@ -16,6 +16,25 @@ export function abilityOf(seat) {
   if (!seat) return null;
   return seat.ability ?? getApparentRole(seat);
 }
+
+/**
+ * 改变座位的角色（麻脸巫婆、理发师、舞蛇人、方古跳跃等）：同时清掉获得的能力，记下"从今晚起持有"，写入账本。
+ * align 不给时阵营不变（官方规则：变成别的角色不改变阵营，除非能力另有说明）。
+ */
+export function setCharacter(room, i, role, { align } = {}) {
+  const s = room.seats[i];
+  s.role = role;
+  s.drunkAs = null;
+  s.ability = null;
+  s.abilityFrom = room.day;
+  s.keepsAbility = false;
+  if (align) s.align = align;
+  room.ledger.push({ t: 'role', day: room.day, seat: i, role, align: s.align });
+  editionOf(room).onRoleChange?.(room, i);
+}
+
+/** 座位是否还持有能力：存活，或死后仍保留能力（被亡骨魔杀死的爪牙）。 */
+export const hasAbility = seat => Boolean(seat && (seat.alive || seat.keepsAbility));
 
 /** 座位的实际阵营。开局按角色的默认阵营写入 seat.align；旧版本房间没有这个字段时按角色推出。 */
 export function alignOf(room, i) {

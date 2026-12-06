@@ -3,17 +3,17 @@
 import { sampleCoverWorld } from '../ai/cover.mjs';
 import { pick, ruleRand } from '../core/random.mjs';
 import { roleAlign, roleName, roleTeam, scriptGroups, scriptRoles } from './registry.mjs';
-import { alignOf, getApparentRole } from './seats.mjs';
-import { isHealthy } from './status.mjs';
+import { abilityOf, alignOf, getApparentRole } from './seats.mjs';
+import { isDrunk, isHealthy } from './status.mjs';
 
 export const TAG_FALSE = '假信息（醉/毒）';
 export const TAG_TRUE_DROISONED = '真实（醉/毒也可给真）';
 
 export function infoDecision(room, idx, prefix, candidates, desc = '') {
   const s = room.seats[idx];
-  const app = getApparentRole(s);
+  const app = abilityOf(s);
   const healthy = isHealthy(room, idx);
-  const state = s.role === 'drunk' ? '（酒鬼，可给假信息或碰巧为真）' : healthy ? '' : '（今夜中毒）';
+  const state = s.role === 'drunk' ? '（酒鬼，可给假信息或碰巧为真）' : healthy ? '' : isDrunk(room, idx) ? '（醉酒）' : '（今夜中毒）';
   for (const c of candidates) if (room.bluffKeys?.includes(c.shownRole)) c.bluff = true;
   return {
     kind: 'info',

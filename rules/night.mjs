@@ -2,13 +2,13 @@
 
 import { clockNow } from '../core/clock.mjs';
 import { miscRand, pick, shuffle } from '../core/random.mjs';
-import { settleDecision } from './decision.mjs';
+import { resolvePending, settleDecision } from './decision.mjs';
 import { recordForecast } from './history.mjs';
 import { addLog } from './log.mjs';
 import { editionOf, getNightRequiredCount, nightOrder, roleDef, roleName } from './registry.mjs';
 import { expireReminders, setMaster } from './reminders.mjs';
 import { findSeatByToken } from './room.mjs';
-import { abilityOf } from './seats.mjs';
+import { abilityOf, hasAbility } from './seats.mjs';
 import { checkWin } from './win.mjs';
 
 // ───────────────────────── 夜晚：玩家行动 ─────────────────────────
@@ -16,29 +16,54 @@ import { checkWin } from './win.mjs';
 export function setupNight(room) {
   room.night = null;
   room.seats.forEach(s => {
-    s.nightDone = !s.alive;
+    s.nightDone = !hasAbility(s);
     s.nightTargets = [];
+    s.nightChars = [];
+    s.nightRole = null;
     s.dayEndReady = false;
   });
   room.seats.forEach((_, i) => botNightAct(room, i));
   checkNightComplete(room);
 }
 
+/**
+ * 某座位今夜的选择规格 { players, optional, notSelf, aliveOnly, characters: { count, pool } }；今夜不需要选择时为 null。
+ * 暗流涌动只有"选 n 名玩家"（角色的 targets）；梦殒春宵的角色可以给出 choice(room, i) 函数（选角色、可以不选、每局一次）。
+ */
+export function nightChoiceFor(room, i) {
+  const s = room.seats[i];
+  if (!s || !hasAbility(s)) return null;
+  const role = abilityOf(s);
+  const m = roleDef(role)?.night;
+  if (!m) return null;
+  if (typeof m.choice === 'function') return m.choice(room, i) || null;
+  const n = getNightRequiredCount(role, room.day);
+  return n ? { players: n, notSelf: Boolean(m.notSelf) } : null;
+}
+
+/** 规格里是否有暗流涌动之外的要求（视图只在这时下发 nightChoice，暗流涌动的视图保持不变）。 */
+export const isRichChoice = c => Boolean(c && (c.characters || c.optional || c.aliveOnly));
+
 export function botNightAct(room, i) {
   const s = room.seats[i];
-  if (!s.alive || s.occupantType !== 'bot' || s.nightDone) return;
+  if (!hasAbility(s) || s.occupantType !== 'bot' || s.nightDone) return;
   const role = abilityOf(s);
-  const need = getNightRequiredCount(role, room.day);
-  if (need === 0) {
+  const choice = nightChoiceFor(room, i);
+  if (!choice) {
     s.nightTargets = [];
   } else {
-    const t = editionOf(room).botTargets?.(room, i, role);
-    if (t) s.nightTargets = t;
+    const t = editionOf(room).botTargets?.(room, i, role, choice);
+    if (Array.isArray(t)) s.nightTargets = t;
+    else if (t) {
+      s.nightTargets = t.targets || [];
+      s.nightChars = t.characters || [];
+    }
   }
+  s.nightRole = role;
   s.nightDone = true;
 }
 
-export function submitNightActionState(room, { playerToken, targets = [] }) {
+export function submitNightActionState(room, { playerToken, targets = [], characters = [] }) {
   if (room.phase !== 'night') {
     throw new Error('当前不是夜晚阶段');
   }
@@ -46,7 +71,7 @@ export function submitNightActionState(room, { playerToken, targets = [] }) {
   const idx = findSeatByToken(room, playerToken);
   if (idx === -1) throw new Error('你尚未入座');
   const s = room.seats[idx];
-  if (!s.alive) {
+  if (!hasAbility(s)) {
     s.nightDone = true;
     checkNightComplete(room);
     return;
@@ -54,23 +79,41 @@ export function submitNightActionState(room, { playerToken, targets = [] }) {
 
   const N = room.seats.length;
   const role = abilityOf(s);
-  const need = getNightRequiredCount(role, room.day);
+  const choice = nightChoiceFor(room, idx);
+  const need = choice?.players || 0;
   const cleanTargets = Array.isArray(targets)
     ? [...new Set(targets.map(Number).filter(n => Number.isInteger(n) && n >= 0 && n < N))]
     : [];
+  const cleanChars = Array.isArray(characters) ? [...new Set(characters.map(String).filter(k => roleDef(k)))] : [];
+  const skipped = Boolean(choice?.optional) && !cleanTargets.length && !cleanChars.length;
 
-  if (cleanTargets.length !== need) {
-    throw new Error(need === 0 ? '无需选择目标，直接确认即可' : `请先在圆桌上选择 ${need} 名玩家`);
-  }
-  if (roleDef(role)?.night?.notSelf && cleanTargets[0] === idx) {
-    throw new Error(`【${roleName(role)}】必须选择除你自己以外的一名玩家`);
+  if (!skipped) {
+    if (cleanTargets.length !== need) {
+      throw new Error(need === 0 ? '无需选择目标，直接确认即可' : `请先在圆桌上选择 ${need} 名玩家`);
+    }
+    if (choice?.notSelf && cleanTargets.includes(idx)) {
+      throw new Error(`【${roleName(role)}】必须选择除你自己以外的一名玩家`);
+    }
+    if (choice?.aliveOnly && cleanTargets.some(t => !room.seats[t].alive)) {
+      throw new Error(`【${roleName(role)}】只能选择存活的玩家`);
+    }
+    if (choice?.characters) {
+      const pool = new Set(choice.characters.pool || []);
+      if (cleanChars.length !== (choice.characters.count || 1) || cleanChars.some(k => !pool.has(k))) {
+        throw new Error(`请为【${roleName(role)}】选择${choice.characters.label || '一个角色'}`);
+      }
+    } else if (cleanChars.length) {
+      throw new Error('今夜不需要选择角色');
+    }
   }
 
-  s.nightTargets = cleanTargets;
+  s.nightTargets = skipped ? [] : cleanTargets;
+  s.nightChars = skipped ? [] : cleanChars;
+  s.nightRole = role;
   s.nightDone = true;
   const ed = editionOf(room);
-  ed.onSubmit?.(room, idx, role, cleanTargets);
-  const note = ed.actionNote?.(room, idx, role, cleanTargets);
+  ed.onSubmit?.(room, idx, role, s.nightTargets);
+  const note = ed.actionNote?.(room, idx, role, s.nightTargets, s.nightChars);
   addLog(room, note || `第 ${room.day} 夜：你已确认闭眼，静候黎明钟声。`, { seat: idx, cue: note ? role : null });
 
   room.updatedAt = clockNow();
@@ -79,8 +122,9 @@ export function submitNightActionState(room, { playerToken, targets = [] }) {
 
 export function checkNightComplete(room) {
   if (room.phase !== 'night' || room.night) return;
-  const allDone = room.seats.every(s => !s.alive || s.occupantType !== 'human' || s.nightDone);
-  if (allDone) beginNightResolution(room);
+  const allDone = room.seats.every(s => !hasAbility(s) || s.occupantType !== 'human' || s.nightDone);
+  // 剧本可以让夜晚结算等一等（例如黄昏被处决的呆瓜还没公开选人）。
+  if (allDone && !editionOf(room).holdNight?.(room)) beginNightResolution(room);
 }
 
 function beginNightResolution(room) {
@@ -109,7 +153,9 @@ function beginNightResolution(room) {
   ed.onNightStart?.(room, room.night);
   for (const s of room.seats) {
     const app = abilityOf(s);
-    if (s.alive && s.nightTargets?.length) room.ledger.push({ t: 'act', day: room.day, seat: s.index, role: app, targets: [...s.nightTargets] });
+    if (hasAbility(s) && (s.nightTargets?.length || s.nightChars?.length)) {
+      room.ledger.push({ t: 'act', day: room.day, seat: s.index, role: app, targets: [...(s.nightTargets || [])], ...(s.nightChars?.length ? { chars: [...s.nightChars] } : {}) });
+    }
   }
   expireReminders(room, 'night'); // 上一夜投毒者的毒、僧侣的保护
   // 入夜时也记一次特征：只有这时"今夜待发的真人信息"不为 0，校准脚本才能学到这一项的系数。
@@ -125,7 +171,8 @@ export function nightPrivate(room, text, seat, cue = null) {
 
 // 今夜按这一步唤醒的座位：默认是存活且持有该能力的玩家，剧本可以覆盖（例如死在今夜才唤醒的守鸦人）。
 function nightStepSeats(room, step) {
-  const seats = room.seats.filter(s => s.alive && abilityOf(s) === step).map(s => s.index);
+  let seats = room.seats.filter(s => hasAbility(s) && abilityOf(s) === step).map(s => s.index);
+  if (room.day !== 1 && editionOf(room).startKnowing?.has(step)) seats = seats.filter(i => room.seats[i].abilityFrom === room.day);
   const custom = editionOf(room).wakeSeats?.[step];
   return custom ? custom(room, seats) : seats;
 }
@@ -160,13 +207,28 @@ export function runNightQueue(room) {
 
 export const WAKE_MS = 30000;
 
+// 同一名玩家一夜里可能因为不同的角色被唤醒两次（例如理发师死后被唤醒的恶魔，当晚又刚获得了别的能力），按"座位:角色"分开记。
+const wakeKey = (seat, role) => `${seat}:${role}`;
+
+/** 今夜某座位以某个角色被唤醒时做出的选择；还没唤醒过时为 undefined。 */
+export const wakeChoiceOf = (room, seat, role) => room.night?.wakeChoices?.[wakeKey(seat, role)];
+
 function recordWakeChoice(room, seat, role, targets) {
-  room.night.wakeChoices = { ...(room.night.wakeChoices || {}), [seat]: [...targets] };
+  room.night.wakeChoices = { ...(room.night.wakeChoices || {}), [wakeKey(seat, role)]: [...targets] };
   room.ledger.push({ t: 'act', day: room.day, seat, role, targets: [...targets], wake: true });
 }
 
+/** 唤醒时可以点选的座位：notSelf 不能选自己，aliveOnly 只能选存活的玩家，exclude 不能选的座位（例如另一个恶魔）。 */
+function wakePool(room, w, { forBot = false } = {}) {
+  const ex = new Set(w.exclude || []);
+  // 暗流涌动的守鸦人没有限制；AI 代选时沿用 v1 的"不选自己"。
+  const noSelf = w.notSelf || (forBot && !w.selfOk);
+  return room.seats.map(s => s.index).filter(i => !(noSelf && i === w.seat) && !(w.aliveOnly && !room.seats[i].alive) && !ex.has(i));
+}
+
 function autoWakeTargets(room, w) {
-  return shuffle(room.seats.map(s => s.index).filter(i => i !== w.seat), miscRand).slice(0, w.count);
+  if (w.optional && miscRand() < 0.5) return [];
+  return shuffle(wakePool(room, w, { forBot: true }), miscRand).slice(0, w.count);
 }
 
 function wakePlayer(room, w, stepKey) {
@@ -174,7 +236,11 @@ function wakePlayer(room, w, stepKey) {
     recordWakeChoice(room, w.seat, w.role, autoWakeTargets(room, w));
     return true;
   }
-  room.night.wake = { seat: w.seat, role: w.role, count: w.count, stepKey, deadline: clockNow() + WAKE_MS };
+  room.night.wake = {
+    seat: w.seat, role: w.role, count: w.count, optional: Boolean(w.optional), stepKey, deadline: clockNow() + WAKE_MS,
+    ...(w.notSelf ? { notSelf: true } : {}), ...(w.aliveOnly ? { aliveOnly: true } : {}), ...(w.selfOk ? { selfOk: true } : {}),
+    ...(w.exclude?.length ? { exclude: [...w.exclude] } : {})
+  };
   room.updatedAt = clockNow();
   return false;
 }
@@ -186,7 +252,11 @@ export function submitWakeChoiceState(room, { playerToken, targets = [] }) {
   if (!w || idx === -1 || idx !== w.seat) throw new Error('现在没有需要你做的夜间选择');
   const N = room.seats.length;
   const clean = Array.isArray(targets) ? [...new Set(targets.map(Number).filter(n => Number.isInteger(n) && n >= 0 && n < N))] : [];
-  if (clean.length !== w.count) throw new Error(`请先在圆桌上选择 ${w.count} 名玩家`);
+  if (clean.length !== w.count && !(w.optional && !clean.length)) throw new Error(`请先在圆桌上选择 ${w.count} 名玩家`);
+  const allowed = new Set(wakePool(room, w));
+  if (clean.some(x => !allowed.has(x))) {
+    throw new Error(w.notSelf && clean.includes(idx) ? '不能选择你自己' : w.aliveOnly && clean.some(x => !room.seats[x].alive) ? '只能选择存活的玩家' : '包含不能选择的玩家');
+  }
   room.night.wake = null;
   recordWakeChoice(room, idx, w.role, clean);
   runNightQueue(room);
@@ -206,14 +276,28 @@ export function resolveBotWake(room) {
 /** 下一个到点要处理的时刻（夜晚最短时长、唤醒超时）；没有时为 null。服务端与浏览器房主据此设定时器。 */
 export function nextTimerAt(room) {
   const n = room.night;
-  if (!n) return null;
-  if (n.wake) return n.wake.deadline;
-  if (n.awaitDawn) return n.holdUntil || 0;
-  return null;
+  const at = [
+    room.stPending?.awaiting === 'timer' ? room.stPending.readyAt : null,
+    n?.wake ? n.wake.deadline : null,
+    n?.awaitDawn ? n.holdUntil || 0 : null,
+    editionOf(room).timerAt?.(room) ?? null
+  ].filter(x => x != null);
+  return at.length ? Math.min(...at) : null;
 }
 
 /** 处理到点的事项；状态有变化时返回 true。 */
 export function runTimers(room) {
+  if (editionOf(room).runTimer?.(room)) {
+    room.updatedAt = clockNow();
+    return true;
+  }
+  // AI 说书人回复白天的私下请求（博学者、艺术家……）：统一延迟 4–8 秒，避免从回复快慢推断说书人是否"想了很久"。
+  const p = room.stPending;
+  if (p?.awaiting === 'timer' && clockNow() >= p.readyAt) {
+    resolvePending(room, p.recommended, null, 'AI');
+    room.updatedAt = clockNow();
+    return true;
+  }
   const n = room.night;
   if (!n) return false;
   if (n.wake) {
@@ -235,12 +319,19 @@ export function releaseDawn(room) {
   return true;
 }
 
-export function killAtNight(room, i) {
+/** by：造成死亡的座位（恶魔袭击时为恶魔），供剧本的死亡钩子判断（例如贤者"被恶魔杀死"）。 */
+export function killAtNight(room, i, by = null) {
   const s = room.seats[i];
   if (!s?.alive) return;
   s.alive = false;
   room.night?.deaths.push(i);
   room.ledger.push({ t: 'death', day: room.day, seat: i, cause: 'night' });
+  onSeatDeath(room, i, 'night', by);
+}
+
+/** 任何死亡之后调用：剧本的死亡钩子（心上人、理发师、呆瓜、贤者……）。暗流涌动没有。 */
+export function onSeatDeath(room, i, cause, by = null) {
+  editionOf(room).onDeath?.(room, i, cause, by);
 }
 
 function finishDawn(room) {
@@ -258,6 +349,7 @@ function finishDawn(room) {
     addLog(room, `☀ 第 ${room.day} 天黎明到来，昨夜无人死亡！`);
   }
 
+  editionOf(room).onDawn?.(room);
   room.phase = 'day';
   room.nominated = [];
   room.nominators = [];
@@ -275,7 +367,7 @@ function finishDawn(room) {
   const aliveBots = room.seats.filter(s => s.alive && s.occupantType === 'bot');
   if (aliveBots.length > 0) {
     const speaker = pick(aliveBots, miscRand);
-    const lines = [
+    const lines = editionOf(room).botLines || [
       '大家可以把首夜或昨晚的线索对一下，留意场上是否有男爵或酒鬼。',
       '先听听有信息位的玩家怎么说，注意投毒者或陌客可能干扰信息。',
       '今天我们可以积极提名试探票型，如果有贞洁者或猎手也可以找机会验证。',

@@ -9,11 +9,17 @@
 //     的 #h= 片段预先得知），之后指纹不符的快照一律拒收，防止有人伪造公开状态。
 // 需要 WebCrypto（HTTPS、localhost 或直接打开本地文件）。
 
-import { ROLES, poisonedSeat } from './core.mjs';
+import { poisonedSeat } from './core.mjs';
 import {
   getApparentRole, getNightRequiredCount, buildNightPromptForRole, buildStorytellerView, publicLogFields, randomCode, isGamePrivateLog, wakePrompt,
-  redHerringSeat, stPoisonSeat, protectedSeat, masterOf
+  redHerringSeat, stPoisonSeat, protectedSeat, masterOf, editionViewerExtras, grimoireReminders, roleDef, editionOf, DEFAULT_EDITION, hasAbility
 } from './engine.mjs';
+
+// 角色的 [名称, 类别名, 能力, 图标, 默认阵营]（与 ROLES 的格式相同，包含所有剧本的角色）。
+const roleMetaOf = k => {
+  const d = k ? roleDef(k) : null;
+  return d ? [d.name, d.teamName, d.ability, d.icon, d.align] : null;
+};
 
 const SNAPSHOT_VERSION = 7;
 const COMMAND_MAX_AGE_MS = 120000;
@@ -220,10 +226,14 @@ export async function createCloudSnapshot(room) {
   const frozen = room.night?.aliveAtStart;
 
   const night = room.phase === 'night';
+  const tb = editionOf(room).id === DEFAULT_EDITION;
   const mineOf = (s, i) => {
     const appRole = getApparentRole(s);
     const tok = s.playerToken;
+    // 暗流涌动之外的剧本：本人的额外字段（夜间选择规格、呆瓜选人、疯狂要求、白天能力……），与服务端视图的 viewer 相同。
+    const x = editionViewerExtras(room, i);
     return JSON.stringify({
+      ...(x ? { x } : {}),
       role: appRole || null,
       masterSeat: masterOf(room, i),
       nightTargets: s.nightTargets || [],
@@ -264,6 +274,7 @@ export async function createCloudSnapshot(room) {
   const body = {
     v: SNAPSHOT_VERSION,
     code: room.code,
+    ...(tb ? {} : { edition: { id: editionOf(room).id, name: editionOf(room).name } }),
     seatCount: room.seats.length,
     hostFp,
     hostKeys: { ecdh: pubOnly(keys.ecdh.pub), sign: pubOnly(keys.sign.pub) },
@@ -276,7 +287,11 @@ export async function createCloudSnapshot(room) {
           monkProtected: protectedSeat(room),
           bluffs: room.bluffs || [],
           view: buildStorytellerView(room),
-          seats: room.seats.map(s => ({ role: s.role, drunkAs: s.drunkAs || null, masterSeat: masterOf(room, s.index), nightTargets: s.nightTargets || [], alive: s.alive, nightDone: Boolean(s.nightDone) })),
+          seats: room.seats.map(s => ({
+            role: s.role, drunkAs: s.drunkAs || null, masterSeat: masterOf(room, s.index), nightTargets: s.nightTargets || [], alive: s.alive, nightDone: Boolean(s.nightDone),
+            ...(tb ? {} : { align: s.align ?? null, ability: s.ability || null, nightChars: s.nightChars || [], keepsAbility: Boolean(s.keepsAbility) })
+          })),
+          ...(tb ? {} : { reminders: grimoireReminders(room) }),
           logs: room.logs.filter(l => !isPublicLog(l)).slice(-90).map(logEntry)
         }), stToken)
       : '',
@@ -284,7 +299,7 @@ export async function createCloudSnapshot(room) {
     phase: room.phase,
     day: room.day,
     resolving: Boolean(room.night),
-    nightPending: night && !room.night ? room.seats.filter(s => s.alive && s.occupantType === 'human' && !s.nightDone).length : 0,
+    nightPending: night && !room.night ? room.seats.filter(s => hasAbility(s) && s.occupantType === 'human' && !s.nightDone).length : 0,
     presetLocks: room.presetLocks || 0,
     // 只放令牌指纹：申请接管的人、看过魔典的人能在自己的界面上看到对应提示。
     pendingFps: await Promise.all((room.joinRequests || []).map(r => tokenFingerprint(r.token))),
@@ -329,7 +344,10 @@ export async function decodeCloudSnapshotForViewer(snap, viewerToken, pin = '') 
     let nightTargets = [];
     let alive = s.alive;
     let nightDone = s.nightDone;
+    let extra = {};
     if (isStoryteller && grimoire?.seats?.[i]) {
+      const g = grimoire.seats[i];
+      extra = { ...(g.ability ? { ability: g.ability } : {}), ...(g.nightChars?.length ? { nightChars: g.nightChars } : {}), ...(g.keepsAbility ? { keepsAbility: true } : {}) };
       roleKey = grimoire.seats[i].role || roleKey;
       drunkAs = grimoire.seats[i].drunkAs || drunkAs;
       masterSeat = grimoire.seats[i].masterSeat ?? null;
@@ -342,16 +360,18 @@ export async function decodeCloudSnapshotForViewer(snap, viewerToken, pin = '') 
       nightTargets = mine.nightTargets || [];
       if (typeof mine.nightDone === 'boolean' && nightDone == null) nightDone = mine.nightDone;
     }
-    const roleMeta = roleKey && ROLES[roleKey] ? ROLES[roleKey] : null;
-    const roleName = (revealAll || isStoryteller) && roleKey === 'drunk' && drunkAs && ROLES[drunkAs]
-      ? `酒鬼(以为是${ROLES[drunkAs][0]})`
+    const roleMeta = roleMetaOf(roleKey);
+    const roleName = (revealAll || isStoryteller) && roleKey === 'drunk' && drunkAs && roleMetaOf(drunkAs)
+      ? `酒鬼(以为是${roleMetaOf(drunkAs)[0]})`
       : roleMeta ? roleMeta[0] : null;
+    // 梦殒春宵里阵营会变（舞蛇人、方古跳跃）：说书人按魔典、本人按自己的包，其余按角色的默认阵营。
+    const align = isStoryteller && grimoire?.seats?.[i]?.align ? grimoire.seats[i].align : i === mySeat && mine?.x?.align ? mine.x.align : roleMeta ? roleMeta[4] : null;
     return {
       index: i, name: s.name, occupantType: s.occupantType, isHostSeat: s.isHostSeat, isMe: i === mySeat,
       ready: s.ready, alive, ghostVote: s.ghostVote, nightDone, dayEndReady: s.dayEndReady,
       slayerUsed: Boolean(s.slayerUsed), masterSeat, role: roleKey, roleName,
       roleTeam: roleMeta ? roleMeta[1] : null, roleDesc: roleMeta ? roleMeta[2] : null,
-      roleSymbol: roleMeta ? roleMeta[3] : null, roleAlign: roleMeta ? roleMeta[4] : null, nightTargets
+      roleSymbol: roleMeta ? roleMeta[3] : null, roleAlign: roleMeta ? align : null, nightTargets, ...extra
     };
   });
 
@@ -365,11 +385,12 @@ export async function decodeCloudSnapshotForViewer(snap, viewerToken, pin = '') 
   let myNightPrompt = '';
   if (snap.phase === 'night') {
     if (isStoryteller) myNightPrompt = buildNightPromptForRole(null, snap.day, true, false, true, Boolean(snap.resolving));
-    else if (mySeat !== -1) myNightPrompt = mine?.wake ? wakePrompt({ edition: snap.edition }, mine.wake) : buildNightPromptForRole(mine?.role || null, snap.day, seats[mySeat].alive, seats[mySeat].nightDone, false, Boolean(snap.resolving));
+    else if (mySeat !== -1) myNightPrompt = mine?.wake ? wakePrompt({ edition: snap.edition?.id }, mine.wake) : buildNightPromptForRole(mine?.role || null, snap.day, seats[mySeat].alive, seats[mySeat].nightDone, false, Boolean(snap.resolving));
   }
 
   return {
     code: snap.code,
+    ...(snap.edition ? { edition: snap.edition } : {}),
     seatCount: snap.seatCount || seats.length,
     phase: snap.phase,
     day: snap.day,
@@ -377,7 +398,7 @@ export async function decodeCloudSnapshotForViewer(snap, viewerToken, pin = '') 
     hostKeyFp,
     storyteller: snap.storyteller ? { name: snap.storyteller.name, isMe: isStoryteller, isHost: Boolean(snap.storyteller.isHost) } : null,
     grimoire: isStoryteller && grimoire
-      ? { redHerring: grimoire.redHerring, poisoned: grimoire.poisoned, stPoison: grimoire.stPoison ?? null, monkProtected: grimoire.monkProtected, bluffs: grimoire.bluffs || [] }
+      ? { redHerring: grimoire.redHerring, poisoned: grimoire.poisoned, stPoison: grimoire.stPoison ?? null, monkProtected: grimoire.monkProtected, bluffs: grimoire.bluffs || [], ...(grimoire.reminders ? { reminders: grimoire.reminders } : {}) }
       : null,
     seats,
     logs,
@@ -399,7 +420,8 @@ export async function decodeCloudSnapshotForViewer(snap, viewerToken, pin = '') 
       joinPending: Boolean(myFp && mySeat === -1 && (snap.pendingFps || []).includes(myFp)),
       nightPending: snap.nightPending || 0,
       receivedInfo: mine?.receivedInfo ?? null,
-      watchOnly: Boolean(myFp && !isStoryteller && (snap.watchFps || []).includes(myFp))
+      watchOnly: Boolean(myFp && !isStoryteller && (snap.watchFps || []).includes(myFp)),
+      ...(mine?.x || {})
     }
   };
 }

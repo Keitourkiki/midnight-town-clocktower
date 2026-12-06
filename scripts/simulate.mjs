@@ -8,9 +8,9 @@
 //   只改了裁定逻辑时，开局配板和模拟玩家的选择仍然与旧版本逐局对得上。
 
 import { pathToFileURL } from 'node:url';
-import { createRoomState, applyAction, getApparentRole, getNightRequiredCount, releaseDawn } from '../engine.mjs';
+import { createRoomState, applyAction, getApparentRole, getNightRequiredCount, releaseDawn, runTimers, hasAbility, nightChoiceFor, isRichChoice, reminders } from '../engine.mjs';
 import { publicDemonBelief, analyzeRoom, setupScale } from '../storyteller.mjs';
-import { roleAlign, pick, shuffle, setRandomSource, setRandomStreams, seededRandom, cryptoRand } from '../core.mjs';
+import { roleAlign, roleTeam, pick, shuffle, setRandomSource, setRandomStreams, seededRandom, cryptoRand } from '../core.mjs';
 import { beliefFromLedger } from '../ai/evaluate.mjs';
 import { sourceParams } from '../ai/evidence.mjs';
 
@@ -98,10 +98,53 @@ function nightTargets(room, i, need) {
   return [apick(othersAlive.length ? othersAlive : everyoneElse)];
 }
 
+/** 梦殒春宵的夜间选择（选角色、可以不选、只能选存活的人）：随机合法选择。 */
+function richNightChoice(room, i, c) {
+  const N = room.seats.length;
+  if (c.optional && agentRand() < 0.5) return { targets: [], characters: [] };
+  let pool = [...Array(N).keys()];
+  if (c.notSelf) pool = pool.filter(x => x !== i);
+  if (c.aliveOnly) pool = pool.filter(x => room.seats[x].alive);
+  const targets = shuffle(pool, agentRand).slice(0, c.players || 0);
+  const characters = c.characters ? [apick(c.characters.pool)] : [];
+  return { targets, characters };
+}
+
+/** 梦殒春宵的白天：被要求疯狂的人声明、偶尔举报；博学者拜访；杂耍艺人首日猜测；艺术家提一个结构化问题；呆瓜选人。 */
+function playSnvDay(room) {
+  const alive = room.seats.filter(s => s.alive).map(s => s.index);
+  for (const r of reminders(room).filter(x => x.key === 'mad' && x.day === room.day)) {
+    if (room.seats[r.seat]?.alive && agentRand() < 0.8) try { applyAction(room, 'declare', { role: r.role }, tok(r.seat)); } catch {}
+  }
+  if (agentRand() < 0.3 && alive.length > 1) try { applyAction(room, 'report', { targetSeat: apick(alive.slice(1)) }, tok(alive[0])); } catch {}
+  for (const s of room.seats) {
+    if (!s.alive || s.occupantType !== 'human') continue;
+    const role = s.ability ?? s.role;
+    try {
+      if (role === 'savant' && agentRand() < 0.7) applyAction(room, 'day_ability', { ability: 'savant' }, tok(s.index));
+      if (role === 'juggler' && room.day === (s.abilityFrom || 1)) {
+        const guesses = shuffle(alive.filter(x => x !== s.index), agentRand).slice(0, 3).map(x => ({ seat: x, role: agentRand() < 0.5 ? room.seats[x].role : apick(Object.keys(room.seats.reduce((m, y) => ({ ...m, [y.role]: 1 }), {}))) }));
+        applyAction(room, 'day_ability', { ability: 'juggler', guesses }, tok(s.index));
+      }
+      if (role === 'artist' && agentRand() < 0.4) applyAction(room, 'day_ability', { ability: 'artist', question: { k: 'align_is', seat: apick(alive), align: 'evil' } }, tok(s.index));
+    } catch {}
+  }
+  if (room.klutzPending) {
+    const k = room.klutzPending.seat;
+    const opts = alive.filter(x => x !== k);
+    if (opts.length) try { applyAction(room, 'day_ability', { ability: 'klutz', targetSeat: apick(opts) }, tok(k)); } catch {}
+  }
+}
+
 function wakeTargets(room, w) {
+  if (w.optional && agentRand() < 0.4) return [];
   const bel = agentBelief(room, w.seat);
-  const others = room.seats.filter(s => s.alive && s.index !== w.seat).map(s => s.index);
-  const pool = others.length ? others : room.seats.map(s => s.index);
+  // 唤醒的限制（梦殒春宵）：不能选自己、只能选存活、不能选的座位（理发师：另一个恶魔）。
+  const ex = new Set(w.exclude || []);
+  const legal = room.seats.map(s => s.index).filter(i => !(w.notSelf && i === w.seat) && !(w.aliveOnly && !room.seats[i].alive) && !ex.has(i));
+  const others = legal.filter(i => room.seats[i].alive && i !== w.seat);
+  const pool = others.length >= w.count ? others : legal;
+  if (w.count > 1) return shuffle(pool, agentRand).slice(0, w.count);
   return [...pool].sort((a, b) => bel[b] - bel[a]).slice(0, w.count);
 }
 
@@ -162,9 +205,16 @@ function playDay(room) {
 
 function castVotes(room, target, confident, A) {
   const targetGood = roleAlign(room.seats[target].role) === 'good';
+  // 梦殒春宵：恶魔已经不在了、只是镜像双子挡着善良获胜时，善良玩家每次都赞成（总要处决掉一名双子）。
+  // 打到第 10 天还没结束（恶魔一直醉/毒、杀不了人）时同样每次都赞成，免得模拟陷入僵局。
+  const noDemon = !room.seats.some(s => s.alive && roleTeam(s.role) === 'demon') || (room.edition && room.edition !== 'tb' && room.day >= 10);
   for (const s of shuffle(room.seats, agentRand)) {
     if (room.phase !== 'vote') break;
     if (!s.alive && !s.ghostVote) continue;
+    if (noDemon && roleAlign(s.role) !== 'evil') {
+      try { applyAction(room, 'vote', { yes: true }, tok(s.index)); } catch {}
+      continue;
+    }
     // v2：每名善良玩家按自己的信念决定是否赞成：比"在其余存活玩家里平均分配"明显更可疑就赞成；只剩 5 人时总是赞成
     // （信息少的玩家也知道不处决就会被慢慢屠城）。
     const sure = AGENTS === 'v2' && roleAlign(s.role) !== 'evil' ? agentBelief(room, s.index)[target] > 1.2 / Math.max(1, A - 1) || A <= 5 : confident;
@@ -178,10 +228,11 @@ function castVotes(room, target, confident, A) {
   }
 }
 
-export function playGame({ players = 7, mode = 'balanced', intensity = 0.7, storyteller = false, onDay = null, code = 'SIM', agents = 'v1' } = {}) {
+export function playGame({ players = 7, mode = 'balanced', intensity = 0.7, storyteller = false, onDay = null, code = 'SIM', agents = 'v1', edition = 'tb' } = {}) {
   AGENTS = agents || 'v1';
   const room = createRoomState({ code, hostName: 'p0', hostToken: tok(0), fillBots: false, seatCount: players });
   for (let i = 1; i < players; i++) applyAction(room, 'join', { name: `p${i}`, preferredSeat: i }, tok(i));
+  if (edition !== 'tb') applyAction(room, 'set_edition', { edition }, tok(0));
   if (storyteller) applyAction(room, 'claim_storyteller', { name: 'ST' }, 'sim_st');
   applyAction(room, 'st_config', { mode, intensity }, tok(0));
   applyAction(room, 'start', {}, tok(0));
@@ -198,8 +249,13 @@ export function playRoom(room, { onDay = null } = {}) {
   const forecasts = [];
   let guard = 0;
   while (room.phase !== 'end' && guard++ < 400) {
+    if (room.stPending?.awaiting === 'timer') {
+      room.stPending.readyAt = 0;
+      runTimers(room);
+      continue;
+    }
     if (room.phase === 'night') {
-      // 守鸦人夜里死亡后被唤醒：查验公开信念最高的存活玩家。
+      // 夜里被单独唤醒（守鸦人、理发师死后的恶魔、刚获得能力的人）：选公开信念最高的玩家。
       if (room.night?.wake) {
         applyAction(room, 'night_wake', { targets: wakeTargets(room, room.night.wake) }, tok(room.night.wake.seat));
         continue;
@@ -214,12 +270,25 @@ export function playRoom(room, { onDay = null } = {}) {
         applyAction(room, 'st_decide', { key: room.stPending.recommended }, 'sim_st');
         continue;
       }
-      const s = room.seats.find(x => x.alive && !x.nightDone && x.occupantType === 'human');
+      // 黄昏被处决的呆瓜还没公开选人：夜晚结算等他。
+      if (room.klutzPending && !room.night) {
+        const k = room.klutzPending.seat;
+        const opts = room.seats.filter(x => x.alive && x.index !== k).map(x => x.index);
+        applyAction(room, 'day_ability', { ability: 'klutz', targetSeat: apick(opts) }, tok(k));
+        continue;
+      }
+      const s = room.seats.find(x => hasAbility(x) && !x.nightDone && x.occupantType === 'human');
       if (!s) throw new Error(`夜晚卡住：day ${room.day}`);
-      applyAction(room, 'night_action', { targets: nightTargets(room, s.index, getNightRequiredCount(getApparentRole(s), room.day)) }, tok(s.index));
+      const choice = nightChoiceFor(room, s.index);
+      applyAction(room, 'night_action', isRichChoice(choice) ? richNightChoice(room, s.index, choice) : { targets: nightTargets(room, s.index, choice?.players || 0) }, tok(s.index));
     } else if (room.phase === 'day') {
+      if (room.stPending && !room.stPending.stepKey) {
+        applyAction(room, 'st_decide', { key: room.stPending.recommended }, 'sim_st');
+        continue;
+      }
       forecasts.push({ day: room.day, p: analyzeRoom(room).pGood });
       onDay?.(room);
+      if (room.edition !== 'tb' && room.phase === 'day') playSnvDay(room);
       if (room.phase === 'day') playDay(room);
       if (room.phase === 'vote') applyAction(room, 'advance', { force: true }, tok(0));
       if (room.phase === 'day') applyAction(room, 'advance', { force: true }, tok(0));

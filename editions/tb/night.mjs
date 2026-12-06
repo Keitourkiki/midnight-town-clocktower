@@ -6,7 +6,7 @@ import {
   chefDecision, empathDecision, fortuneDecision, pairInfoDecision, ravenkeeperDecision, undertakerDecision
 } from './info.mjs';
 import { addLog } from '../../rules/log.mjs';
-import { killAtNight, nightPrivate } from '../../rules/night.mjs';
+import { killAtNight, nightPrivate, wakeChoiceOf } from '../../rules/night.mjs';
 import { roleName, roleTeam } from '../../rules/registry.mjs';
 import { protectedSeat, setMaster, setMonkProtection, setPoisonerPoison } from '../../rules/reminders.mjs';
 import { abilityOf, alignOf } from '../../rules/seats.mjs';
@@ -213,7 +213,7 @@ export const NIGHT_STEPS = {
   imp: impDecision,
   // 官方流程：守鸦人在夜里死亡后被唤醒，再选择一名玩家（见 rules/night.mjs 的唤醒）。
   ravenkeeper(room, idx) {
-    const choice = room.night.wakeChoices?.[idx];
+    const choice = wakeChoiceOf(room, idx, 'ravenkeeper');
     if (!choice) return { kind: 'wake', seat: idx, role: 'ravenkeeper', count: 1 };
     return ravenkeeperDecision(room, idx, choice[0]);
   },

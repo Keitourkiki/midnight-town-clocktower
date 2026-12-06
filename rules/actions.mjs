@@ -1,7 +1,9 @@
 // 玩家操作的统一入口：按 type 分发到各阶段的状态函数。
 
 import { sendChatState, sendWhisperState } from './chat.mjs';
-import { advanceDayState, castVoteState, nominateState, slayerShotState } from './day.mjs';
+import {
+  advanceDayState, castVoteState, dayAbilityState, declareState, nominateState, reportState, setEditionState, slayerShotState
+} from './day.mjs';
 import { submitFeedbackState } from './history.mjs';
 import { submitNightActionState, submitWakeChoiceState } from './night.mjs';
 import {
@@ -29,7 +31,7 @@ export function applyAction(room, action, b = {}, playerToken) {
     vote: castVoteState, advance: advanceDayState, chat: sendChatState, whisper: sendWhisperState,
     st_config: setStorytellerConfigState, st_setup: storytellerSetupState, st_decide: storytellerDecideState,
     st_auto: storytellerAutoState, st_tool: storytellerToolState, feedback: submitFeedbackState,
-    join_request: hostJoinRequestState
+    join_request: hostJoinRequestState, set_edition: setEditionState, day_ability: dayAbilityState, declare: declareState, report: reportState
   }[action];
   if (!fn) throw new Error(`未知操作: ${action}`);
   if (action === 'join') p.preferredSeat = b.preferredSeat;

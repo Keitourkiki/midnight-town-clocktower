@@ -5,7 +5,7 @@ import { analyzeRoom } from '../ai/policy.mjs';
 import { WIN_FEATURES } from '../ai/winmodel.mjs';
 import { clockNow } from '../core/clock.mjs';
 import { KNOWLEDGE } from '../editions/tb/knowledge.mjs';
-import { roleAlign, roleDef, roleTeam } from './registry.mjs';
+import { editionOf, roleAlign, roleDef, roleTeam } from './registry.mjs';
 import { redHerringSeat } from './reminders.mjs';
 import { findSeatByToken, isStorytellerToken } from './room.mjs';
 import { alignOf } from './seats.mjs';
@@ -88,7 +88,9 @@ export function scrubNames(value) {
 }
 
 /** 当前配板是否符合官方配比（说书人手动改出的非标准配板不参与角色强度校准）。 */
-export function isStandardSetup(roles) {
+export function isStandardSetup(roles, room = null) {
+  const custom = room && editionOf(room).isStandardSetup;
+  if (custom) return custom(roles);
   const N = roles.length;
   const base = getBaseSetup(N);
   const std = roles.includes('baron') ? { ...base, townsfolk: base.townsfolk - 2, outsider: base.outsider + 2 } : base;
@@ -119,7 +121,7 @@ export function buildGameRecord(room) {
     humanStoryteller: Boolean(room.storyteller),
     advisor: room.advisor || null,
     presetLocks: room.presetLocks || 0,
-    standardSetup: isStandardSetup(roles),
+    standardSetup: isStandardSetup(roles, room),
     seats: room.seats.map((s, i) => ({
       seat: i,
       human: s.occupantType === 'human',

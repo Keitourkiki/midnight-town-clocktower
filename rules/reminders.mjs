@@ -1,11 +1,13 @@
 // 提醒标记（魔典上的 reminder token）：中毒、僧侣保护、红鲱鱼、管家主人等附着在座位上的状态。
 //
 // room.reminders = [{ key, seat, by, source, until }]
-//   key    标记种类：'poisoned' | 'protected' | 'red_herring' | 'master'（后续剧本再加 'drunk'、'mad' 等）
+//   key    标记种类：'poisoned' | 'protected' | 'red_herring' | 'master' | 'drunk' | 'cursed' | 'mad' | 'twin' | 'used' | 'abnormal'…
 //   seat   标记放在哪个座位上
 //   by     施加者的座位（没有时为 null）
 //   source 来源：施加者的角色，或 'st'（说书人用魔典工具手动设置）
 //   until  何时自动移除：'night' = 下一个夜晚开始结算时；null = 一直保留，直到被替换或手动清除
+//   while  何时生效：'always' = 一直生效；缺省 = 施加者存活并且仍持有来源角色的能力（投毒者的毒、亡骨魔的毒、哲学家造成的醉酒）
+//   其他字段按种类附带，例如 mad 的 role（要"疯狂"证明的角色）
 //
 // 旧版本房间把这些状态存在 room.poisoned / poisonedBy / stPoison / monkProtected / redHerring 与座位的 masterSeat 上，
 // 第一次读取时原地迁移过来（视图、对局记录、云快照里的字段名和取值不变）。
@@ -33,8 +35,8 @@ export function reminders(room) {
   return room.reminders;
 }
 
-export function addReminder(room, { key, seat, by = null, source = null, until = null }) {
-  reminders(room).push({ key, seat, by, source, until });
+export function addReminder(room, { key, seat, by = null, source = null, until = null, ...extra }) {
+  reminders(room).push({ key, seat, by, source, until, ...extra });
 }
 
 export function clearReminders(room, pred) {
@@ -55,9 +57,11 @@ const first = (room, pred) => reminders(room).find(pred) || null;
  * roles 可传入假设的角色数组（AI 推演角色变化时用），生死始终按房间当前状态。
  */
 export function reminderActive(room, r, roles = null) {
-  if (r.source !== 'poisoner' || r.by == null) return true;
+  if (r.while === 'always' || r.source === 'st' || r.by == null) return true;
   const s = room.seats[r.by];
-  return Boolean(s?.alive && (roles ? roles[r.by] : s.role) === 'poisoner');
+  if (r.source === 'poisoner') return Boolean(s?.alive && (roles ? roles[r.by] : s.role) === 'poisoner');
+  // 其他来源：施加者存活（或死后仍保留能力，例如被亡骨魔杀死的爪牙）并且仍持有来源角色的能力（失去能力时持续效果随之结束）。
+  return Boolean((s?.alive || s?.keepsAbility) && (roles ? roles[r.by] : s.ability ?? s.role) === r.source);
 }
 
 /** 投毒者的毒当前落在哪个座位（失效或没有时为 null）。 */
@@ -90,6 +94,16 @@ export function setStPoison(room, seat) {
 /** 某座位此刻是否中毒（roles 见 reminderActive）。 */
 export function poisonedIn(room, i, roles = null) {
   return reminders(room).some(r => r.key === 'poisoned' && r.seat === i && reminderActive(room, r, roles));
+}
+
+/** 某座位是否因提醒标记而醉酒（心上人、哲学家造成的醉酒）。酒鬼角色本身的醉酒见 rules/status.mjs。 */
+export function drunkIn(room, i, roles = null) {
+  return reminders(room).some(r => r.key === 'drunk' && r.seat === i && reminderActive(room, r, roles));
+}
+
+/** 某座位身上某种标记（第一枚）；没有时为 null。 */
+export function reminderOn(room, key, seat) {
+  return first(room, x => x.key === key && x.seat === seat);
 }
 
 // ── 保护、红鲱鱼、管家主人 ──

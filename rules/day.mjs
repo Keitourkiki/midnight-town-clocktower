@@ -2,12 +2,12 @@
 
 import { clockNow } from '../core/clock.mjs';
 import { checkScarletWomanTakeover } from '../editions/tb/night.mjs';
-import { instantRuling } from './decision.mjs';
+import { flushDayDecisions, instantRuling } from './decision.mjs';
 import { recordForecast } from './history.mjs';
 import { addLog } from './log.mjs';
-import { setupNight } from './night.mjs';
+import { onSeatDeath, setupNight } from './night.mjs';
 import { miscChance } from './random.mjs';
-import { roleAlign, roleTeam } from './registry.mjs';
+import { editionById, editionOf, roleAlign, roleName, roleTeam, scriptRoles } from './registry.mjs';
 import { masterOf } from './reminders.mjs';
 import { findSeatByToken, isStorytellerToken } from './room.mjs';
 import { alignOf, getApparentRole } from './seats.mjs';
@@ -52,6 +52,7 @@ export function slayerShotState(room, { playerToken, targetSeat }) {
     const aliveBefore = room.seats.filter(s => s.alive).length;
     target.alive = false;
     room.ledger.push({ t: 'death', day: room.day, seat: tIdx, cause: 'slayer' });
+    onSeatDeath(room, tIdx, 'slayer', idx);
     addLog(
       room,
       `🏹 【猎手神威】${idx + 1} 号「${me.name}」公开亮出【猎手】身份，一箭射向 ${tIdx + 1} 号「${target.name}」——${tIdx + 1} 号当场倒地死亡！`,
@@ -109,6 +110,8 @@ export function nominateState(room, { playerToken, targetSeat }) {
   if (!isSt) room.nominators.push(idx);
   room.nominated.push(targetSeat);
   room.ledger.push({ t: 'nom', day: room.day, from: isSt ? -1 : idx, x: targetSeat, at: clockNow() });
+  // 剧本的提名钩子（女巫的诅咒）：返回 true 表示对局已结束。
+  if (!isSt && editionOf(room).onNominate?.(room, idx, targetSeat)) return;
 
   const targetAppRole = getApparentRole(target);
   // 说书人代为发起的提名不是玩家的提名，不消耗贞洁者的能力。
@@ -127,6 +130,7 @@ export function nominateState(room, { playerToken, targetSeat }) {
         nominator.alive = false;
         room.lastExecutedSeat = idx;
         room.ledger.push({ t: 'virgin', day: room.day, n: idx }, { t: 'death', day: room.day, seat: idx, cause: 'virgin' });
+        onSeatDeath(room, idx, 'virgin', targetSeat);
         addLog(
           room,
           `⚜ 【贞洁者】${idx + 1} 号「${nominator.name}」提名了 ${targetSeat + 1} 号「${target.name}」，${idx + 1} 号立刻被处决！`,
@@ -264,6 +268,7 @@ export function finishVote(room) {
     `📊 对 ${target + 1} 号「${targetSeat.name}」的投票结束：共 ${yesCount} 票赞成（门槛 ${need} 票，举手：${voterNames}）。`
   );
   room.ledger.push({ t: 'vote', day: room.day, x: target, yes: yesCount, alive: aliveCount, voters });
+  editionOf(room).onVotesDone?.(room, target, voters);
 
   if (yesCount >= need) {
     if (!room.onTheBlock || yesCount > room.onTheBlock.votes) {
@@ -288,6 +293,62 @@ export function finishVote(room) {
 }
 
 // force 只对房主和说书人有效（v1 里任何在座玩家带上 force 都能直接结束白天或投票）；其他人带 force 等同于普通的"提议结束白天"。
+// ───────────────────────── 剧本、白天能力、疯狂 ─────────────────────────
+
+/** 大厅里切换剧本（房主或说书人）。 */
+export function setEditionState(room, { playerToken, edition }) {
+  if (room.phase !== 'lobby' && room.phase !== 'end') throw new Error('只有在大厅或终局后可以切换剧本');
+  if (room.hostToken !== playerToken && !isStorytellerToken(room, playerToken)) throw new Error('仅房主或说书人可以切换剧本');
+  const ed = editionById(edition);
+  if (ed.id !== edition) throw new Error('未知的剧本');
+  if (room.edition === ed.id) return;
+  room.edition = ed.id;
+  addLog(room, `📜 剧本切换为《${ed.name}》。`);
+  room.updatedAt = clockNow();
+}
+
+/** 白天能力（博学者拜访、艺术家提问、杂耍艺人猜测、呆瓜选人……），由剧本的 dayAbilities 处理。 */
+export function dayAbilityState(room, { playerToken, ability, ...payload }) {
+  // 公开的即时选择（黄昏被处决的呆瓜）可以在入夜后、夜晚结算前做出。
+  const anyPhase = editionOf(room).anyPhaseAbilities?.has(ability);
+  if (room.phase !== 'day' && !(anyPhase && room.phase === 'night')) throw new Error('只有在白天才能使用这个能力');
+  const idx = findSeatByToken(room, playerToken);
+  if (idx === -1) throw new Error('你尚未入座');
+  const h = editionOf(room).dayAbilities?.[ability];
+  if (!h) throw new Error('本剧本没有这个白天能力');
+  h(room, idx, payload);
+  room.updatedAt = clockNow();
+}
+
+/**
+ * 公开声明身份（有疯狂角色的剧本）：出现在公屏；局势推理照旧不采纳。任何人都能用，所以"用了这个按钮"本身不说明谁疯狂。
+ */
+export function declareState(room, { playerToken, role }) {
+  if (!editionOf(room).madness) throw new Error('本剧本没有疯狂机制');
+  if (room.phase !== 'day' && room.phase !== 'vote') throw new Error('只有在白天可以公开声明');
+  const idx = findSeatByToken(room, playerToken);
+  if (idx === -1) throw new Error('你尚未入座');
+  const r = String(role || '');
+  if (!scriptRoles(room)[r]) throw new Error('请选择一个本剧本的角色');
+  room.ledger.push({ t: 'declare', day: room.day, seat: idx, role: r });
+  addLog(room, `📣 ${idx + 1} 号「${room.seats[idx].name}」公开声明：我是【${roleName(r)}】。`);
+  room.updatedAt = clockNow();
+}
+
+/** 举报疯狂：只有说书人（或 AI）看得到；举报者只收到一条中性回执，不透露对方是否被要求疯狂。 */
+export function reportState(room, { playerToken, targetSeat }) {
+  if (!editionOf(room).madness) throw new Error('本剧本没有疯狂机制');
+  if (room.phase !== 'day' && room.phase !== 'vote') throw new Error('只有在白天可以举报');
+  const idx = findSeatByToken(room, playerToken);
+  if (idx === -1) throw new Error('你尚未入座');
+  const t = Number(targetSeat);
+  if (!Number.isInteger(t) || !room.seats[t] || t === idx) throw new Error('请选择一名其他玩家');
+  room.ledger.push({ t: 'report', day: room.day, by: idx, x: t });
+  addLog(room, `📮 你的举报已送达说书人（${t + 1} 号）。说书人不会公开处理结果。`, { seat: idx });
+  editionOf(room).onReport?.(room, idx, t);
+  room.updatedAt = clockNow();
+}
+
 export function advanceDayState(room, { playerToken }) {
   const idx = findSeatByToken(room, playerToken);
   const isSt = isStorytellerToken(room, playerToken);
@@ -326,14 +387,35 @@ export function advanceDayState(room, { playerToken }) {
     return;
   }
 
+  endDay(room);
+}
+
+/**
+ * 黄昏：处理白天剩下的私下请求，处决处决台上的人（或说书人按违反疯狂处决的人），判定胜负，然后入夜。
+ * 房主/说书人推进白天、真人说书人按违反疯狂处决时调用。
+ */
+export function endDay(room) {
+  // 白天还没处理的私下请求（博学者、艺术家……）在黄昏前按推荐处理掉；还没选人的呆瓜由 AI 代选。
+  flushDayDecisions(room);
+  editionOf(room).beforeDusk?.(room);
+  if (room.phase === 'end') return;
   if (room.onTheBlock && room.onTheBlock.seat != null && !room.onTheBlock.tied) {
     const aliveBefore = room.seats.filter(s => s.alive).length;
-    const execIdx = room.onTheBlock.seat;
+    const block = room.onTheBlock;
+    const execIdx = block.seat;
     const execSeat = room.seats[execIdx];
+    const wasAlive = execSeat.alive;
     execSeat.alive = false;
     room.lastExecutedSeat = execIdx;
-    room.ledger.push({ t: 'death', day: room.day, seat: execIdx, cause: 'exec' });
-    addLog(room, `⚔ 黄昏钟声敲响，处决台上的 ${execIdx + 1} 号「${execSeat.name}」被正式处决！`, { cue: 'execute' });
+    room.ledger.push({ t: 'death', day: room.day, seat: execIdx, cause: 'exec', ...(block.mad ? { mad: true } : {}) });
+    if (wasAlive) onSeatDeath(room, execIdx, 'exec');
+    editionOf(room).onExecute?.(room, execIdx);
+    if (block.mad) {
+      if (block.replaced != null) addLog(room, `⚖ 每天最多处决一人：处决台上的 ${block.replaced + 1} 号「${room.seats[block.replaced].name}」今天不再被处决。`);
+      addLog(room, `⚔ 说书人宣布：${execIdx + 1} 号「${execSeat.name}」没有做到"疯狂"，被处决（算作今天的处决）！`, { cue: 'execute' });
+    } else {
+      addLog(room, `⚔ 黄昏钟声敲响，处决台上的 ${execIdx + 1} 号「${execSeat.name}」被正式处决！`, { cue: 'execute' });
+    }
 
     if (execSeat.role === 'saint' && isHealthy(room, execIdx)) {
       addLog(room, `✟ 【圣徒殉道】被处决的 ${execIdx + 1} 号「${execSeat.name}」是善良的【圣徒】！圣徒蒙冤陨落，邪恶阵营立即获胜！`, { cue: 'saint' });
@@ -345,10 +427,13 @@ export function advanceDayState(room, { playerToken }) {
     if (execSeat.role === 'imp') {
       checkScarletWomanTakeover(room, aliveBefore);
     }
+    editionOf(room).afterExecute?.(room, execIdx);
+    if (room.phase === 'end') return;
   } else {
     room.lastExecutedSeat = null;
     addLog(room, `🌙 黄昏降临，今天小镇无人被处决。`);
 
+    editionOf(room).onDusk?.(room, { executed: false });
     const aliveNow = room.seats.filter(s => s.alive);
     if (aliveNow.length === 3) {
       const healthyMayor = aliveNow.find(s => s.role === 'mayor' && isHealthy(room, s.index));

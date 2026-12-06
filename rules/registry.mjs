@@ -10,6 +10,7 @@
 //   AI 用的证据种类：infoEvidence、publicEvidence、publicEvidenceOf（见 editions/tb/evidence.mjs）
 // 角色键、证据种类在所有剧本之间唯一。房间用 room.edition 指定剧本，缺省为暗流涌动。
 
+import { snvEdition } from '../editions/snv/edition.mjs';
 import { tbEdition } from '../editions/tb/edition.mjs';
 
 export const DEFAULT_EDITION = 'tb';
@@ -21,7 +22,7 @@ let INFO_EVIDENCE = null;
 let PUBLIC_EVIDENCE = null;
 function index() {
   if (!ROLE_INDEX) {
-    EDITIONS = new Map([tbEdition()].map(ed => [ed.id, ed]));
+    EDITIONS = new Map([tbEdition(), snvEdition()].map(ed => [ed.id, ed]));
     ROLE_INDEX = new Map();
     INFO_EVIDENCE = new Map();
     PUBLIC_EVIDENCE = new Map();
@@ -111,8 +112,11 @@ export function getNightRequiredCount(role, day) {
 export function nightOrder(room) {
   const ed = editionOf(room);
   const k = room.day === 1 ? 0 : 1;
+  // "开局得知"类角色（钟表匠、镜像双子）只在首夜行动；游戏中途获得的人当晚也要行动（按首夜的顺序号插入）。
+  const gainedTonight = key => k === 1 && ed.startKnowing?.has(key) && room.seats.some(s => s.abilityFrom === room.day && (s.ability ?? s.role) === key);
+  const num = (key, m) => (m.order[k] > 0 ? m.order[k] : m.order[0]);
   return Object.entries(ed.night || {})
-    .filter(([key, m]) => m.order[k] > 0 && ed.steps[key])
-    .sort((a, b) => a[1].order[k] - b[1].order[k])
+    .filter(([key, m]) => (m.order[k] > 0 || gainedTonight(key)) && ed.steps[key])
+    .sort((a, b) => num(...a) - num(...b))
     .map(([key]) => key);
 }

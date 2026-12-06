@@ -8,6 +8,7 @@ import { becomeImpByStarpass, markSaved } from '../editions/tb/night.mjs';
 import { pushStLog } from './log.mjs';
 import { killAtNight, nightPrivate, runNightQueue } from './night.mjs';
 import { ensureRoomFields } from './room.mjs';
+import { editionOf } from './registry.mjs';
 import { getApparentRole } from './seats.mjs';
 import { applySetupPlan } from './setup.mjs';
 import { isHealthy } from './status.mjs';
@@ -34,9 +35,14 @@ function advisorPool(sorted) {
   return pool.map(c => c.key);
 }
 
-// 返回 true 表示已结算；false 表示已挂起，等待真人说书人或服务端的大模型顾问。
+// 返回 true 表示已结算；false 表示已挂起，等待真人说书人、服务端的大模型顾问，或 AI 说书人的回复延迟（d.delayMs）。
+// 白天的裁量点（博学者、艺术家……）遇到已有待裁定项时排队，前一项处理完再接着处理。
 export function settleDecision(room, d) {
   if (!d.candidates.length) return true;
+  if (!d.stepKey && room.stPending) {
+    (room.decisionQueue = room.decisionQueue || []).push(d);
+    return false;
+  }
   const ranked = rankCandidates(room, d.candidates, d.meta || { seat: d.infoSeat });
   const kept = trimCandidates(ranked.sorted, ranked.recommended);
   const pending = {
@@ -69,6 +75,13 @@ export function settleDecision(room, d) {
     room.updatedAt = clockNow();
     return false;
   }
+  if (!room.storyteller && d.delayMs) {
+    pending.awaiting = 'timer';
+    pending.readyAt = clockNow() + d.delayMs;
+    room.stPending = pending;
+    room.updatedAt = clockNow();
+    return false;
+  }
   applyDecision(room, pending, pending.recommended, null, room.storyteller ? '说书人（自动放行）' : 'AI');
   return true;
 }
@@ -96,7 +109,10 @@ function applyDecision(room, p, key, customText, by, note = null) {
     if (victim != null) killAtNight(room, victim);
   } else if (p.kind === 'starpass') {
     becomeImpByStarpass(room, cand.effect.heir);
+  } else {
+    editionOf(room).applyDecision?.(room, p, cand, customText);
   }
+  if (p.kind === 'info') editionOf(room).onInfoGiven?.(room, p, cand, customText);
   const rec = findCandidate(p, p.recommended);
   pushStLog(room, {
     title: p.title,
@@ -122,7 +138,23 @@ export function resolvePending(room, key, customText, by, note = null) {
   if (p.stepKey && room.night) {
     room.night.done.push(p.stepKey);
     runNightQueue(room);
+  } else {
+    runDecisionQueue(room);
   }
+}
+
+/** 处理排队中的白天裁量点（前一项刚处理完）。 */
+export function runDecisionQueue(room) {
+  while (!room.stPending && room.decisionQueue?.length) {
+    const d = room.decisionQueue.shift();
+    settleDecision(room, d);
+  }
+}
+
+/** 白天结束前把所有没处理的白天裁量点按推荐处理掉（真人说书人没来得及处理时也是如此）。 */
+export function flushDayDecisions(room, by = 'AI（白天结束）') {
+  let guard = 0;
+  while ((room.stPending && !room.stPending.stepKey) && guard++ < 50) resolvePending(room, room.stPending.recommended, null, by);
 }
 
 export function resumeAutoStoryteller(room) {

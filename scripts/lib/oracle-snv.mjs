@@ -419,7 +419,9 @@ export function checkSnvRoom(room) {
       const h = health(a.seat);
       if (MAYBE_ABNORMAL_ROLES.has(a.role) && h !== true) {
         const t = a.targets?.[0];
-        const sureFail = h === false && a.role === 'snakecharmer' && t != null && t !== a.seat && isDemon(roles[t]) && alive[t];
+        // 另一名持有舞蛇人能力的人（例如刚获得这个能力的哲学家）可能先一步换走了这个恶魔：这时失效与否不确定。
+        const rival = roles.some((r, i) => i !== a.seat && abilityOf(i) === 'snakecharmer' && (alive[i] || keeps[i]));
+        const sureFail = h === false && a.role === 'snakecharmer' && !rival && t != null && t !== a.seat && isDemon(roles[t]) && alive[t];
         abn.push({ k: a.k, seat: a.seat, sure: sureFail });
       }
       if (a.role === 'snakecharmer') expectCharm(a);

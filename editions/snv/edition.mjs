@@ -5,9 +5,11 @@ import {
   snakecharmerStep, snvApplyDecision, sweetheartSeats, sweetheartStep, vigormortisStep, vortoxStep, witchStep
 } from './act.mjs';
 import { snvExtraPoisoned } from './common.mjs';
+import { SNV_INFO_EVIDENCE, SNV_PUBLIC_EVIDENCE, snvPublicEvidence, snvWorldFacts, snvWorldPrior, snvWorlds } from './evidence.mjs';
 import { SNV_DAY, autoKlutz, klutzAfterExecute, klutzHoldsNight, klutzTimer, klutzTimerAt } from './day.mjs';
 import { madCase, madToday, madnessSummary, putMadOnBlock, snvMadAtDusk } from './madness.mjs';
 import { snvViewerExtras } from './view.mjs';
+import { SNV_WIN_MODEL } from './winmodel.mjs';
 import { endDay } from '../../rules/day.mjs';
 import { SNV_GUIDE } from './guide.mjs';
 import {
@@ -75,6 +77,14 @@ export function snvEdition() {
         : ['dreamer', 'flowergirl', 'towncrier', 'oracle', 'seamstress', 'juggler', 'mathematician']),
       // 梦殒春宵的 AI 说书人局：每晚（含首夜）至少 15 秒加 0–5 秒随机。
       nightPace: { fromNight: 1, minMs: 15000, jitterMs: 5000 },
+      // AI 的公开信念：证据种类、带"是不是涡流"类型的世界、公开的局面事实（editions/snv/evidence.mjs）。
+      infoEvidence: SNV_INFO_EVIDENCE,
+      publicEvidence: SNV_PUBLIC_EVIDENCE,
+      publicEvidenceOf: snvPublicEvidence,
+      worlds: snvWorlds,
+      worldFacts: snvWorldFacts,
+      worldPrior: snvWorldPrior,
+      winModel: SNV_WIN_MODEL,
       botTargets: snvBotTargets,
       actionNote: snvActionNote,
       nightPrompt: snvNightPrompt,

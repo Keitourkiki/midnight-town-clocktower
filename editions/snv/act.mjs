@@ -145,7 +145,7 @@ function arbitraryDeathsDecision(room, hag, newDemon) {
   const cands = [{ key: 'none', label: '不额外死人', tag: '', truthful: true, effect: { victim: null } }];
   for (const s of room.seats) {
     if (!s.alive) continue;
-    cands.push({ key: `x${s.index}`, label: `${seatName(room, s.index)}死亡`, tag: '说书人决定的死亡', truthful: true, kills: [s.index], publicEvidence: [{ k: 'nightdeath', x: s.index }], effect: { victim: s.index } });
+    cands.push({ key: `x${s.index}`, label: `${seatName(room, s.index)}死亡`, tag: '说书人决定的死亡', truthful: true, kills: [s.index], publicEvidence: [{ k: 'snv_nightdeath', x: s.index }], effect: { victim: s.index } });
   }
   return { kind: 'snv_kill', seat: newDemon, meta: { highLeverage: true }, title: `第 ${room.day} 夜 · 麻脸巫婆造出了新的恶魔（${newDemon + 1}号【${roleName(room.seats[newDemon].role)}】）：当晚的死亡由你决定`, candidates: cands };
 }
@@ -239,7 +239,7 @@ export function vigormortisStep(room, idx) {
   return {
     kind: 'snv_vigor', seat: t, meta: {},
     title: `第 ${room.day} 夜 · 亡骨魔杀死了爪牙 ${t + 1}号：选择他的一名镇民邻座中毒`,
-    candidates: tf.map(x => ({ key: `vp${x}`, label: `${seatName(room, x)}【${roleName(room.seats[x].role)}】中毒`, tag: '', truthful: true, effect: { poison: x, by: idx, minion: t } }))
+    candidates: tf.map(x => ({ key: `vp${x}`, label: `${seatName(room, x)}【${roleName(room.seats[x].role)}】中毒`, tag: '', truthful: true, sick: [x], effect: { poison: x, by: idx, minion: t } }))
   };
 }
 
@@ -248,19 +248,24 @@ export function vigormortisStep(room, idx) {
 /** 理发师今天白天或今晚死亡：唤醒恶魔，他可以选两名玩家交换角色（也可以不选）。idx 为死去的理发师。 */
 export function barberStep(room, idx) {
   const demon = room.seats.findIndex(s => s.alive && isDemonRole(s.role));
-  if (demon === -1) return null;
+  if (demon === -1) {
+    room.barberPending = null;
+    return null;
+  }
   const choice = wakeChoiceOf(room, demon, 'barber');
   // 可以选任意两名玩家（含自己、含死者），但不能选另一个恶魔。
   const otherDemons = room.seats.filter(s => s.index !== demon && isDemonRole(s.role)).map(s => s.index);
   if (!choice) return { kind: 'wake', seat: demon, role: 'barber', count: 2, optional: true, selfOk: true, exclude: otherDemons };
-  room.barberHandled = room.barberDied;
+  room.barberPending = null;
   applyBarberSwap(room, demon, choice);
   return null;
 }
 
-/** 今晚要处理的理发师（今天白天或今晚死亡、还没处理过）。哲学家获得理发师能力后死亡也算（记在 barberSeat）。 */
-export const barberSeats = room => (room.barberDied != null && room.barberDied >= room.day - 1 && room.barberHandled !== room.barberDied
-  ? [room.barberSeat ?? room.seats.find(s => s.role === 'barber' && !s.alive)?.index].filter(i => i != null) : []);
+/**
+ * 今晚要处理的理发师（今天白天或今晚死亡、还没处理过，记在 barberPending）。哲学家获得理发师能力后死亡也算。
+ * 同一晚处理过一次之后，换到理发师角色的人第二天又死了，第二晚照样触发（之前按天数记，两次会撞在一起）。
+ */
+export const barberSeats = room => (room.barberPending && room.barberPending.day >= room.day - 1 ? [room.barberPending.seat] : []);
 
 /** 恶魔用理发师的能力交换两名玩家的角色（不能选另一个恶魔；可以不选）。 */
 export function applyBarberSwap(room, demon, targets) {
@@ -283,7 +288,7 @@ export const sweetheartSeats = room => (room.sweetheartDied && !room.sweetheartH
 export function sweetheartStep(room, idx) {
   if (!room.sweetheartDied || room.sweetheartHandled) return null;
   room.sweetheartHandled = true;
-  const cands = room.seats.map(s => ({ key: `sw${s.index}`, label: `${seatName(room, s.index)}【${roleName(s.role)}】从此醉酒`, tag: '', truthful: true, effect: { drunk: s.index } }));
+  const cands = room.seats.map(s => ({ key: `sw${s.index}`, label: `${seatName(room, s.index)}【${roleName(s.role)}】从此醉酒`, tag: '', truthful: true, sick: [s.index], effect: { drunk: s.index } }));
   return { kind: 'snv_drunk', seat: null, meta: {}, title: `第 ${room.day} 夜 · 心上人死亡：选择一名玩家从此醉酒`, candidates: cands };
 }
 

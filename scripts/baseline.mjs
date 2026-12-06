@@ -55,8 +55,8 @@ function gitInfo() {
 const machine = () => ({ cpu: os.cpus()[0]?.model || '?', cores: os.cpus().length, os: `${os.type()} ${os.release()}`, node: process.version });
 
 /** 一格的全部对局（每个种子 games 局）。逐局结果由 scripts/lib/sim-worker.mjs 的 baselineRow 生成，并行执行。 */
-function cellJobs(players, mode, seeds, games, intensity, agents) {
-  return seeds.flatMap(seed => Array.from({ length: games }, (_, g) => ({ players, mode, seed, g, intensity, agents })));
+function cellJobs(players, mode, seeds, games, intensity, agents, edition = 'tb') {
+  return seeds.flatMap(seed => Array.from({ length: games }, (_, g) => ({ players, mode, seed, g, intensity, agents, edition })));
 }
 
 function summarizeCell(players, mode, rows) {
@@ -77,6 +77,8 @@ function summarizeCell(players, mode, rows) {
     branchingPerGame: r3(mean(fin.map(r => r.branching))),
     oracleChecked: fin.reduce((a, r) => a + r.checked, 0),
     oracleViolations: fin.reduce((a, r) => a + r.violations, 0),
+    // 梦殒春宵：按恶魔分开的善良胜率 { 恶魔: [善良胜, 局数] }。
+    ...(fin.some(r => r.demon) ? { byDemon: fin.reduce((m, r) => { const v = m[r.demon] || [0, 0]; v[0] += r.y; v[1]++; m[r.demon] = v; return m; }, {}) } : {}),
     // 逐局结果（列式存储）：配对比较用。
     perGame: {
       key: rows.map(r => `${r.seed}:${r.g}`),
@@ -147,18 +149,18 @@ function compareReports(oldR, newR, { alpha = 0.05, margin = 0.02, reps = 4000 }
 }
 
 // ── 单次裁定耗时 ──
-function perfRun({ sizes, games, reps, seed }) {
+function perfRun({ sizes, games, reps, seed, edition = 'tb' }) {
   const ms = new Map(sizes.map(n => [n, []]));
   let current = null;
   setDecisionProbe(x => current?.push(x.ms));
   try {
-    for (let w = 0; w < 30; w++) { seedGame(`perf-warm:${w}`); try { playGameSafe({ players: 7 + (w % 7), mode: 'balanced' }); } finally { unseedGame(); } }
+    for (let w = 0; w < 30; w++) { seedGame(`perf-warm:${w}`); try { playGameSafe({ players: 7 + (w % 7), mode: 'balanced', edition }); } finally { unseedGame(); } }
     for (let r = 0; r < reps; r++) {
       for (const players of sizes) {
         current = ms.get(players);
         for (let g = 0; g < games; g++) {
           seedGame(`${seed}:perf:${players}:${g}`);
-          try { playGameSafe({ players, mode: 'balanced' }); } finally { unseedGame(); }
+          try { playGameSafe({ players, mode: 'balanced', edition }); } finally { unseedGame(); }
         }
       }
     }
@@ -184,12 +186,14 @@ const intensity = Number(arg('intensity', 0.7));
 const threads = arg('threads') ? Number(arg('threads')) : undefined;
 // --model v1：在同一份代码里用 v1 的推理与胜率模型（见 ai/model.mjs），与 v2 做配对比较。
 const model = arg('model', 'v2');
+// --edition snv：梦殒春宵（合法性检查换成 scripts/lib/oracle-snv.mjs，校准用梦殒春宵的胜率模型）。
+const edition = arg('edition', 'tb');
 
 if (flag('perf')) {
   const out = path.resolve(ROOT, arg('out', 'docs/baseline/tb-v1-perf'));
   const t0 = Date.now();
-  const rows = perfRun({ sizes: String(arg('sizes', '5,7,10,13,15')).split(',').map(Number), games: Number(arg('games', 12)), reps: Number(arg('reps', 3)), seed: seeds[0] });
-  const report = { generatedAt: new Date().toISOString(), ...gitInfo(), machine: machine(), knowledge: KNOWLEDGE.version, rows, seconds: Math.round((Date.now() - t0) / 1000) };
+  const rows = perfRun({ sizes: String(arg('sizes', '5,7,10,13,15')).split(',').map(Number), games: Number(arg('games', 12)), reps: Number(arg('reps', 3)), seed: seeds[0], edition });
+  const report = { generatedAt: new Date().toISOString(), ...gitInfo(), machine: machine(), knowledge: KNOWLEDGE.version, edition, rows, seconds: Math.round((Date.now() - t0) / 1000) };
   fs.mkdirSync(path.dirname(out), { recursive: true });
   fs.writeFileSync(`${out}.json`, JSON.stringify(report, null, 2) + '\n');
   for (const r of rows) console.log(`${String(r.players).padStart(2)} 人：${r.decisions} 次裁定，p50 ${r.p50} ms，p95 ${r.p95} ms，最长 ${r.max} ms`);
@@ -208,7 +212,8 @@ const simVariant = arg('agents', oldReport?.agents ?? null);
 const t0 = Date.now();
 const cells = [];
 const grid = useSizes.flatMap(players => useModes.map(mode => ({ players, mode })));
-const jobs = grid.map(({ players, mode }) => cellJobs(players, mode, useSeeds, useGames, intensity, simVariant));
+const useEdition = oldReport?.edition ?? edition;
+const jobs = grid.map(({ players, mode }) => cellJobs(players, mode, useSeeds, useGames, intensity, simVariant, useEdition));
 const flat = await runPool(jobs.flat(), { kind: 'row', threads, model });
 let offset = 0;
 for (const [k, { players, mode }] of grid.entries()) {
@@ -242,7 +247,7 @@ if (calN > 0) {
   console.log(`\n校准：自对局 ${calN} 局（种子 ${seeds[0]}）…`);
   const tmp = path.join(os.tmpdir(), `mt-baseline-cal-${process.pid}.json`);
   const t1 = Date.now();
-  const r = spawnSync(process.execPath, [path.join(ROOT, 'scripts', 'calibrate.mjs'), '--sim', String(calN), '--seed', seeds[0], '--out', tmp, '--model', model, ...(simVariant ? ['--agents', simVariant] : [])], { encoding: 'utf8', maxBuffer: 64 * 1024 * 1024 });
+  const r = spawnSync(process.execPath, [path.join(ROOT, 'scripts', 'calibrate.mjs'), '--sim', String(calN), '--seed', seeds[0], '--out', tmp, '--model', model, '--edition', edition, '--no-setup', ...(simVariant ? ['--agents', simVariant] : [])], { encoding: 'utf8', maxBuffer: 64 * 1024 * 1024 });
   if (r.status === 0 && fs.existsSync(tmp)) {
     const s = JSON.parse(fs.readFileSync(tmp, 'utf8'));
     fs.rmSync(tmp, { force: true });
@@ -257,13 +262,13 @@ if (calN > 0) {
 const out = path.resolve(ROOT, arg('out', 'docs/baseline/tb-v1'));
 const report = {
   generatedAt: new Date().toISOString(), ...gitInfo(), machine: machine(), knowledge: KNOWLEDGE.version,
-  seeds, games, intensity, simulator: simVariant ? `agents-${simVariant}` : 'simple', agents: simVariant, model, simSeconds, cells, calibration
+  seeds, games, intensity, simulator: simVariant ? `agents-${simVariant}` : 'simple', agents: simVariant, model, edition, simSeconds, cells, calibration
 };
 fs.mkdirSync(path.dirname(out), { recursive: true });
 fs.writeFileSync(`${out}.json`, JSON.stringify(report) + '\n');
 
 const md = [];
-md.push(`# 基线报表（${path.basename(out)}）`, '');
+md.push(`# 基线报表（${path.basename(out)}${edition === 'snv' ? ' · 梦殒春宵' : ''}）`, '');
 md.push(`由 \`node scripts/baseline.mjs\` 生成：提交 \`${(report.commit || '?').slice(0, 8)}\`${report.dirty ? '（有未提交改动）' : ''}，种子 \`${seeds.join('、')}\`，每格每个种子 ${games} 局（每格共 ${games * seeds.length} 局），干预强度 ${intensity}，简单档模拟玩家，知识库 ${KNOWLEDGE.version}。`);
 md.push('第 g 局的种子为 `种子:人数:g`，引擎四条随机流与模拟玩家各用独立种子。逐局结果在同名 .json 里，`--compare` 用它做配对比较。数字只反映模拟玩家，不代表真人桌。', '');
 md.push('## 善良胜率（95% Wilson 区间）', '');
@@ -282,6 +287,12 @@ for (const c of cells) {
 md.push('', '## 第一天白天的平均预测与实际（偏差 = 预测 − 实际）', '');
 md.push(`| 人数 | ${modes.join(' | ')} |`, `|---|${modes.map(() => '---').join('|')}|`);
 for (const players of sizes) md.push(`| ${players} | ${modes.map(m => { const c = cells.find(x => x.players === players && x.mode === m); return `${pct(c.day1Forecast)} / ${pct(c.goodRate)}（${pp(c.day1Bias)}）`; }).join(' | ')} |`);
+if (cells.some(c => c.byDemon)) {
+  const demons = [...new Set(cells.flatMap(c => Object.keys(c.byDemon || {})))].sort();
+  md.push('', '## 按恶魔的善良胜率（善良胜 / 局数）', '');
+  md.push(`| 人数 | 风格 | ${demons.join(' | ')} |`, `|---|---|${demons.map(() => '---').join('|')}|`);
+  for (const c of cells) md.push(`| ${c.players} | ${c.mode} | ${demons.map(d => { const v = c.byDemon?.[d]; return v ? `（${v[0]}/${v[1]}）` : '—'; }).join(' | ')} |`);
+}
 md.push('', '## 其他', '');
 md.push('| 人数 | 风格 | 打完 / 僵局 | 平均天数 | 开局估计 | 白天预测 Brier（每局等权） | 分歧裁定 / 局 | 独立合法性检查：违规 / 检查条数 |', '|---|---|---|---|---|---|---|---|');
 for (const c of cells) md.push(`| ${c.players} | ${c.mode} | ${c.finished} / ${c.stalled} | ${c.avgDays} | ${pct(c.setupP)} | ${c.brier} | ${c.branchingPerGame} | ${c.oracleViolations} / ${c.oracleChecked} |`);

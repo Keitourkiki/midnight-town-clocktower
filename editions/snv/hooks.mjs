@@ -58,8 +58,7 @@ export function snvOnDeath(room, i, cause, by) {
     room.sweetheartSeat = i;
   }
   if (ab === 'barber' && isHealthy(room, i)) {
-    room.barberDied = room.day;
-    room.barberSeat = i;
+    room.barberPending = { seat: i, day: room.day };
   }
   if (ab === 'klutz') room.klutzPending = { seat: i, day: room.day, cause, healthy: isHealthy(room, i) };
   // 贤者被恶魔杀死：当晚的贤者步骤里得知两名玩家。

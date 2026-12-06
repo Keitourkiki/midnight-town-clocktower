@@ -90,6 +90,9 @@ function nightTargets(room, i, need) {
   const everyoneElse = Array.from({ length: N }, (_, x) => x).filter(x => x !== i);
   const goodAlive = othersAlive.filter(x => roleAlign(room.seats[x].role) === 'good');
   if (role === 'imp' || role === 'poisoner') return [apick(goodAlive.length ? goodAlive : othersAlive)];
+  // 梦殒春宵的恶魔：杀公开信念里最可信的善良玩家之一（被大家信任的信息位最先死）；女巫诅咒随机一名善良玩家。
+  if (room.edition === 'snv' && roleTeam(role) === 'demon') return [trustedGood(room, i)];
+  if (room.edition === 'snv' && role === 'witch') return [apick(goodAlive.length ? goodAlive : othersAlive)];
   if (role === 'fortune') {
     const bel = agentBelief(room, i);
     const top = [...othersAlive].sort((a, b) => bel[b] - bel[a])[0] ?? everyoneElse[0];
@@ -98,16 +101,52 @@ function nightTargets(room, i, need) {
   return [apick(othersAlive.length ? othersAlive : everyoneElse)];
 }
 
-/** 梦殒春宵的夜间选择（选角色、可以不选、只能选存活的人）：随机合法选择。 */
+// 梦殒春宵里善良玩家会用自己最怀疑的人做目标的能力：舞蛇人、筑梦师、女裁缝（选最怀疑的人与另一人比较）。
+const SUSPECT_FIRST = new Set(['snakecharmer', 'dreamer', 'seamstress']);
+
+/** 梦殒春宵的夜间选择（选角色、可以不选、只能选存活的人）：善良的信息位先查最怀疑的人，其余随机合法选择。 */
 function richNightChoice(room, i, c) {
   const N = room.seats.length;
   if (c.optional && agentRand() < 0.5) return { targets: [], characters: [] };
   let pool = [...Array(N).keys()];
   if (c.notSelf) pool = pool.filter(x => x !== i);
   if (c.aliveOnly) pool = pool.filter(x => room.seats[x].alive);
-  const targets = shuffle(pool, agentRand).slice(0, c.players || 0);
-  const characters = c.characters ? [apick(c.characters.pool)] : [];
+  let targets = shuffle(pool, agentRand).slice(0, c.players || 0);
+  const role = room.seats[i].ability ?? room.seats[i].role;
+  if (SUSPECT_FIRST.has(role) && roleAlign(room.seats[i].role) === 'good' && c.players) {
+    const bel = agentBelief(room, i);
+    const live = pool.filter(x => x !== i && room.seats[x].alive);
+    const top = [...(live.length ? live : pool.filter(x => x !== i))].sort((a, b) => bel[b] - bel[a])[0];
+    if (top != null) targets = [top, ...shuffle(pool.filter(x => x !== top && x !== i), agentRand)].slice(0, c.players);
+  }
+  let characters = c.characters ? [apick(c.characters.pool)] : [];
+  // 邪恶的洗脑师、麻脸巫婆选善良玩家；麻脸巫婆优先把他变成不在场的外来者（削弱善良）。
+  const evilSeat = (room.seats[i].align ?? roleAlign(room.seats[i].role)) === 'evil';
+  if (evilSeat && (role === 'cerenovus' || role === 'pithag') && c.players) {
+    targets = [trustedGood(room, i)];
+    if (role === 'pithag') {
+      const inPlay = new Set(room.seats.map(s => s.role));
+      const outs = c.characters.pool.filter(r => !inPlay.has(r) && roleTeam(r) === 'outsider');
+      if (outs.length && agentRand() < 0.7) characters = [apick(outs)];
+    }
+  }
   return { targets, characters };
+}
+
+/** 公开信念里最不像恶魔的三名存活善良玩家之一（邪恶玩家知道谁是自己人）。 */
+function trustedGood(room, i) {
+  const bel = publicDemonBelief(room);
+  const goods = room.seats.filter(s => s.alive && s.index !== i && (s.align ?? roleAlign(s.role)) === 'good').map(s => s.index);
+  const pool = goods.length ? goods : room.seats.filter(s => s.alive && s.index !== i).map(s => s.index);
+  return apick([...shuffle(pool, agentRand)].sort((a, b) => bel[a] - bel[b]).slice(0, 3));
+}
+
+/** 呆瓜（善良）公开选人：选自己最不怀疑的存活玩家。 */
+function klutzPick(room, k) {
+  const opts = room.seats.filter(x => x.alive && x.index !== k).map(x => x.index);
+  if (!opts.length) return null;
+  const bel = agentBelief(room, k);
+  return roleAlign(room.seats[k].role) === 'good' ? [...shuffle(opts, agentRand)].sort((a, b) => bel[a] - bel[b])[0] : apick(opts);
 }
 
 /** 梦殒春宵的白天：被要求疯狂的人声明、偶尔举报；博学者拜访；杂耍艺人首日猜测；艺术家提一个结构化问题；呆瓜选人。 */
@@ -131,8 +170,8 @@ function playSnvDay(room) {
   }
   if (room.klutzPending) {
     const k = room.klutzPending.seat;
-    const opts = alive.filter(x => x !== k);
-    if (opts.length) try { applyAction(room, 'day_ability', { ability: 'klutz', targetSeat: apick(opts) }, tok(k)); } catch {}
+    const t = klutzPick(room, k);
+    if (t != null) try { applyAction(room, 'day_ability', { ability: 'klutz', targetSeat: t }, tok(k)); } catch {}
   }
 }
 
@@ -208,6 +247,8 @@ function castVotes(room, target, confident, A) {
   // 梦殒春宵：恶魔已经不在了、只是镜像双子挡着善良获胜时，善良玩家每次都赞成（总要处决掉一名双子）。
   // 打到第 10 天还没结束（恶魔一直醉/毒、杀不了人）时同样每次都赞成，免得模拟陷入僵局。
   const noDemon = !room.seats.some(s => s.alive && roleTeam(s.role) === 'demon') || (room.edition && room.edition !== 'tb' && room.day >= 10);
+  // 梦殒春宵：涡流可能在场，没人被处决的一天就可能直接输掉。善良玩家在处决台还空着时总是赞成（每天都处决一人）。
+  const mustExecute = room.edition === 'snv' && !room.onTheBlock;
   for (const s of shuffle(room.seats, agentRand)) {
     if (room.phase !== 'vote') break;
     if (!s.alive && !s.ghostVote) continue;
@@ -218,7 +259,7 @@ function castVotes(room, target, confident, A) {
     // v2：每名善良玩家按自己的信念决定是否赞成：比"在其余存活玩家里平均分配"明显更可疑就赞成；只剩 5 人时总是赞成
     // （信息少的玩家也知道不处决就会被慢慢屠城）。
     const sure = AGENTS === 'v2' && roleAlign(s.role) !== 'evil' ? agentBelief(room, s.index)[target] > 1.2 / Math.max(1, A - 1) || A <= 5 : confident;
-    let yes = roleAlign(s.role) === 'evil' ? targetGood : sure;
+    let yes = roleAlign(s.role) === 'evil' ? targetGood : sure || mustExecute;
     if (!s.alive) yes = yes && A <= 5;
     try {
       applyAction(room, 'vote', { yes }, tok(s.index));
@@ -273,8 +314,7 @@ export function playRoom(room, { onDay = null } = {}) {
       // 黄昏被处决的呆瓜还没公开选人：夜晚结算等他。
       if (room.klutzPending && !room.night) {
         const k = room.klutzPending.seat;
-        const opts = room.seats.filter(x => x.alive && x.index !== k).map(x => x.index);
-        applyAction(room, 'day_ability', { ability: 'klutz', targetSeat: apick(opts) }, tok(k));
+        applyAction(room, 'day_ability', { ability: 'klutz', targetSeat: klutzPick(room, k) }, tok(k));
         continue;
       }
       const s = room.seats.find(x => hasAbility(x) && !x.nightDone && x.occupantType === 'human');

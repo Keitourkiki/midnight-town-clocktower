@@ -11,7 +11,8 @@ import { infoEvidence, publicEvidence } from '../rules/registry.mjs';
 // 同一名玩家的多条信息不是独立证据：如果他是酒鬼或一直被毒，所有信息一起作废。
 // 所以按"信息来源"建模：P(来源 j 的全部信息 | 世界) = (1−分享) + 分享 × [(1−不可靠)·Π一致性 + 不可靠·噪声^k]。
 
-const ONE_SHOT = new Set(['washerwoman', 'librarian', 'investigator', 'chef']);
+// 只给一次的信息（首夜或每局一次）：分享得更早、更可靠。梦殒春宵的角色键与暗流涌动不重复，放在一起不影响暗流涌动。
+const ONE_SHOT = new Set(['washerwoman', 'librarian', 'investigator', 'chef', 'clockmaker', 'seamstress', 'artist', 'juggler', 'sage']);
 const MISS = 0.05; // 可靠来源给出与该世界矛盾的信息的概率
 const NOISE = 0.5; // v1：不可靠来源每条信息的似然（与世界无关），所有信息种类都一样
 
@@ -53,16 +54,22 @@ export function laterHeir(d, mask, N, alive, tm, exclude) {
  * 一条私密信息在某个世界（现在的恶魔 d + 邪恶阵营 mask）里是否成立（不含任何折扣）。
  * 每种信息的判定由剧本登记（暗流涌动见 editions/tb/evidence.mjs）；没有登记的种类与任何世界都相容。
  */
-export function consistent(ev, d, mask, N, alive, tm = null) {
+export function consistent(ev, d, mask, N, alive, tm = null, type = 0) {
   const def = infoEvidence(ev.k);
-  return def ? def.holds(ev, d, mask, N, alive, tm) : true;
+  if (!def) return true;
+  return def.lik ? def.lik(ev, d, mask, N, alive, tm, type) > 0 : def.holds(ev, d, mask, N, alive, tm);
 }
 
 // 旧记录里的 ev.c（"会出面认领的真目标"）不再使用：那是从魔典真相推出来的，线下有没有人认领系统并没有观察到，
 // 用它会让"公开信念"依赖玩家看不到的身份（交换两人的真实身份、信息不变，信念却会变）。自对局里去掉它对预测准确度没有可测的影响。
-export function itemLik(ev, d, mask, N, alive, tm) {
+//
+// 剧本也可以直接给出 lik(ev, d, mask, N, alive, tm, type)：这条信息在该世界里出现的相对概率（与 noise 同一尺度，
+// "完全吻合"为 1）。梦殒春宵用它表达"世界只知道阵营、不知道具体角色"（筑梦师、杂耍艺人）与涡流世界里信息为假。
+export function itemLik(ev, d, mask, N, alive, tm, type = 0) {
   const def = infoEvidence(ev.k);
-  if (!def || def.holds(ev, d, mask, N, alive, tm)) return 1;
+  if (!def) return 1;
+  if (def.lik) return Math.max(def.lik(ev, d, mask, N, alive, tm, type), MISS * (def.floor ?? 1));
+  if (def.holds(ev, d, mask, N, alive, tm)) return 1;
   return def.miss?.(ev) ?? MISS;
 }
 
@@ -86,9 +93,9 @@ export function deathKeysOf(room) {
 }
 
 /** 公开事件（夜里死亡、猎手打空……）在某个世界里的相对似然；没有登记的种类为 1。 */
-export function publicLik(ev, d, mask) {
+export function publicLik(ev, d, mask, type = 0) {
   const f = publicEvidence(ev.k);
-  return f ? f(ev, d, mask) : 1;
+  return f ? f(ev, d, mask, type) : 1;
 }
 
 /** 某座位作为信息来源的分享程度与可靠程度；AI 补位玩家不分享（返回 null）。 */

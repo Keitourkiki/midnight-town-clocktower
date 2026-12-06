@@ -90,7 +90,7 @@ export function rankCandidates(room, candidates, meta = {}) {
   const memo = new Map();
   for (const c of candidates) {
     const info = c.evidence && meta.seat != null ? { seat: meta.seat, role: meta.role || room.seats[meta.seat]?.role, ev: c.evidence } : null;
-    const hyp = { info, public: c.publicEvidence || [], kills: c.kills, roleChanges: c.roleChanges };
+    const hyp = { info, public: c.publicEvidence || [], kills: c.kills, roleChanges: c.roleChanges, ...(c.sick?.length ? { sick: c.sick } : {}) };
     const key = JSON.stringify(hyp);
     if (!memo.has(key)) memo.set(key, evaluate(ctx, hyp));
     const r = memo.get(key);
@@ -145,7 +145,7 @@ export function rankCandidates(room, candidates, meta = {}) {
     if (r <= 0) { chosen = candidates[i]; break; }
   }
   const order = candidates.map((c, i) => [c, utils[i]]).sort((a, b) => b[1] - a[1]).map(x => x[0]);
-  const f = stateFeatures(room, room.seats.map(s => s.role), base.alive, base.demonSeat, base.pTrue, pendingInfoOf(room));
+  const f = stateFeatures(room, room.seats.map(s => s.role), base.alive, base.demonSeat, base.pTrue, pendingInfoOf(room), base.extra);
   if (decisionProbe) decisionProbe({ ms: performance.now() - t0, candidates: candidates.length, players: room.seats.length });
   return { recommended: chosen?.key ?? null, pBefore: round2(base.pGood), target, sorted: order, features: f.x || null };
 }
@@ -164,14 +164,14 @@ export function setDecisionProbe(fn) {
 
 /** 假信息的意外程度 = −ln(与它相容的世界所占的权重)，加 1% 底数避免无穷大。 */
 function surprise(ctx, ev) {
-  const { W, w, N, alive, deathKey, room } = ctx;
-  const tm = { day: room.day || 1, deathKey };
+  const { W, w, N, alive, deathKey, room, facts } = ctx;
+  const tm = facts ? { day: room.day || 1, deathKey, facts } : { day: room.day || 1, deathKey };
   let z0 = 0;
   let z1 = 0;
   for (let j = 0; j < W.n; j++) {
     if (!alive[W.demon[j]]) continue;
     z0 += w[j];
-    if (consistent(ev, W.demon[j], W.mask[j], N, alive, tm)) z1 += w[j];
+    if (consistent(ev, W.demon[j], W.mask[j], N, alive, tm, W.type ? W.type[j] : 0)) z1 += w[j];
   }
   return z0 > 0 ? -Math.log((z1 + 0.01 * z0) / (1.01 * z0)) : 0;
 }

@@ -3,6 +3,7 @@ import crypto from 'node:crypto';
 import { parentPort, workerData } from 'node:worker_threads';
 import { playGameSafe, warmSetupBaselines, seedGame, unseedGame } from '../simulate.mjs';
 import { auditLedger } from './oracle-tb.mjs';
+import { checkSnvRoom } from './oracle-snv.mjs';
 import { setModelVariant } from '../../ai/model.mjs';
 
 const mean = xs => (xs.length ? xs.reduce((a, b) => a + b, 0) / xs.length : null);
@@ -10,7 +11,7 @@ const mean = xs => (xs.length ? xs.reduce((a, b) => a + b, 0) / xs.length : null
 /** 基线报表的一行（与 baseline.mjs 原来的串行版本逐字段相同）。 */
 export function baselineRow(r, seed, g) {
   if (!r) return { seed, g, stalled: 1 };
-  const audit = auditLedger(r.room);
+  const audit = r.room.edition === 'snv' ? checkSnvRoom(r.room) : auditLedger(r.room);
   const st = (r.room.stLog || []).filter(d => d.title !== '开局配板与发身份');
   return {
     seed, g, stalled: 0,
@@ -22,21 +23,22 @@ export function baselineRow(r, seed, g) {
     brier: mean(r.forecasts.map(f => (f.p - (r.goodWin ? 1 : 0)) ** 2)), // 每局等权
     branching: st.filter(d => (d.options || 0) > 1).length,
     checked: audit.checked,
-    violations: audit.violations.length
+    violations: audit.violations.length,
+    ...(r.room.edition === 'snv' ? { demon: (r.room.setupRoles || []).find(x => ['fanggu', 'vigormortis', 'nodashii', 'vortox'].includes(x)) || null } : {})
   };
 }
 
 /** 校准用：每局的逐日特征与结局。 */
 export function featureRow(r) {
   if (!r) return null;
-  return { xs: (r.room.forecasts || []).map(f => f.x).filter(Boolean), y: r.goodWin ? 1 : 0, players: r.room.seats.length };
+  return { xs: (r.room.forecasts || []).map(f => f.x).filter(Boolean), y: r.goodWin ? 1 : 0, players: r.room.seats.length, roles: r.room.setupRoles || null };
 }
 
 function runJob(job, kind) {
   seedGame(job.gameSeed ?? `${job.seed}:${job.players}:${job.g}`);
   let r;
   try {
-    r = playGameSafe({ players: job.players, mode: job.mode, intensity: job.intensity ?? 0.7, agents: job.agents });
+    r = playGameSafe({ players: job.players, mode: job.mode, intensity: job.intensity ?? 0.7, agents: job.agents, edition: job.edition || 'tb' });
   } finally {
     unseedGame();
   }

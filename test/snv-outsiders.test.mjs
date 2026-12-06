@@ -92,6 +92,20 @@ test('理发师：今天白天或今晚死亡，当晚唤醒恶魔，他可以�
   settle(r3);
   assert.equal(ledgerOf(r3, 'barber').length, 0);
   assert.equal(r3.phase, 'day');
+
+  // 官方例子：恶魔把存活的玩家与死去的理发师交换，场上就有了一个存活的理发师。他第二天被处决，第二晚恶魔再被唤醒一次。
+  const r4 = snvRoom(['barber', 'clockmaker', 'dreamer', 'vortox', 'oracle', 'witch', 'mathematician', 'seamstress']);
+  dawn(r4, { 2: [1], 5: [6] });
+  execute(r4, 7);
+  night(r4, { 3: [0], 2: [1], 5: [6] });
+  applyAction(r4, 'night_wake', { targets: [0, 4] }, tok(3));
+  settle(r4);
+  assert.deepEqual([r4.seats[4].role, r4.seats[4].alive, r4.seats[0].role], ['barber', true, 'oracle']);
+  execute(r4, 4);
+  night(r4, { 3: [1], 2: [1], 5: [6] });
+  assert.equal(r4.night?.wake?.role, 'barber', '新的理发师死亡：当晚再次唤醒恶魔');
+  applyAction(r4, 'night_wake', { targets: [] }, tok(3));
+  settle(r4);
 });
 
 test('呆瓜：被处决后公开选一名存活玩家（真人限时 30 秒、夜晚结算等他）；选中邪恶玩家则善良落败，选中善良玩家无事', () => {

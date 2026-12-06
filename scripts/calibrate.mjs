@@ -24,6 +24,7 @@ import { moduleOrder } from './build.mjs';
 import { WIN_GROUPS, winGroupOf, winCoefFor } from '../ai/winmodel.mjs';
 import { modelVariant, setModelVariant } from '../ai/model.mjs';
 import { runPool } from './lib/sim-pool.mjs';
+import { SNV_WIN_FEATURES, SNV_WIN_SIGN, snvWinCoefFor } from '../editions/snv/winmodel.mjs';
 
 const arg = (k, d = null) => {
   const i = process.argv.indexOf(`--${k}`);
@@ -194,7 +195,12 @@ const SIGN = {
   beliefXlate: 1, aliveCount: 0, day: 0, seats: 0, setupZ: 1, d1: 0, d2: 0,
   aiGoodShare: -1, aiEvilShare: 1, infoPendingTonight: 1, aliveFour: -1, deadEvil: 1, drunkInfo: -1, bigGame: 0, bigEarly: 0
 };
-const signs = WIN_FEATURES.map(f => SIGN[f] ?? 0);
+// --edition snv：拟合梦殒春宵的系数（editions/snv/winmodel.mjs 的 SNV_WIN_COEF），特征、方向约束、当前系数都换成梦殒春宵的。
+const EDITION = arg('edition', 'tb');
+const SNV = EDITION === 'snv';
+const FEATS = SNV ? SNV_WIN_FEATURES : WIN_FEATURES;
+const signs = FEATS.map(f => (SNV ? SNV_WIN_SIGN[f] : SIGN[f]) ?? 0);
+const coefNow = n => (SNV ? snvWinCoefFor(n) : winCoefFor(n));
 
 // ── 读取历史对局 CSV ──
 const NAME_TO_KEY = Object.fromEntries(Object.entries(ROLES).flatMap(([k, v]) => [[k, k], [v[0], k]]));
@@ -250,10 +256,12 @@ const csv = arg('csv') ? csvGames(arg('csv')) : [];
 // ── 1. 实时局势系数 ──
 // 样本 = 每局记录的若干时刻（入夜、黎明、黄昏）的特征；标签 = 该局善良是否获胜；每局总权重为 1。
 const stateRows = [];
+// 自对局的开局身份与结局（--edition snv 用来拟合梦殒春宵的开局强度）。
+const simSetups = [];
 // 样本权重（--weight）：day（缺省）= 每局每天总权重 1，局面在每一天都按局等权校准；game（v1）= 每局总权重 1，
 // 样本大多来自长局的后半程，第一天的预测会系统性偏高（长局与短局的胜负比例不同，第一天的样本在长局里权重很小）。
 const WEIGHTING = arg('weight', 'day');
-const DAY_IDX = WIN_FEATURES.indexOf('day');
+const DAY_IDX = FEATS.indexOf('day');
 const pushGame = (xs, y, real, g) => {
   const perDay = new Map();
   for (const x of xs) perDay.set(x[DAY_IDX], (perDay.get(x[DAY_IDX]) || 0) + 1);
@@ -268,7 +276,7 @@ realGames.forEach((g, gi) => {
   const xs = [];
   for (const f of g.forecasts || []) {
     if (!f.x) continue;
-    const x = WIN_FEATURES.map(name => {
+    const x = FEATS.map(name => {
       const j = names.indexOf(name);
       return j === -1 ? null : f.x[j];
     });
@@ -290,9 +298,9 @@ if (simN) {
     .map(f => fs.readFileSync(new URL(`../${f}`, import.meta.url), 'utf8')).join('\n')).digest('hex').slice(0, 16);
   let cached = null;
   try { cached = cacheFile && JSON.parse(fs.readFileSync(cacheFile, 'utf8')); } catch {}
-  if (cached?.simN === simN && (cached.seed ?? null) === seed && (cached.agents ?? null) === (agents ?? null) && (cached.model ?? 'v2') === arg('model', 'v2') && (cached.modes ?? null) === (arg('modes') ?? null) && cached.codeVersion === codeVersion && JSON.stringify(cached.features) === JSON.stringify(WIN_FEATURES)) {
+  if (cached?.simN === simN && (cached.seed ?? null) === seed && (cached.agents ?? null) === (agents ?? null) && (cached.model ?? 'v2') === arg('model', 'v2') && (cached.modes ?? null) === (arg('modes') ?? null) && cached.codeVersion === codeVersion && JSON.stringify(cached.features) === JSON.stringify(FEATS)) {
     console.error(`读取自对局缓存 ${cacheFile}（${simN} 局）`);
-    cached.games.forEach(([xs, y], g) => pushGame(xs, y, false, 100000 + g));
+    cached.games.forEach(([xs, y, roles, mode], g) => { pushGame(xs, y, false, 100000 + g); if (roles && mode === 'random') simSetups.push({ roles, y }); });
   } else {
     console.error(`自对局 ${simN} 局${seed != null ? `（种子 ${seed}）` : ''}…`);
     const games = [];
@@ -301,22 +309,24 @@ if (simN) {
     const jobs = Array.from({ length: simN }, (_, g) => ({
       players: [5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15][g % 11],
       mode: calModes ? calModes[g % calModes.length] : g % 2 === 0 ? 'random' : ['balanced', 'balanced', 'newbie', 'hard'][Math.floor(g / 2) % 4],
-      intensity: 0.7, gameSeed: `${base}:cal:${g}`, agents
+      intensity: 0.7, gameSeed: `${base}:cal:${g}`, agents, edition: EDITION
     }));
     const rows = await runPool(jobs, { kind: 'features', model: arg('model', 'v2') });
     rows.forEach((res, g) => {
       if (!res) return;
-      games.push([res.xs, res.y]);
+      games.push([res.xs, res.y, res.roles, jobs[g].mode]);
       pushGame(res.xs, res.y, false, 100000 + g);
+      // 开局强度只用纯随机风格的局：其他风格的说书人会同时"挑偏善良的板"和"在局中帮善良"，两者混在一起会高估角色强度。
+      if (res.roles && jobs[g].mode === 'random') simSetups.push({ roles: res.roles, y: res.y });
     });
-    if (cacheFile) fs.writeFileSync(cacheFile, JSON.stringify({ simN, seed, agents, model: arg('model', 'v2'), modes: arg('modes') ?? null, codeVersion, features: WIN_FEATURES, games }));
+    if (cacheFile) fs.writeFileSync(cacheFile, JSON.stringify({ simN, seed, agents, model: arg('model', 'v2'), modes: arg('modes') ?? null, codeVersion, features: FEATS, games }));
   }
 }
 if (stateRows.length) {
   const real = stateRows.filter(r => r.real);
   const rows = real.length ? real : stateRows;
-  const K = WIN_FEATURES.length;
-  const seatsIdx = WIN_FEATURES.indexOf('seats');
+  const K = FEATS.length;
+  const seatsIdx = FEATS.indexOf('seats');
   // 数据里没有变化的特征保持当前系数（例如自对局里没有 AI 补位玩家，aiGoodShare 恒为 0）。
   const fixed = WIN_FEATURES.map((_, k) => {
     if (k === 0) return false;
@@ -324,9 +334,10 @@ if (stateRows.length) {
     return Math.max(...vals) - Math.min(...vals) < 1e-9;
   });
   // "当前"= 现在实际使用的系数（随 --model：v1 为单组，v2 为按人数分组）。
-  const currentOf = r => winCoefFor(r.x[seatsIdx]);
+  const currentOf = r => coefNow(r.x[seatsIdx]);
   const current = Object.assign(r => predict(r, currentOf(r)), {});
-  const prior = real.length ? WIN_COEF.map((c, k) => c ?? 0) : WIN_COEF.map((c, k) => (fixed[k] ? c ?? 0 : 0));
+  const base0 = SNV ? coefNow(10) : WIN_COEF;
+  const prior = real.length ? base0.map(c => c ?? 0) : base0.map((c, k) => (fixed[k] ? c ?? 0 : 0));
   while (prior.length < K) prior.push(0);
   const opts = real.length ? { prior, lambda: 60, sign: signs, fixed } : { prior, sign: signs, fixed };
   console.log(`\n① 实时局势系数（${real.length ? `真实对局 ${realGames.length} 局，以当前系数为先验` : '自对局'}，模型 ${modelVariant().coef}）`);
@@ -363,8 +374,8 @@ if (stateRows.length) {
     const cvNow = groupedCvBrier(rows, () => current, 5, pgNow);
     // 与 v1 系数在同一批局面上配对比较（两者都不在这批数据上拟合；请用没参与过拟合的种子生成这批局面）。
     const pgV1 = new Map();
-    const cvV1 = groupedCvBrier(rows, () => r => predict(r, WIN_COEF), 5, pgV1);
-    const vsV1 = pairedBrierCI(pgV1, pgNow);
+    const cvV1 = SNV ? cvNow : groupedCvBrier(rows, () => r => predict(r, WIN_COEF), 5, pgV1);
+    const vsV1 = SNV ? [0, 0] : pairedBrierCI(pgV1, pgNow);
     console.log(`  当前系数 − v1 系数（同一批局面）：Brier ${cvNow.toFixed(4)} − ${cvV1.toFixed(4)}，差值 95% 区间 ${vsV1.join(' ~ ')}`);
     suggestions.vsV1 = { v1: Math.round(cvV1 * 1e4) / 1e4, current: Math.round(cvNow * 1e4) / 1e4, diffCI: vsV1 };
     const cvFlat = groupedCvBrier(rows, train => { const wf = fit(train, K, opts); return r => predict(r, wf); }, 5, pgFlat);
@@ -386,13 +397,13 @@ if (stateRows.length) {
     console.log('  分组重拟合（全部数据）：');
     reportFn(rows, groupedPredictor(Wg));
   }
-  WIN_FEATURES.forEach((f, k) => console.log(`  ${f.padEnd(18)} ${(WIN_COEF[k] ?? 0).toFixed(2)} → ${w[k].toFixed(2)}${Wg ? `  ｜ 分组 ${WIN_GROUPS.map(([name]) => Wg[name][k].toFixed(2)).join(' / ')}` : ''}${fixed[k] ? '（数据无变化，保持不变）' : ''}`));
+  FEATS.forEach((f, k) => console.log(`  ${f.padEnd(18)} ${(base0[k] ?? 0).toFixed(2)} → ${w[k].toFixed(2)}${Wg ? `  ｜ 分组 ${WIN_GROUPS.map(([name]) => Wg[name][k].toFixed(2)).join(' / ')}` : ''}${fixed[k] ? '（数据无变化，保持不变）' : ''}`));
   if (real.length && games < 300) console.log(`  ⚠ 真实对局只有 ${games} 局，建议积累到 300–500 局再替换系数。`);
   suggestions.WIN_COEF = w.map(r2);
   console.log(`  export const WIN_COEF = [${suggestions.WIN_COEF.join(', ')}];`);
   if (Wg) {
     suggestions.WIN_COEF_V2 = Object.fromEntries(Object.entries(Wg).map(([name, ws]) => [name, ws.map(r2)]));
-    console.log(`  export const WIN_COEF_V2 = {\n${Object.entries(suggestions.WIN_COEF_V2).map(([name, ws]) => `    ${name}: [${ws.join(', ')}]`).join(',\n')}\n  };`);
+    console.log(`  export const ${SNV ? 'SNV_WIN_COEF' : 'WIN_COEF_V2'} = {\n${Object.entries(suggestions.WIN_COEF_V2).map(([name, ws]) => `    ${name}: [${ws.join(', ')}]`).join(',\n')}\n  };`);
   }
 }
 
@@ -446,6 +457,28 @@ if (setupGames.length) {
   if (setupGames.length < 150) console.log(`  ⚠ 只有 ${setupGames.length} 局：人数偏置 setupBias 建议 150–250 局以上再采纳，单个角色强度建议 800–1500 局以上。`);
   suggestions.roleStrengthAt10 = strength;
   suggestions.setupBias = bias;
+}
+
+// ── 2'. 梦殒春宵的开局强度（自对局）──
+// logit P(善良胜) = 人数偏置 + Σ 在场角色的贡献；角色贡献以 editions/snv/knowledge.mjs 的社区先验为中心收缩（λ 越大越信先验）。
+// 自对局的模拟玩家不会伪装、不会利用心上人或理发师之类的角色，所以这里给的是"模拟里的强度"，再与先验折中。
+if (SNV && simSetups.length >= 200 && !process.argv.includes('--no-setup')) {
+  const { SNV_ROLE_PRIOR } = await import('../editions/snv/knowledge.mjs');
+  const keys = Object.keys(SNV_ROLE_PRIOR);
+  const sizes = [...new Set(simSetups.map(g => g.roles.length))].sort((a, b) => a - b);
+  const rows = simSetups.map(g => ({ x: [...sizes.map(n => (n === g.roles.length ? 1 : 0)), ...keys.map(r => (g.roles.includes(r) ? 1 : 0))], y: g.y }));
+  const K = sizes.length + keys.length;
+  const prior = [...sizes.map(() => 0), ...keys.map(r => SNV_ROLE_PRIOR[r])];
+  const lam = Number(arg('setup-lambda', 20));
+  const w = fit(rows, K, { prior, lambda: [...sizes.map(() => 1e-3), ...keys.map(() => lam)] });
+  console.log(`\n②' 梦殒春宵开局强度（自对局 ${simSetups.length} 局，向先验收缩 λ=${lam}，单位：善良胜率的对数几率）`);
+  report(rows, w);
+  const strength = Object.fromEntries(keys.map((r, j) => [r, r2(w[sizes.length + j])]));
+  const bias = Object.fromEntries(sizes.map((n, j) => [n, r2(w[j])]));
+  keys.forEach((r, j) => console.log(`  ${r.padEnd(14)} 先验 ${SNV_ROLE_PRIOR[r].toFixed(2)} → ${w[sizes.length + j].toFixed(2)}（出场 ${simSetups.filter(g => g.roles.includes(r)).length} 局）`));
+  console.log(`  人数偏置：${JSON.stringify(bias)}`);
+  suggestions.snvRoleStrength = strength;
+  suggestions.snvSetupBias = bias;
 }
 
 // ── 3. 真实对局统计与玩家评价 ──

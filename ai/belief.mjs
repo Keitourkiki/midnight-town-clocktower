@@ -6,17 +6,41 @@ import { editionOf } from '../rules/registry.mjs';
 import { getBaseSetup } from '../rules/setup-counts.mjs';
 
 /**
- * opts（只供模拟使用）：ledger = 只用这部分账本（某名玩家知道的信息）；sourceParams(e) = 覆盖信息来源的分享/可靠程度。
+ * 剧本可以给世界加一个"类型"维度（梦殒春宵：恶魔是不是涡流），并给出每个世界的先验权重与公开的局面事实
+ * （每天谁投了票、谁提名了……，供证据判定使用）。暗流涌动没有这些：世界只有"恶魔座位 + 邪恶阵营"，先验都是 1。
  */
+function worldsOf(room, N, m) {
+  const ed = editionOf(room);
+  return ed.worlds ? ed.worlds(N, m) : worlds(N, m);
+}
+
+/**
+ * opts（只供模拟使用）：ledger = 只用这部分账本（某名玩家知道的信息）；sourceParams(e) = 覆盖信息来源的分享/可靠程度。
+ * 不带 opts 时按房间状态缓存（账本长度、天数、阶段、生死与真人分布不变时结果不变；ctx 只读）。
+ */
+const CTX_CACHE = new WeakMap();
 export function makeContext(room, opts = {}) {
+  if (opts.ledger || opts.sourceParams) return buildContext(room, opts);
+  const stamp = `${room.edition || ''}|${room.ledger?.length || 0}|${room.day}|${room.phase}|${room.seats.map(s => `${s.alive ? 1 : 0}${s.occupantType === 'human' ? 1 : 0}`).join('')}`;
+  const hit = CTX_CACHE.get(room);
+  if (hit && hit.stamp === stamp) return hit.ctx;
+  const ctx = buildContext(room, opts);
+  CTX_CACHE.set(room, { stamp, ctx });
+  return ctx;
+}
+
+function buildContext(room, opts) {
   const N = room.seats.length;
   const m = getBaseSetup(N).minion;
-  const W = worlds(N, m);
+  const W = worldsOf(room, N, m);
   const alive = room.seats.map(s => s.alive);
   const deathKey = deathKeysOf(room);
-  const w = new Float64Array(W.n).fill(1);
+  const ed = editionOf(room);
+  const facts = ed.worldFacts ? ed.worldFacts(room) : undefined;
+  const w = ed.worldPrior ? ed.worldPrior(room, W, facts) : new Float64Array(W.n).fill(1);
+  const T = W.type;
   const sources = new Map();
-  const publicOf = editionOf(room).publicEvidenceOf;
+  const publicOf = ed.publicEvidenceOf;
   for (const e of opts.ledger || room.ledger || []) {
     if (e.t === 'info' && e.ev && !e.custom) {
       const p = opts.sourceParams ? opts.sourceParams(e) : sourceParams(room, e.seat, e.role);
@@ -26,26 +50,27 @@ export function makeContext(room, opts = {}) {
       const sig = evidenceSig(e.ev, e.day, deathKey);
       const repeat = src.seen.has(sig);
       src.seen.add(sig);
-      const tm = { day: e.day, deathKey };
-      for (let j = 0; j < W.n; j++) src.lrel[j] *= itemLik(e.ev, W.demon[j], W.mask[j], N, alive, tm);
+      const tm = facts ? { day: e.day, deathKey, facts } : { day: e.day, deathKey };
+      for (let j = 0; j < W.n; j++) src.lrel[j] *= itemLik(e.ev, W.demon[j], W.mask[j], N, alive, tm, T ? T[j] : 0);
       if (!repeat) {
         src.k++;
         src.nz *= itemNoise(e.ev, N, m);
       }
     } else {
       const ev = publicOf ? publicOf(e) : null;
-      if (ev) for (let j = 0; j < W.n; j++) w[j] *= publicLik(ev, W.demon[j], W.mask[j]);
+      if (ev) for (let j = 0; j < W.n; j++) w[j] *= publicLik(ev, W.demon[j], W.mask[j], T ? T[j] : 0);
     }
   }
   for (const src of sources.values()) {
     for (let j = 0; j < W.n; j++) w[j] *= mixSource(src, src.lrel[j], src.nz);
   }
-  return { room, N, m, W, w, sources, alive, deathKey };
+  return { room, N, m, W, w, sources, alive, deathKey, facts };
 }
 
 /** 在基础权重上追加一条假设的私密信息（并入该来源）与若干公开后果。 */
 export function hypWeights(ctx, info, pub) {
-  const { room, N, m, W, sources, alive, deathKey } = ctx;
+  const { room, N, m, W, sources, alive, deathKey, facts } = ctx;
+  const T = W.type;
   const w = Float64Array.from(ctx.w);
   if (info) {
     const p = sourceParams(room, info.seat, info.role);
@@ -54,15 +79,15 @@ export function hypWeights(ctx, info, pub) {
     if (p) {
       const nz0 = src ? src.nz : 1;
       const nz1 = src?.seen.has(evidenceSig(info.ev, day, deathKey)) ? nz0 : nz0 * itemNoise(info.ev, N, m);
-      const tm = { day, deathKey };
+      const tm = facts ? { day, deathKey, facts } : { day, deathKey };
       for (let j = 0; j < W.n; j++) {
         const lr0 = src ? src.lrel[j] : 1;
         const old = src ? mixSource(src, lr0, nz0) : 1;
-        w[j] = (w[j] / old) * mixSource(src || p, lr0 * itemLik(info.ev, W.demon[j], W.mask[j], N, alive, tm), nz1);
+        w[j] = (w[j] / old) * mixSource(src || p, lr0 * itemLik(info.ev, W.demon[j], W.mask[j], N, alive, tm, T ? T[j] : 0), nz1);
       }
     }
   }
-  for (const ev of pub || []) for (let j = 0; j < W.n; j++) w[j] *= publicLik(ev, W.demon[j], W.mask[j]);
+  for (const ev of pub || []) for (let j = 0; j < W.n; j++) w[j] *= publicLik(ev, W.demon[j], W.mask[j], T ? T[j] : 0);
   return w;
 }
 
@@ -86,12 +111,14 @@ export function votePressure(room, alive) {
   return { p, lambda: lambdaMax * (1 - Math.exp(-total)) };
 }
 
-/** 某个世界（恶魔座位 + 全部邪恶座位）能否同时解释信息账本里的所有信息（测试与调试用）。 */
-export function worldExplains(room, demon, evilSeats) {
+/** 某个世界（恶魔座位 + 全部邪恶座位，梦殒春宵另有世界类型）能否同时解释信息账本里的所有信息（测试与调试用）。 */
+export function worldExplains(room, demon, evilSeats, type = 0) {
   const N = room.seats.length;
   const alive = room.seats.map(s => s.alive);
   const deathKey = deathKeysOf(room);
+  const facts = editionOf(room).worldFacts?.(room);
   let mask = 0;
   for (const i of evilSeats) mask |= 1 << i;
-  return (room.ledger || []).every(e => !(e.t === 'info' && e.ev && !e.custom) || consistent(e.ev, demon, mask, N, alive, { day: e.day, deathKey }));
+  return (room.ledger || []).every(e => !(e.t === 'info' && e.ev && !e.custom)
+    || consistent(e.ev, demon, mask, N, alive, facts ? { day: e.day, deathKey, facts } : { day: e.day, deathKey }, type));
 }

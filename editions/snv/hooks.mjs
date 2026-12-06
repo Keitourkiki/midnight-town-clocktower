@@ -75,8 +75,13 @@ export function snvOnNominate(room, from, target) {
   if (!curse) return false;
   const witch = room.seats[curse.by];
   const alive = room.seats.filter(s => s.alive).length;
-  // 官方百科（状态）：女巫醉/毒时诅咒不生效，清醒后又生效。
-  if (!(witch && hasAbility(witch) && witch.role === 'witch' && isHealthy(room, curse.by)) || alive <= 3) return false;
+  // 官方百科（状态）：女巫醉/毒时诅咒不生效，清醒后又生效。诅咒因此没有生效时，算数学家要数的一次能力异常。
+  const holds = Boolean(witch && hasAbility(witch) && witch.role === 'witch');
+  if (!holds || alive <= 3) return false;
+  if (!isHealthy(room, curse.by)) {
+    markAbnormal(room, curse.by, 'witch');
+    return false;
+  }
   const s = room.seats[from];
   if (!s.alive) return false;
   s.alive = false;

@@ -12,7 +12,7 @@
 import { poisonedSeat } from './core.mjs';
 import {
   getApparentRole, getNightRequiredCount, buildNightPromptForRole, buildStorytellerView, publicLogFields, randomCode, isGamePrivateLog, wakePrompt,
-  redHerringSeat, stPoisonSeat, protectedSeat, masterOf, editionViewerExtras, grimoireReminders, roleDef, editionOf, DEFAULT_EDITION, hasAbility
+  redHerringSeat, stPoisonSeat, protectedSeat, masterOf, editionViewerExtras, grimoireReminders, roleDef, editionOf, DEFAULT_EDITION, hasAbility, nightPendingCount
 } from './engine.mjs';
 
 // 角色的 [名称, 类别名, 能力, 图标, 默认阵营]（与 ROLES 的格式相同，包含所有剧本的角色）。
@@ -299,7 +299,7 @@ export async function createCloudSnapshot(room) {
     phase: room.phase,
     day: room.day,
     resolving: Boolean(room.night),
-    nightPending: night && !room.night ? room.seats.filter(s => hasAbility(s) && s.occupantType === 'human' && !s.nightDone).length : 0,
+    nightPending: night && !room.night ? nightPendingCount(room) : 0,
     presetLocks: room.presetLocks || 0,
     // 只放令牌指纹：申请接管的人、看过魔典的人能在自己的界面上看到对应提示。
     pendingFps: await Promise.all((room.joinRequests || []).map(r => tokenFingerprint(r.token))),

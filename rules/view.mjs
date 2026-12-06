@@ -54,9 +54,20 @@ export function editionViewerExtras(room, i) {
       x.nightPrompt = (c && ed.nightPrompt?.(room, i, c)) || `【${roleName(abilityOf(s))}】今夜无需手动选人，请点击「确认闭眼」以同步推进到黎明。`;
     }
   }
+  // 已经闭眼的人：等别人行动与说书人结算时看到同一句话（暗流涌动分成两句），看不出夜里是不是还在等某个死后保留能力的人。
   const w = room.night?.wake;
+  if (room.phase === 'night' && s.alive && (s.nightDone || room.night) && !(w && w.seat === i)) x.nightPrompt = '你已闭眼，等待天亮…';
   if (w && w.seat === i) x.wake = wakeFields(w);
   return Object.assign(x, ed.viewerExtras?.(room, i) || {});
+}
+
+/**
+ * 还没完成夜间行动的真人数。暗流涌动与 v1 相同；其他剧本里死后保留能力的爪牙（亡骨魔杀死的）不计入玩家看到的人数，
+ * 否则"存活的人都闭眼了、还差一人"会暴露有人死后仍在行动（说书人看到全部）。
+ */
+export function nightPendingCount(room, forStoryteller = false) {
+  const hide = !isTb(room) && !forStoryteller;
+  return room.seats.filter(s => hasAbility(s) && s.occupantType === 'human' && !s.nightDone && !(hide && !s.alive)).length;
 }
 
 export function buildStorytellerView(room) {
@@ -272,7 +283,7 @@ export function sanitizeRoomForViewer(room, viewerToken) {
       nightPrompt: myNightPrompt,
       wake: myWake,
       joinPending: Boolean(viewerToken && mySeat === -1 && (room.joinRequests || []).some(r => r.token === viewerToken)),
-      nightPending: room.phase === 'night' && !room.night ? room.seats.filter(s => hasAbility(s) && s.occupantType === 'human' && !s.nightDone).length : 0,
+      nightPending: room.phase === 'night' && !room.night ? nightPendingCount(room, isStoryteller) : 0,
       receivedInfo: room.phase === 'end' && mySeat !== -1 ? (room.ledger || []).some(e => e.t === 'info' && e.seat === mySeat) : null,
       watchOnly: Boolean(viewerToken && !isStoryteller && room.phase !== 'end' && (room.grimoireSeen || []).includes(viewerToken)),
       ...(extras || {})

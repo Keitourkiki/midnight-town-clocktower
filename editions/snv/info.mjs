@@ -7,10 +7,11 @@ import { abnormalSinceDawn, filterByMode, markUsed, seatName, snvInfo, stepTarge
 
 const range = n => [...Array(n + 1).keys()];
 
-/** 钟表匠：恶魔到最近爪牙的步数（顺时针、逆时针取小；死者也算座位）。 */
+/** 钟表匠：恶魔到最近爪牙的步数（顺时针、逆时针取小；死者也算座位）。中途获得这个能力时按存活的恶魔算。 */
 export function clockDistance(room) {
   const N = room.seats.length;
-  const demon = room.seats.findIndex(s => roleTeam(s.role) === 'demon');
+  const alive = room.seats.findIndex(s => s.alive && roleTeam(s.role) === 'demon');
+  const demon = alive !== -1 ? alive : room.seats.findIndex(s => roleTeam(s.role) === 'demon');
   const minions = room.seats.filter(s => roleTeam(s.role) === 'minion').map(s => s.index);
   if (demon === -1 || !minions.length) return null;
   return Math.min(...minions.map(m => Math.min((m - demon + N) % N, (demon - m + N) % N)));

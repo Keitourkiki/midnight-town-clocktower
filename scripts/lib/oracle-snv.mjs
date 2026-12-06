@@ -348,7 +348,10 @@ export function checkSnvRoom(room) {
     let truth = null;
     let pair = null; // 博学者：[真假, 真假]
     if (ev.k === 'clock') {
-      const demons = roles.map((r, i) => i).filter(i => isDemon(roles[i]));
+      // 中途获得钟表匠能力时可能有死去的旧恶魔：只有一名存活恶魔时按他算；没有存活恶魔时按唯一的恶魔算；否则无法判断。
+      const all = roles.map((r, i) => i).filter(i => isDemon(roles[i]));
+      const living = all.filter(i => alive[i]);
+      const demons = living.length ? living : all;
       const minions = roles.map((r, i) => i).filter(i => isMinion(roles[i]));
       if (demons.length === 1 && minions.length) {
         const d = demons[0];
@@ -673,7 +676,12 @@ export function checkSnvRoom(room) {
         if (e.from >= 0) {
           if (!alive[e.from]) bad(e, 'nom', '死亡的玩家不能提名');
           if (isMinion(roles[e.from])) nomMinion[curDay] = true;
-          if (curseValid(e.from) === true) expectWitchDeath = e.from;
+          const cv = curseValid(e.from);
+          if (cv === true) expectWitchDeath = e.from;
+          else {
+            // 诅咒因女巫醉/毒而没有生效：可能算一次能力异常（只放宽数学家的上界）。
+            for (const a of (lastNight?.acts || []).filter(x => x.role === 'witch' && x.targets?.[0] === e.from && !x.wake)) abn.push({ k, seat: a.seat, sure: false });
+          }
         }
         break;
       case 'vote':

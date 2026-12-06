@@ -26,5 +26,5 @@ export { checkWin } from './rules/win.mjs';
 export { slayerShotState, nominateState, castVoteState, finishVote, advanceDayState } from './rules/day.mjs';
 export { sendChatState, sendWhisperState } from './rules/chat.mjs';
 export {
-  buildStorytellerView, buildNightPromptForRole, publicLogFields, sanitizeRoomForViewer, wakePrompt, editionViewerExtras, grimoireReminders
+  buildStorytellerView, buildNightPromptForRole, publicLogFields, sanitizeRoomForViewer, wakePrompt, editionViewerExtras, grimoireReminders, nightPendingCount
 } from './rules/view.mjs';

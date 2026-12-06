@@ -49,3 +49,12 @@ test('登记表：角色信息与 ROLES / ROLE_GROUPS 一致，房间剧本缺�
   assert.equal(scriptRoles({}), ROLES);
   assert.equal(scriptGroups({}), ROLE_GROUPS);
 });
+
+test('登记表：暗流涌动的证据种类都已登记（"没有外来者"与任何世界相容，不登记）', async () => {
+  const { infoEvidence, publicEvidence } = await import('../rules/registry.mjs');
+  for (const k of ['pair_tf', 'pair_out', 'pair_min', 'chef', 'empath', 'ft', 'reveal']) assert.equal(typeof infoEvidence(k)?.holds, 'function', k);
+  assert.equal(infoEvidence('no_out'), null);
+  assert.equal(infoEvidence('ft').timed, true);
+  for (const k of ['nightdeath', 'slayer_miss', 'virgin']) assert.equal(typeof publicEvidence(k), 'function', k);
+  assert.equal(publicEvidence('unknown'), null);
+});

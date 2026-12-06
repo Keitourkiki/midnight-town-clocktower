@@ -2,6 +2,7 @@
 
 import { consistent, deathKeysOf, evidenceSig, itemLik, mixSource, publicLik, sourceParams } from './evidence.mjs';
 import { worlds } from './worlds.mjs';
+import { editionOf } from '../rules/registry.mjs';
 import { getBaseSetup } from '../rules/setup-counts.mjs';
 
 export function makeContext(room) {
@@ -11,6 +12,7 @@ export function makeContext(room) {
   const deathKey = deathKeysOf(room);
   const w = new Float64Array(W.n).fill(1);
   const sources = new Map();
+  const publicOf = editionOf(room).publicEvidenceOf;
   for (const e of room.ledger || []) {
     if (e.t === 'info' && e.ev && !e.custom) {
       const p = sourceParams(room, e.seat, e.role);
@@ -24,9 +26,7 @@ export function makeContext(room) {
       for (let j = 0; j < W.n; j++) src.lrel[j] *= itemLik(e.ev, W.demon[j], W.mask[j], N, alive, tm);
       if (!repeat) src.k++;
     } else {
-      const ev = e.t === 'death' && e.cause === 'night' ? { k: 'nightdeath', x: e.seat }
-        : e.t === 'slayer_miss' ? { k: 'slayer_miss', x: e.x }
-        : e.t === 'virgin' ? { k: 'virgin', n: e.n } : null;
+      const ev = publicOf ? publicOf(e) : null;
       if (ev) for (let j = 0; j < W.n; j++) w[j] *= publicLik(ev, W.demon[j], W.mask[j]);
     }
   }

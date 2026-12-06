@@ -996,58 +996,6 @@ function grimoireText(room, view) {
   return `${seats}${room.bluffs?.length ? ` ｜ 恶魔伪装：${room.bluffs.join('、')}` : ''}`;
 }
 
-// ── ai/worlds.mjs ──
-// 可能世界的枚举：所有"恶魔座位 + 爪牙集合"组合（按人数缓存）。
-
-const COMBOS = new Map();
-function combos(n, k) {
-  const key = `${n}:${k}`;
-  if (COMBOS.has(key)) return COMBOS.get(key);
-  const out = [];
-  const cur = [];
-  (function rec(start) {
-    if (cur.length === k) return void out.push([...cur]);
-    for (let i = start; i < n; i++) {
-      cur.push(i);
-      rec(i + 1);
-      cur.pop();
-    }
-  })(0);
-  COMBOS.set(key, out);
-  return out;
-}
-
-const WORLDS = new Map();
-function worlds(N, m) {
-  const key = `${N}:${m}`;
-  if (WORLDS.has(key)) return WORLDS.get(key);
-  const demon = [];
-  const mask = [];
-  for (let d = 0; d < N; d++) {
-    const others = Array.from({ length: N }, (_, i) => i).filter(i => i !== d);
-    for (const c of combos(N - 1, m)) {
-      let msk = 1 << d;
-      for (const j of c) msk |= 1 << others[j];
-      demon.push(d);
-      mask.push(msk);
-    }
-  }
-  const W = { n: demon.length, demon: Int8Array.from(demon), mask: Int32Array.from(mask) };
-  WORLDS.set(key, W);
-  return W;
-}
-
-function popcount(x) {
-  x -= (x >>> 1) & 0x55555555;
-  x = (x & 0x33333333) + ((x >>> 2) & 0x33333333);
-  return (((x + (x >>> 4)) & 0x0f0f0f0f) * 0x01010101) >>> 24;
-}
-
-function adjPairs(mask, N) {
-  const rot = (mask >>> 1) | ((mask & 1) << (N - 1));
-  return popcount(mask & rot);
-}
-
 // ── editions/tb/knowledge.mjs ──
 // AI 说书人的"社区经验"（暗流涌动）：所有可由人调整的先验知识都集中在这里。
 // 服务端、浏览器、单文件版共用。修改后运行 `npm test` 与 `npm run build`。
@@ -1215,54 +1163,44 @@ const KNOWLEDGE = {
 
 const ONE_SHOT = new Set(['washerwoman', 'librarian', 'investigator', 'chef']);
 const MISS = 0.05; // 可靠来源给出与该世界矛盾的信息的概率
-const RH_MISS = 0.3; // 占卜师"是"但两人都不是恶魔：可能是红鲱鱼
 const NOISE = 0.5; // 不可靠来源每条信息的似然（与世界无关）
 
+// ── 世界与时间的小工具（各剧本的证据定义共用） ──
+
+/** 座位 i 在世界 mask 里是否邪恶（1 / 0）。 */
+const worldBit = (mask, i) => (mask >>> i) & 1;
+
 /**
- * 一条私密信息在某个世界里是否成立（不含任何折扣）。
- * 世界只描述"现在的恶魔 d + 邪恶阵营"。恶魔可能中途换人（自刀传位、红唇继任），所以按信息所在的那一晚判断：
- * 一名在那晚之后才死去的邪恶玩家，可以是当时的恶魔（前任恶魔）；此时现在的恶魔 d 当晚还只是爪牙。
+ * 恶魔可能中途换人（自刀传位、红唇继任），所以信息按它所在的那一晚判断：
+ * 一名在那晚之后才死去的邪恶玩家 x，可以是当时的恶魔（前任恶魔）。
  * tm = { day: 信息所在的夜晚, deathKey: 每个座位的死亡时刻（2×天 + 白天死亡 1 / 夜里死亡 0） }。
  */
-function consistent(ev, d, mask, N, alive, tm = null) {
-  const bit = i => (mask >>> i) & 1;
+function formerDemon(mask, alive, tm, x) {
   const at = 2 * (tm?.day ?? Infinity) + 0.5; // 夜里的信息在当晚的死亡之后、次日白天之前
-  const formerDemon = x => Boolean(alive && !alive[x] && bit(x) && (tm?.deathKey?.[x] ?? Infinity) > at);
-  const dLaterHeir = exclude => {
-    for (let x = 0; x < N; x++) if (!exclude.includes(x) && x !== d && formerDemon(x)) return true;
-    return false;
-  };
-  switch (ev.k) {
-    case 'pair_tf':
-    case 'pair_out':
-      return !(bit(ev.a) && bit(ev.b));
-    case 'pair_min': {
-      // 现在的恶魔若是之后才继任的，当晚他还是爪牙。
-      const minion = i => bit(i) && (i !== d || dLaterHeir([i]));
-      return minion(ev.a) || minion(ev.b);
-    }
-    case 'chef':
-      return adjPairs(mask, N) === ev.n;
-    case 'empath':
-      return ev.nb.reduce((c, i) => c + bit(i), 0) === ev.n;
-    case 'ft': {
-      // "是"：当晚的恶魔在两人之中——可以是现在的恶魔，也可以是那晚之后才死去的前任恶魔。
-      // "否"：现在的恶魔若在两人之中，只有他是之后才继任的（当晚另有其人是恶魔），这条"否"才成立。
-      const pair = [ev.a, ev.b];
-      if (ev.yes) return pair.some(x => x === d || formerDemon(x));
-      return !pair.includes(d) || dLaterHeir(pair);
-    }
-    case 'reveal':
-      return (roleAlign(ev.role) === 'evil') === Boolean(bit(ev.x));
-    default:
-      return true;
-  }
+  return Boolean(alive && !alive[x] && worldBit(mask, x) && (tm?.deathKey?.[x] ?? Infinity) > at);
+}
+
+/** 除 exclude 与 d 以外，是否有人可以是那晚的前任恶魔（此时现在的恶魔 d 当晚还只是爪牙）。 */
+function laterHeir(d, mask, N, alive, tm, exclude) {
+  for (let x = 0; x < N; x++) if (!exclude.includes(x) && x !== d && formerDemon(mask, alive, tm, x)) return true;
+  return false;
+}
+
+/**
+ * 一条私密信息在某个世界（现在的恶魔 d + 邪恶阵营 mask）里是否成立（不含任何折扣）。
+ * 每种信息的判定由剧本登记（暗流涌动见 editions/tb/evidence.mjs）；没有登记的种类与任何世界都相容。
+ */
+function consistent(ev, d, mask, N, alive, tm = null) {
+  const def = infoEvidence(ev.k);
+  return def ? def.holds(ev, d, mask, N, alive, tm) : true;
 }
 
 // 旧记录里的 ev.c（"会出面认领的真目标"）不再使用：那是从魔典真相推出来的，线下有没有人认领系统并没有观察到，
 // 用它会让"公开信念"依赖玩家看不到的身份（交换两人的真实身份、信息不变，信念却会变）。自对局里去掉它对预测准确度没有可测的影响。
 function itemLik(ev, d, mask, N, alive, tm) {
-  return consistent(ev, d, mask, N, alive, tm) ? 1 : ev.k === 'ft' && ev.yes ? RH_MISS : MISS;
+  const def = infoEvidence(ev.k);
+  if (!def || def.holds(ev, d, mask, N, alive, tm)) return 1;
+  return def.miss?.(ev) ?? MISS;
 }
 
 /**
@@ -1271,8 +1209,8 @@ function itemLik(ev, d, mask, N, alive, tm) {
  */
 function evidenceSig(ev, day, deathKey) {
   const { c, ...core } = ev;
-  if (ev.k !== 'ft') return JSON.stringify(core);
-  // 占卜：期间若有人死亡（恶魔可能已换人），同一对的同一结果就是新信息。
+  if (!infoEvidence(ev.k)?.timed) return JSON.stringify(core);
+  // 例如占卜：期间若有人死亡（恶魔可能已换人），同一对的同一结果就是新信息。
   const at = 2 * day + 0.5;
   const deaths = (deathKey || []).filter(x => x != null && x < at).length;
   return `${JSON.stringify(core)}|${deaths}`;
@@ -1284,18 +1222,10 @@ function deathKeysOf(room) {
   return key;
 }
 
+/** 公开事件（夜里死亡、猎手打空……）在某个世界里的相对似然；没有登记的种类为 1。 */
 function publicLik(ev, d, mask) {
-  const bit = i => (mask >>> i) & 1;
-  switch (ev.k) {
-    case 'nightdeath':
-      return ev.x !== d && bit(ev.x) ? 0.3 : 1;
-    case 'slayer_miss':
-      return ev.x === d ? 0.6 : 1;
-    case 'virgin':
-      return bit(ev.n) ? 0.1 : 1;
-    default:
-      return 1;
-  }
+  const f = publicEvidence(ev.k);
+  return f ? f(ev, d, mask) : 1;
 }
 
 /** 某座位作为信息来源的分享程度与可靠程度；AI 补位玩家不分享（返回 null）。 */
@@ -1311,6 +1241,58 @@ function sourceParams(room, seat, role) {
 }
 
 const mixSource = (p, lrel, k) => (1 - p.sh) + p.sh * ((1 - p.q) * lrel + p.q * NOISE ** k);
+
+// ── ai/worlds.mjs ──
+// 可能世界的枚举：所有"恶魔座位 + 爪牙集合"组合（按人数缓存）。
+
+const COMBOS = new Map();
+function combos(n, k) {
+  const key = `${n}:${k}`;
+  if (COMBOS.has(key)) return COMBOS.get(key);
+  const out = [];
+  const cur = [];
+  (function rec(start) {
+    if (cur.length === k) return void out.push([...cur]);
+    for (let i = start; i < n; i++) {
+      cur.push(i);
+      rec(i + 1);
+      cur.pop();
+    }
+  })(0);
+  COMBOS.set(key, out);
+  return out;
+}
+
+const WORLDS = new Map();
+function worlds(N, m) {
+  const key = `${N}:${m}`;
+  if (WORLDS.has(key)) return WORLDS.get(key);
+  const demon = [];
+  const mask = [];
+  for (let d = 0; d < N; d++) {
+    const others = Array.from({ length: N }, (_, i) => i).filter(i => i !== d);
+    for (const c of combos(N - 1, m)) {
+      let msk = 1 << d;
+      for (const j of c) msk |= 1 << others[j];
+      demon.push(d);
+      mask.push(msk);
+    }
+  }
+  const W = { n: demon.length, demon: Int8Array.from(demon), mask: Int32Array.from(mask) };
+  WORLDS.set(key, W);
+  return W;
+}
+
+function popcount(x) {
+  x -= (x >>> 1) & 0x55555555;
+  x = (x & 0x33333333) + ((x >>> 2) & 0x33333333);
+  return (((x + (x >>> 4)) & 0x0f0f0f0f) * 0x01010101) >>> 24;
+}
+
+function adjPairs(mask, N) {
+  const rot = (mask >>> 1) | ((mask & 1) << (N - 1));
+  return popcount(mask & rot);
+}
 
 // ── rules/setup-counts.mjs ──
 // 官方配板人数表（镇民/外来者/爪牙/恶魔数量）。
@@ -1351,6 +1333,7 @@ function makeContext(room) {
   const deathKey = deathKeysOf(room);
   const w = new Float64Array(W.n).fill(1);
   const sources = new Map();
+  const publicOf = editionOf(room).publicEvidenceOf;
   for (const e of room.ledger || []) {
     if (e.t === 'info' && e.ev && !e.custom) {
       const p = sourceParams(room, e.seat, e.role);
@@ -1364,9 +1347,7 @@ function makeContext(room) {
       for (let j = 0; j < W.n; j++) src.lrel[j] *= itemLik(e.ev, W.demon[j], W.mask[j], N, alive, tm);
       if (!repeat) src.k++;
     } else {
-      const ev = e.t === 'death' && e.cause === 'night' ? { k: 'nightdeath', x: e.seat }
-        : e.t === 'slayer_miss' ? { k: 'slayer_miss', x: e.x }
-        : e.t === 'virgin' ? { k: 'virgin', n: e.n } : null;
+      const ev = publicOf ? publicOf(e) : null;
       if (ev) for (let j = 0; j < W.n; j++) w[j] *= publicLik(ev, W.demon[j], W.mask[j]);
     }
   }
@@ -4630,6 +4611,61 @@ const NIGHT_STEPS = {
   }
 };
 
+// ── editions/tb/evidence.mjs ──
+// 暗流涌动的证据种类。AI 说书人的公开信念（ai/belief.mjs）只通过登记表读取这里的定义。
+//
+// 私密信息：holds(ev, d, mask, N, alive, tm) = 这条信息在"现在的恶魔 d + 邪恶阵营 mask"这个世界里是否成立；
+//           miss(ev) = 可靠来源给出不成立信息的概率（缺省用 ai/evidence.mjs 的 MISS）；
+//           timed = 同一来源重复给出同样内容时，期间若有人死亡就算一条新信息（恶魔可能已经换人）。
+// 公开事件：(ev, d, mask) => 该事件在这个世界里的相对似然。
+// 世界只描述现在的恶魔；按信息所在那一晚判断时，"那晚之后才死去的邪恶玩家"可以是当时的恶魔（见 formerDemon / laterHeir）。
+
+
+const RH_MISS = 0.3; // 占卜师"是"但两人都不是恶魔：可能是红鲱鱼
+
+const pairNotBothEvil = { holds: (ev, d, mask) => !(worldBit(mask, ev.a) && worldBit(mask, ev.b)) };
+
+const TB_INFO_EVIDENCE = {
+  pair_tf: pairNotBothEvil,
+  pair_out: pairNotBothEvil,
+  pair_min: {
+    // 现在的恶魔若是之后才继任的，当晚他还是爪牙。
+    holds(ev, d, mask, N, alive, tm) {
+      const minion = i => worldBit(mask, i) && (i !== d || laterHeir(d, mask, N, alive, tm, [i]));
+      return minion(ev.a) || minion(ev.b);
+    }
+  },
+  chef: { holds: (ev, d, mask, N) => adjPairs(mask, N) === ev.n },
+  empath: { holds: (ev, d, mask) => ev.nb.reduce((c, i) => c + worldBit(mask, i), 0) === ev.n },
+  ft: {
+    // "是"：当晚的恶魔在两人之中——可以是现在的恶魔，也可以是那晚之后才死去的前任恶魔。
+    // "否"：现在的恶魔若在两人之中，只有他是之后才继任的（当晚另有其人是恶魔），这条"否"才成立。
+    holds(ev, d, mask, N, alive, tm) {
+      const pair = [ev.a, ev.b];
+      if (ev.yes) return pair.some(x => x === d || formerDemon(mask, alive, tm, x));
+      return !pair.includes(d) || laterHeir(d, mask, N, alive, tm, pair);
+    },
+    miss: ev => (ev.yes ? RH_MISS : undefined),
+    timed: true
+  },
+  reveal: { holds: (ev, d, mask) => (roleAlign(ev.role) === 'evil') === Boolean(worldBit(mask, ev.x)) }
+  // no_out（图书管理员"没有外来者"）与任何世界都相容，不登记。
+};
+
+const TB_PUBLIC_EVIDENCE = {
+  nightdeath: (ev, d, mask) => (ev.x !== d && worldBit(mask, ev.x) ? 0.3 : 1),
+  slayer_miss: (ev, d) => (ev.x === d ? 0.6 : 1),
+  virgin: (ev, d, mask) => (worldBit(mask, ev.n) ? 0.1 : 1)
+};
+
+/** 账本条目 → 公开事件（夜里死亡、猎手打空、贞洁者处决了镇民提名者）；其他条目返回 null。 */
+function tbPublicEvidence(e) {
+  if (e.t === 'death' && e.cause === 'night') return { k: 'nightdeath', x: e.seat };
+  if (e.t === 'slayer_miss') return { k: 'slayer_miss', x: e.x };
+  if (e.t === 'virgin') return { k: 'virgin', n: e.n };
+  return null;
+}
+
 // ── editions/tb/edition.mjs ──
 // 暗流涌动（Trouble Brewing）的剧本定义：规则引擎通过 rules/registry.mjs 读取这里的角色、夜晚顺序与夜间步骤。
 
@@ -4650,7 +4686,10 @@ function tbEdition() {
       onNightStart,
       botTargets,
       actionNote,
-      onSubmit
+      onSubmit,
+      infoEvidence: TB_INFO_EVIDENCE,
+      publicEvidence: TB_PUBLIC_EVIDENCE,
+      publicEvidenceOf: tbPublicEvidence
     };
   }
   return EDITION;
@@ -4666,7 +4705,8 @@ function tbEdition() {
 //   night   { 角色键: { order: [首夜, 其他夜晚], targets?: [首夜, 其他夜晚], notSelf? } }
 //   steps   { 角色键: (room, idx) => 裁量点 | null }   夜晚按 order 依次执行
 //   可选钩子：wakeSeats、infoRolesTonight、onNightStart、botTargets、actionNote、onSubmit（见 editions/tb/night.mjs）
-// 角色键在所有剧本之间唯一。房间用 room.edition 指定剧本，缺省为暗流涌动。
+//   AI 用的证据种类：infoEvidence、publicEvidence、publicEvidenceOf（见 editions/tb/evidence.mjs）
+// 角色键、证据种类在所有剧本之间唯一。房间用 room.edition 指定剧本，缺省为暗流涌动。
 
 
 const DEFAULT_EDITION = 'tb';
@@ -4674,11 +4714,17 @@ const DEFAULT_EDITION = 'tb';
 // 第一次查询时才建立索引：剧本模块与规则模块互相引用，模块加载阶段不能读对方的常量。
 let EDITIONS = null;
 let ROLE_INDEX = null;
+let INFO_EVIDENCE = null;
+let PUBLIC_EVIDENCE = null;
 function index() {
   if (!ROLE_INDEX) {
     EDITIONS = new Map([tbEdition()].map(ed => [ed.id, ed]));
     ROLE_INDEX = new Map();
+    INFO_EVIDENCE = new Map();
+    PUBLIC_EVIDENCE = new Map();
     for (const ed of EDITIONS.values()) {
+      for (const [k, def] of Object.entries(ed.infoEvidence || {})) INFO_EVIDENCE.set(k, def);
+      for (const [k, f] of Object.entries(ed.publicEvidence || {})) PUBLIC_EVIDENCE.set(k, f);
       for (const [team, keys] of Object.entries(ed.groups)) {
         for (const key of keys) {
           const [name, teamName, ability, icon, align] = ed.roles[key];
@@ -4726,6 +4772,18 @@ function scriptRoles(room) {
 
 function scriptGroups(room) {
   return editionOf(room).groups;
+}
+
+/** 私密信息种类的定义 { holds, miss?, timed? }；未登记为 null。 */
+function infoEvidence(k) {
+  index();
+  return INFO_EVIDENCE.get(k) || null;
+}
+
+/** 公开事件种类的似然函数；未登记为 null。 */
+function publicEvidence(k) {
+  index();
+  return PUBLIC_EVIDENCE.get(k) || null;
 }
 
 /** 某个能力今夜需要选择的玩家数（第 1 夜为首夜）。 */

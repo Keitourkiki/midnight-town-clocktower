@@ -3,6 +3,7 @@
 import {
   NIGHT_META, NIGHT_STEPS, WAKE_SEATS, actionNote, botTargets, infoRolesTonight, onNightStart, onSubmit
 } from './night.mjs';
+import { TB_INFO_EVIDENCE, TB_PUBLIC_EVIDENCE, tbPublicEvidence } from './evidence.mjs';
 import { ROLES, ROLE_GROUPS } from './roles.mjs';
 
 let EDITION = null;
@@ -21,7 +22,10 @@ export function tbEdition() {
       onNightStart,
       botTargets,
       actionNote,
-      onSubmit
+      onSubmit,
+      infoEvidence: TB_INFO_EVIDENCE,
+      publicEvidence: TB_PUBLIC_EVIDENCE,
+      publicEvidenceOf: tbPublicEvidence
     };
   }
   return EDITION;

@@ -1,8 +1,7 @@
 // 证据似然：每条私密信息与公开事件在某个世界里是否成立、按信息来源合并。
 
-import { adjPairs } from './worlds.mjs';
 import { KNOWLEDGE } from '../editions/tb/knowledge.mjs';
-import { roleAlign } from '../rules/registry.mjs';
+import { infoEvidence, publicEvidence } from '../rules/registry.mjs';
 
 // ───────────────────────── 公开信息推理（可能世界） ─────────────────────────
 // 枚举所有"恶魔座位 + 爪牙集合"组合，用系统发出的信息与公开事件给每个组合打权重，
@@ -13,54 +12,44 @@ import { roleAlign } from '../rules/registry.mjs';
 
 const ONE_SHOT = new Set(['washerwoman', 'librarian', 'investigator', 'chef']);
 const MISS = 0.05; // 可靠来源给出与该世界矛盾的信息的概率
-const RH_MISS = 0.3; // 占卜师"是"但两人都不是恶魔：可能是红鲱鱼
 const NOISE = 0.5; // 不可靠来源每条信息的似然（与世界无关）
 
+// ── 世界与时间的小工具（各剧本的证据定义共用） ──
+
+/** 座位 i 在世界 mask 里是否邪恶（1 / 0）。 */
+export const worldBit = (mask, i) => (mask >>> i) & 1;
+
 /**
- * 一条私密信息在某个世界里是否成立（不含任何折扣）。
- * 世界只描述"现在的恶魔 d + 邪恶阵营"。恶魔可能中途换人（自刀传位、红唇继任），所以按信息所在的那一晚判断：
- * 一名在那晚之后才死去的邪恶玩家，可以是当时的恶魔（前任恶魔）；此时现在的恶魔 d 当晚还只是爪牙。
+ * 恶魔可能中途换人（自刀传位、红唇继任），所以信息按它所在的那一晚判断：
+ * 一名在那晚之后才死去的邪恶玩家 x，可以是当时的恶魔（前任恶魔）。
  * tm = { day: 信息所在的夜晚, deathKey: 每个座位的死亡时刻（2×天 + 白天死亡 1 / 夜里死亡 0） }。
  */
-export function consistent(ev, d, mask, N, alive, tm = null) {
-  const bit = i => (mask >>> i) & 1;
+export function formerDemon(mask, alive, tm, x) {
   const at = 2 * (tm?.day ?? Infinity) + 0.5; // 夜里的信息在当晚的死亡之后、次日白天之前
-  const formerDemon = x => Boolean(alive && !alive[x] && bit(x) && (tm?.deathKey?.[x] ?? Infinity) > at);
-  const dLaterHeir = exclude => {
-    for (let x = 0; x < N; x++) if (!exclude.includes(x) && x !== d && formerDemon(x)) return true;
-    return false;
-  };
-  switch (ev.k) {
-    case 'pair_tf':
-    case 'pair_out':
-      return !(bit(ev.a) && bit(ev.b));
-    case 'pair_min': {
-      // 现在的恶魔若是之后才继任的，当晚他还是爪牙。
-      const minion = i => bit(i) && (i !== d || dLaterHeir([i]));
-      return minion(ev.a) || minion(ev.b);
-    }
-    case 'chef':
-      return adjPairs(mask, N) === ev.n;
-    case 'empath':
-      return ev.nb.reduce((c, i) => c + bit(i), 0) === ev.n;
-    case 'ft': {
-      // "是"：当晚的恶魔在两人之中——可以是现在的恶魔，也可以是那晚之后才死去的前任恶魔。
-      // "否"：现在的恶魔若在两人之中，只有他是之后才继任的（当晚另有其人是恶魔），这条"否"才成立。
-      const pair = [ev.a, ev.b];
-      if (ev.yes) return pair.some(x => x === d || formerDemon(x));
-      return !pair.includes(d) || dLaterHeir(pair);
-    }
-    case 'reveal':
-      return (roleAlign(ev.role) === 'evil') === Boolean(bit(ev.x));
-    default:
-      return true;
-  }
+  return Boolean(alive && !alive[x] && worldBit(mask, x) && (tm?.deathKey?.[x] ?? Infinity) > at);
+}
+
+/** 除 exclude 与 d 以外，是否有人可以是那晚的前任恶魔（此时现在的恶魔 d 当晚还只是爪牙）。 */
+export function laterHeir(d, mask, N, alive, tm, exclude) {
+  for (let x = 0; x < N; x++) if (!exclude.includes(x) && x !== d && formerDemon(mask, alive, tm, x)) return true;
+  return false;
+}
+
+/**
+ * 一条私密信息在某个世界（现在的恶魔 d + 邪恶阵营 mask）里是否成立（不含任何折扣）。
+ * 每种信息的判定由剧本登记（暗流涌动见 editions/tb/evidence.mjs）；没有登记的种类与任何世界都相容。
+ */
+export function consistent(ev, d, mask, N, alive, tm = null) {
+  const def = infoEvidence(ev.k);
+  return def ? def.holds(ev, d, mask, N, alive, tm) : true;
 }
 
 // 旧记录里的 ev.c（"会出面认领的真目标"）不再使用：那是从魔典真相推出来的，线下有没有人认领系统并没有观察到，
 // 用它会让"公开信念"依赖玩家看不到的身份（交换两人的真实身份、信息不变，信念却会变）。自对局里去掉它对预测准确度没有可测的影响。
 export function itemLik(ev, d, mask, N, alive, tm) {
-  return consistent(ev, d, mask, N, alive, tm) ? 1 : ev.k === 'ft' && ev.yes ? RH_MISS : MISS;
+  const def = infoEvidence(ev.k);
+  if (!def || def.holds(ev, d, mask, N, alive, tm)) return 1;
+  return def.miss?.(ev) ?? MISS;
 }
 
 /**
@@ -69,8 +58,8 @@ export function itemLik(ev, d, mask, N, alive, tm) {
  */
 export function evidenceSig(ev, day, deathKey) {
   const { c, ...core } = ev;
-  if (ev.k !== 'ft') return JSON.stringify(core);
-  // 占卜：期间若有人死亡（恶魔可能已换人），同一对的同一结果就是新信息。
+  if (!infoEvidence(ev.k)?.timed) return JSON.stringify(core);
+  // 例如占卜：期间若有人死亡（恶魔可能已换人），同一对的同一结果就是新信息。
   const at = 2 * day + 0.5;
   const deaths = (deathKey || []).filter(x => x != null && x < at).length;
   return `${JSON.stringify(core)}|${deaths}`;
@@ -82,18 +71,10 @@ export function deathKeysOf(room) {
   return key;
 }
 
+/** 公开事件（夜里死亡、猎手打空……）在某个世界里的相对似然；没有登记的种类为 1。 */
 export function publicLik(ev, d, mask) {
-  const bit = i => (mask >>> i) & 1;
-  switch (ev.k) {
-    case 'nightdeath':
-      return ev.x !== d && bit(ev.x) ? 0.3 : 1;
-    case 'slayer_miss':
-      return ev.x === d ? 0.6 : 1;
-    case 'virgin':
-      return bit(ev.n) ? 0.1 : 1;
-    default:
-      return 1;
-  }
+  const f = publicEvidence(ev.k);
+  return f ? f(ev, d, mask) : 1;
 }
 
 /** 某座位作为信息来源的分享程度与可靠程度；AI 补位玩家不分享（返回 null）。 */

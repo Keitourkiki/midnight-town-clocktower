@@ -7,7 +7,8 @@
 //   night   { 角色键: { order: [首夜, 其他夜晚], targets?: [首夜, 其他夜晚], notSelf? } }
 //   steps   { 角色键: (room, idx) => 裁量点 | null }   夜晚按 order 依次执行
 //   可选钩子：wakeSeats、infoRolesTonight、onNightStart、botTargets、actionNote、onSubmit（见 editions/tb/night.mjs）
-// 角色键在所有剧本之间唯一。房间用 room.edition 指定剧本，缺省为暗流涌动。
+//   AI 用的证据种类：infoEvidence、publicEvidence、publicEvidenceOf（见 editions/tb/evidence.mjs）
+// 角色键、证据种类在所有剧本之间唯一。房间用 room.edition 指定剧本，缺省为暗流涌动。
 
 import { tbEdition } from '../editions/tb/edition.mjs';
 
@@ -16,11 +17,17 @@ export const DEFAULT_EDITION = 'tb';
 // 第一次查询时才建立索引：剧本模块与规则模块互相引用，模块加载阶段不能读对方的常量。
 let EDITIONS = null;
 let ROLE_INDEX = null;
+let INFO_EVIDENCE = null;
+let PUBLIC_EVIDENCE = null;
 function index() {
   if (!ROLE_INDEX) {
     EDITIONS = new Map([tbEdition()].map(ed => [ed.id, ed]));
     ROLE_INDEX = new Map();
+    INFO_EVIDENCE = new Map();
+    PUBLIC_EVIDENCE = new Map();
     for (const ed of EDITIONS.values()) {
+      for (const [k, def] of Object.entries(ed.infoEvidence || {})) INFO_EVIDENCE.set(k, def);
+      for (const [k, f] of Object.entries(ed.publicEvidence || {})) PUBLIC_EVIDENCE.set(k, f);
       for (const [team, keys] of Object.entries(ed.groups)) {
         for (const key of keys) {
           const [name, teamName, ability, icon, align] = ed.roles[key];
@@ -68,6 +75,18 @@ export function scriptRoles(room) {
 
 export function scriptGroups(room) {
   return editionOf(room).groups;
+}
+
+/** 私密信息种类的定义 { holds, miss?, timed? }；未登记为 null。 */
+export function infoEvidence(k) {
+  index();
+  return INFO_EVIDENCE.get(k) || null;
+}
+
+/** 公开事件种类的似然函数；未登记为 null。 */
+export function publicEvidence(k) {
+  index();
+  return PUBLIC_EVIDENCE.get(k) || null;
 }
 
 /** 某个能力今夜需要选择的玩家数（第 1 夜为首夜）。 */

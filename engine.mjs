@@ -1,6 +1,6 @@
 // 午夜镇规则引擎：房间状态机、夜晚结算、投票处决、视角过滤与云同步。服务端与浏览器共用。
 import {
-  ROLES, ROLE_GROUPS, cryptoRand, shuffle, pick, clampSeatCount, getBaseSetup, roleTeam, roleAlign, roleName, poisonedSeat, isPoisoned, cleanPlayerName
+  ROLES, ROLE_GROUPS, cryptoRand, shuffle, pick, clampSeatCount, getBaseSetup, roleTeam, roleAlign, roleName, poisonedSeat, isPoisoned, cleanPlayerName, clockNow
 } from './core.mjs';
 import {
   planSetup, describeSetup, rankCandidates, analyzeRoom, normalizeStConfig, sampleCoverWorld, currentFeatures, WIN_FEATURES, gameTarget, washerwomanStranded
@@ -76,14 +76,14 @@ export function randomCode(len = 6) {
 const chance = p => cryptoRand() < p;
 
 function nowTime() {
-  const d = new Date();
+  const d = new Date(clockNow());
   return `${String(d.getHours()).padStart(2, '0')}:${String(d.getMinutes()).padStart(2, '0')}`;
 }
 
 export function addLog(room, text, opts = {}) {
   room.logs.push({
     id: randomCode(10),
-    at: Date.now(),
+    at: clockNow(),
     day: room.day || 0,
     phase: room.phase,
     text: String(text).slice(0, 350),
@@ -99,7 +99,7 @@ export function addLog(room, text, opts = {}) {
   if (room.logs.length > 260) {
     room.logs = room.logs.slice(-260);
   }
-  room.updatedAt = Date.now();
+  room.updatedAt = clockNow();
 }
 
 function makeDefaultSeat(i, fillBots) {
@@ -167,7 +167,7 @@ export function createRoomState({ code, hostName, hostToken, fillBots = true, se
     stPending: null,
     setupDraft: null,
     night: null,
-    updatedAt: Date.now()
+    updatedAt: clockNow()
   };
 
   addLog(
@@ -241,7 +241,7 @@ export function setSeatCountState(room, { playerToken, seatCount }) {
     room,
     `👥 房间人数已调整为 ${nextCount} 人局（标准配比：${dist.townsfolk}镇民 · ${dist.outsider}外来者 · ${dist.minion}爪牙 · ${dist.demon}恶魔）。`
   );
-  room.updatedAt = Date.now();
+  room.updatedAt = clockNow();
 }
 
 export function joinRoomState(room, { name, playerToken, preferredSeat }) {
@@ -249,7 +249,7 @@ export function joinRoomState(room, { name, playerToken, preferredSeat }) {
   if (isStorytellerToken(room, playerToken) && preferredSeat == null) {
     if (cleanName && room.storyteller.name !== cleanName) {
       room.storyteller.name = cleanName;
-      room.updatedAt = Date.now();
+      room.updatedAt = clockNow();
     }
     return { seat: -1, isStoryteller: true, joined: true };
   }
@@ -258,7 +258,7 @@ export function joinRoomState(room, { name, playerToken, preferredSeat }) {
   if (seatIdx !== -1) {
     if (cleanName && room.seats[seatIdx].name !== cleanName) {
       room.seats[seatIdx].name = cleanName;
-      room.updatedAt = Date.now();
+      room.updatedAt = clockNow();
     }
     return { seat: seatIdx, joined: true };
   }
@@ -274,7 +274,7 @@ export function joinRoomState(room, { name, playerToken, preferredSeat }) {
       return takeOverSeat(room, own, playerToken, cleanName);
     }
     if (!room.joinRequests.some(r => r.token === playerToken)) {
-      room.joinRequests.push({ id: randomCode(8), token: playerToken, name: cleanName, at: Date.now() });
+      room.joinRequests.push({ id: randomCode(8), token: playerToken, name: cleanName, at: clockNow() });
       if (room.joinRequests.length > 20) room.joinRequests.shift();
       addLog(room, `「${cleanName}」申请中途接管一个 AI 托管座位，等待房主批准。`);
     }
@@ -306,7 +306,7 @@ export function joinRoomState(room, { name, playerToken, preferredSeat }) {
   s.name = cleanName;
   s.ready = true;
   addLog(room, `「${cleanName}」入座 ${target + 1} 号位。`);
-  room.updatedAt = Date.now();
+  room.updatedAt = clockNow();
   return { seat: target, joined: true };
 }
 
@@ -321,7 +321,7 @@ function takeOverSeat(room, target, playerToken, cleanName) {
   addLog(room, `「${cleanName}」接管了 ${target + 1} 号座位。`);
   const r = ROLES[getApparentRole(s)];
   if (r) addLog(room, `你接管了 ${target + 1} 号位。你的秘密身份是【${r[0]}】（${r[4] === 'evil' ? '邪恶阵营' : '善良阵营'} · ${r[1]}）：${r[2]}`, { seat: target });
-  room.updatedAt = Date.now();
+  room.updatedAt = clockNow();
   return { seat: target, joined: true };
 }
 
@@ -333,7 +333,7 @@ export function hostJoinRequestState(room, { playerToken, requestId, seat, appro
   if (!req) throw new Error('该申请已失效');
   if (!approve) {
     room.joinRequests = room.joinRequests.filter(r => r !== req);
-    room.updatedAt = Date.now();
+    room.updatedAt = clockNow();
     return;
   }
   const i = Number(seat);
@@ -385,7 +385,7 @@ export function leaveRoomState(room, { playerToken }) {
       }
     }
   }
-  room.updatedAt = Date.now();
+  room.updatedAt = clockNow();
 }
 
 export function claimSeatState(room, { playerToken, targetSeat, name }) {
@@ -427,7 +427,7 @@ export function claimSeatState(room, { playerToken, targetSeat, name }) {
   dest.name = cleanName;
   dest.ready = true;
   addLog(room, `「${cleanName}」入座到了 ${targetSeat + 1} 号玩家座位。`);
-  room.updatedAt = Date.now();
+  room.updatedAt = clockNow();
 }
 
 export function claimStorytellerState(room, { playerToken, name, leave = false }) {
@@ -446,7 +446,7 @@ export function claimStorytellerState(room, { playerToken, name, leave = false }
         joinRoomState(room, { name: cleanName, playerToken });
       }
       resumeAutoStoryteller(room);
-      room.updatedAt = Date.now();
+      room.updatedAt = clockNow();
     }
     return;
   }
@@ -486,7 +486,7 @@ export function claimStorytellerState(room, { playerToken, name, leave = false }
   ensureRoomFields(room);
   if (!['lobby', 'end'].includes(room.phase) && !room.grimoireSeen.includes(playerToken)) room.grimoireSeen.push(playerToken);
   addLog(room, `📖 「${cleanName}」入座【独立说书人席位】（不占用玩家席，开启全知魔典视角）${['lobby', 'end'].includes(room.phase) ? '' : '。对局进行中入座，终局前不能再回到玩家席'}。`);
-  room.updatedAt = Date.now();
+  room.updatedAt = clockNow();
 }
 
 // 旧版本持久化的房间缺少说书人相关字段，入口处统一补齐。
@@ -540,7 +540,7 @@ export function toggleReadyState(room, { playerToken, name }) {
     s.ready = !s.ready;
     addLog(room, `${idx + 1} 号「${s.name}」${s.ready ? '已准备就绪' : '取消了准备'}。`);
   }
-  room.updatedAt = Date.now();
+  room.updatedAt = clockNow();
 }
 
 export function toggleFillBotsState(room, { playerToken }) {
@@ -559,7 +559,7 @@ export function toggleFillBotsState(room, { playerToken }) {
     }
   });
   addLog(room, room.fillBots ? '房主已开启「空位由 AI 补位玩家自动补齐」。' : '房主已改为「仅限真人入座（开局时未满座仍会自动补齐）」。');
-  room.updatedAt = Date.now();
+  room.updatedAt = clockNow();
 }
 
 /** 房主是否还在房间里（坐在玩家席或说书人席）。房主离开后其他人才能接管。 */
@@ -586,7 +586,7 @@ export function claimHostState(room, { playerToken, name }) {
     ? `说书人「${room.storyteller.name}」`
     : `${idx + 1} 号「${room.seats[idx].name}」`;
   addLog(room, `👑 ${label}已成为本房间的房主。`);
-  room.updatedAt = Date.now();
+  room.updatedAt = clockNow();
 }
 
 export function getNightRequiredCount(apparentRole, day) {
@@ -696,8 +696,8 @@ export function buildGameRecord(room) {
     v: 2,
     id: room.recordId,
     startedAt: room.startedAt ? new Date(room.startedAt).toISOString() : null,
-    endedAt: new Date().toISOString(),
-    durationMin: room.startedAt ? Math.round((Date.now() - room.startedAt) / 6000) / 10 : null,
+    endedAt: new Date(clockNow()).toISOString(),
+    durationMin: room.startedAt ? Math.round((clockNow() - room.startedAt) / 6000) / 10 : null,
     knowledge: KNOWLEDGE.version,
     features: WIN_FEATURES,
     players: room.seats.length,
@@ -760,10 +760,10 @@ export function submitFeedbackState(room, body) {
     seat: isSt ? null : seat,
     storyteller: isSt,
     align: isSt ? null : roleAlign(room.setupRoles?.[seat] || room.seats[seat].role),
-    at: Date.now()
+    at: clockNow()
   });
   room.feedback[key] = entry;
-  room.updatedAt = Date.now();
+  room.updatedAt = clockNow();
 }
 
 function pushStLog(room, entry) {
@@ -802,7 +802,7 @@ export function startGameState(room, { playerToken, clientHistory }) {
     forecasts: [], coverWorld: null, feedback: {}, recordId: null, poisonedBy: null, stPoison: null, joinRequests: [], midGameHost: false,
     grimoireSeen: room.storyteller ? [room.storyteller.playerToken] : [],
     seatHistory: Object.fromEntries(room.seats.filter(s => s.occupantType === 'human').map(s => [s.playerToken, s.index])),
-    startedAt: Date.now(),
+    startedAt: clockNow(),
     stTargetJitter: Math.round(((cryptoRand() + cryptoRand() + cryptoRand() - 1.5) / 1.5) * (KNOWLEDGE.storyteller?.targetJitter ?? 0) * 1000) / 1000
   });
   delete room.coverWorlds;
@@ -869,7 +869,7 @@ export function storytellerSetupState(room, { playerToken, op, roles, drunkAs, r
   } else {
     throw new Error('未知的发身份操作');
   }
-  room.updatedAt = Date.now();
+  room.updatedAt = clockNow();
 }
 
 function applySetupPlan(room, plan, by) {
@@ -1019,7 +1019,7 @@ export function submitNightActionState(room, { playerToken, targets = [] }) {
     addLog(room, `第 ${room.day} 夜：你已确认闭眼，静候黎明钟声。`, { seat: idx });
   }
 
-  room.updatedAt = Date.now();
+  room.updatedAt = clockNow();
   checkNightComplete(room);
 }
 
@@ -1094,8 +1094,8 @@ function beginNightResolution(room) {
     aliveAtStart: room.seats.map(s => s.alive),
     outbox: [],
     pendingInfo,
-    startedAt: Date.now(),
-    holdUntil: minMs ? Date.now() + minMs + Math.floor(cryptoRand() * Math.min(4000, minMs)) : 0,
+    startedAt: clockNow(),
+    holdUntil: minMs ? clockNow() + minMs + Math.floor(cryptoRand() * Math.min(4000, minMs)) : 0,
     awaitDawn: false
   };
   for (const s of room.seats) {
@@ -1137,9 +1137,9 @@ function runNightQueue(room) {
       room.night.done.push(key);
     }
   }
-  if (room.night.holdUntil && Date.now() < room.night.holdUntil) {
+  if (room.night.holdUntil && clockNow() < room.night.holdUntil) {
     room.night.awaitDawn = true;
-    room.updatedAt = Date.now();
+    room.updatedAt = clockNow();
     return;
   }
   finishDawn(room);
@@ -1147,7 +1147,7 @@ function runNightQueue(room) {
 
 /** 服务端在 holdUntil 到点后调用，统一夜晚时长（防止从天亮快慢推断夜里是否触发了裁定）。 */
 export function releaseDawn(room) {
-  if (!room.night?.awaitDawn || Date.now() < room.night.holdUntil) return false;
+  if (!room.night?.awaitDawn || clockNow() < room.night.holdUntil) return false;
   finishDawn(room);
   return true;
 }
@@ -1205,7 +1205,7 @@ function settleDecision(room, d) {
   if (humanReview || advisorReview) {
     pending.awaiting = humanReview ? 'storyteller' : 'advisor';
     room.stPending = pending;
-    room.updatedAt = Date.now();
+    room.updatedAt = clockNow();
     return false;
   }
   applyDecision(room, pending, pending.recommended, null, room.storyteller ? '说书人（自动放行）' : 'AI');
@@ -1296,7 +1296,7 @@ export function applyAdvisorResult(room, { pendingId, key = null, reason = '', m
   } else {
     p.advice = valid ? { key, reason: String(reason).slice(0, 200), model } : { error: error || '大模型返回了无效选项', model };
   }
-  room.updatedAt = Date.now();
+  room.updatedAt = clockNow();
   return true;
 }
 
@@ -1805,7 +1805,7 @@ function finishDawn(room) {
   room.seats.forEach(s => {
     s.dayEndReady = false;
   });
-  room.ledger.push({ t: 'phase', day: room.day, phase: 'day', at: Date.now() });
+  room.ledger.push({ t: 'phase', day: room.day, phase: 'day', at: clockNow() });
 
   if (checkWin(room)) return;
   recordForecast(room, 'dawn');
@@ -1822,7 +1822,7 @@ function finishDawn(room) {
     ];
     addLog(room, pick(lines), { kind: 'chat', seat: speaker.index, senderName: `${speaker.index + 1}号 ${speaker.name}` });
   }
-  room.updatedAt = Date.now();
+  room.updatedAt = clockNow();
 }
 
 // ───────────────────────── 白天的即时裁定 ─────────────────────────
@@ -1861,7 +1861,7 @@ export function setStorytellerConfigState(room, { playerToken, mode, intensity, 
     seating: seating ?? cur.seating,
     rotation: rotation == null ? cur.rotation : rotation !== false && rotation !== 'false'
   });
-  room.updatedAt = Date.now();
+  room.updatedAt = clockNow();
 }
 
 export function storytellerDecideState(room, { playerToken, pendingId, key, text }) {
@@ -1874,14 +1874,14 @@ export function storytellerDecideState(room, { playerToken, pendingId, key, text
   const k = custom ? null : String(key ?? '');
   if (!custom && !findCandidate(p, k)) throw new Error('请选择一个候选项');
   resolvePending(room, k, custom || null, !custom && k === p.recommended ? '说书人（采纳 AI）' : '说书人');
-  room.updatedAt = Date.now();
+  room.updatedAt = clockNow();
 }
 
 export function storytellerAutoState(room, { playerToken }) {
   requireStoryteller(room, playerToken);
   if (room.night) room.night.autoRest = true;
   if (room.stPending) resolvePending(room, room.stPending.recommended, null, '说书人（一键采纳 AI）');
-  room.updatedAt = Date.now();
+  room.updatedAt = clockNow();
 }
 
 export function storytellerToolState(room, { playerToken, tool, seat, text, role, notify, align }) {
@@ -1945,7 +1945,7 @@ export function storytellerToolState(room, { playerToken, tool, seat, text, role
     desc = `跳过 ${waiting.map(x => `${x.index + 1}号`).join('、') || '无人'} 的夜间行动`;
     pushStLog(room, { title: '魔典工具', chosen: desc, by: '说书人' });
     checkNightComplete(room);
-    room.updatedAt = Date.now();
+    room.updatedAt = clockNow();
     return;
   } else if (tool === 'end') {
     if (room.phase === 'end') throw new Error('对局已结束');
@@ -1958,7 +1958,7 @@ export function storytellerToolState(room, { playerToken, tool, seat, text, role
 
   pushStLog(room, { title: '魔典工具', chosen: desc, by: '说书人' });
   if (['kill', 'revive', 'end'].includes(tool)) checkWin(room);
-  room.updatedAt = Date.now();
+  room.updatedAt = clockNow();
 }
 
 export function buildGameReview(room) {
@@ -2057,7 +2057,7 @@ export function checkWin(room) {
       .join(' ｜ ');
     addLog(room, `🏆 终局揭晓：【${room.winner}】！全员真实身份：${revealSummary}`);
     room.review = buildGameReview(room);
-    room.updatedAt = Date.now();
+    room.updatedAt = clockNow();
     return true;
   }
   return false;
@@ -2122,7 +2122,7 @@ export function slayerShotState(room, { playerToken, targetSeat }) {
     );
     room.ledger.push({ t: 'slayer_miss', day: room.day, shooter: idx, x: tIdx });
   }
-  room.updatedAt = Date.now();
+  room.updatedAt = clockNow();
 }
 
 export function nominateState(room, { playerToken, targetSeat }) {
@@ -2156,7 +2156,7 @@ export function nominateState(room, { playerToken, targetSeat }) {
 
   if (!isSt) room.nominators.push(idx);
   room.nominated.push(targetSeat);
-  room.ledger.push({ t: 'nom', day: room.day, from: isSt ? -1 : idx, x: targetSeat, at: Date.now() });
+  room.ledger.push({ t: 'nom', day: room.day, from: isSt ? -1 : idx, x: targetSeat, at: clockNow() });
 
   const targetAppRole = getApparentRole(target);
   if (targetAppRole === 'virgin' && !target.virginUsed) {
@@ -2187,7 +2187,7 @@ export function nominateState(room, { playerToken, targetSeat }) {
         room.voteState = null;
         addLog(room, `═══ 贞洁者处决已完成，今日白天立即结束，第 ${room.day} 夜降临 ═══`);
         setupNight(room);
-        room.updatedAt = Date.now();
+        room.updatedAt = clockNow();
         return;
       }
     }
@@ -2234,7 +2234,7 @@ export function nominateState(room, { playerToken, targetSeat }) {
     }
   });
 
-  room.updatedAt = Date.now();
+  room.updatedAt = clockNow();
   checkVoteComplete(room);
 }
 
@@ -2264,7 +2264,7 @@ export function castVoteState(room, { playerToken, yes }) {
     room,
     `${idx + 1} 号「${me.name}」已表决：${yes ? '【举手赞成】' : '【弃票】'}。`
   );
-  room.updatedAt = Date.now();
+  room.updatedAt = clockNow();
   checkVoteComplete(room);
 }
 
@@ -2328,7 +2328,7 @@ export function finishVote(room) {
 
   room.phase = 'day';
   room.voteState = null;
-  room.updatedAt = Date.now();
+  room.updatedAt = clockNow();
 }
 
 export function advanceDayState(room, { playerToken, force = false }) {
@@ -2365,7 +2365,7 @@ export function advanceDayState(room, { playerToken, force = false }) {
     const readyNum = livingHumans.filter(p => p.dayEndReady).length;
     const s = room.seats[idx];
     addLog(room, `${idx + 1} 号「${s.name}」提议结束白天进入夜晚（已确认 ${readyNum}/${livingHumans.length}，房主或说书人可直接推进）。`);
-    room.updatedAt = Date.now();
+    room.updatedAt = clockNow();
     return;
   }
 
@@ -2419,7 +2419,7 @@ export function advanceDayState(room, { playerToken, force = false }) {
   room.nominators = [];
   addLog(room, `═══ 第 ${room.day} 夜降临，所有旅人请闭上眼睛 ═══`);
   setupNight(room);
-  room.updatedAt = Date.now();
+  room.updatedAt = clockNow();
 }
 
 export function sendChatState(room, { playerToken, text, senderName }) {
@@ -2517,7 +2517,7 @@ export function sendWhisperState(room, { playerToken, target, text }) {
           `我这边是善良阵营的【${ROLES[getApparentRole(dest)]?.[0] || '镇民'}】，这轮可以先听听大家公屏怎么表水。`,
           `收到你的私聊！目前我还在观察票型，注意提防投毒者与间谍的干扰。`
         ];
-    const replyText = botReplies[Math.floor(Math.random() * botReplies.length)];
+    const replyText = pick(botReplies);
     addLog(room, replyText, {
       kind: 'whisper',
       fromSeat: toSeat,

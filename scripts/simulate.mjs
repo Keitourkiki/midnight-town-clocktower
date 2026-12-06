@@ -3,11 +3,12 @@
 //
 //   node scripts/simulate.mjs --games 300 --players 7 --mode balanced --intensity 0.7
 //   node scripts/simulate.mjs --compare          # 所有风格 × 多个人数对比
+//   加 --seed 任意字符串：每局用带种子的随机数（第 g 局的种子 = 种子:人数:g），结果可复现，不同版本之间可以逐局配对比较
 
 import { pathToFileURL } from 'node:url';
 import { createRoomState, applyAction, getApparentRole, getNightRequiredCount } from '../engine.mjs';
-import { publicDemonBelief, analyzeRoom } from '../storyteller.mjs';
-import { roleAlign, pick, shuffle } from '../core.mjs';
+import { publicDemonBelief, analyzeRoom, setupScale } from '../storyteller.mjs';
+import { roleAlign, pick, shuffle, setRandomSource, seededRandom } from '../core.mjs';
 
 const tok = i => `sim_${i}`;
 
@@ -145,14 +146,28 @@ export function playGameSafe(opts) {
   }
 }
 
-export function runBatch(opts, games) {
+/**
+ * 开局评估的基线分布在进程里第一次用到某个人数时才计算，并且会消耗随机数。带种子运行时先用固定种子把 5–15 人都算好，
+ * 这样每一局的结果只取决于它自己的种子，与同一进程里先跑了哪些局无关。
+ */
+export function warmSetupBaselines(seed = 'setup-baseline') {
+  setRandomSource(seededRandom(seed));
+  for (let n = 5; n <= 15; n++) setupScale(n);
+  setRandomSource(null);
+}
+
+/** seed 不为空时第 g 局使用种子 `${seed}:${人数}:${g}`。 */
+export function runBatch(opts, games, { seed = null } = {}) {
   const res = [];
   let stalled = 0;
+  if (seed != null) warmSetupBaselines();
   for (let g = 0; g < games; g++) {
+    if (seed != null) setRandomSource(seededRandom(`${seed}:${opts.players}:${g}`));
     const r = playGameSafe(opts);
     if (r) res.push(r);
     else stalled++;
   }
+  if (seed != null) setRandomSource(null);
   const n = Math.max(1, res.length);
   const goodRate = res.filter(r => r.goodWin).length / n;
   const days = res.reduce((a, r) => a + r.days, 0) / n;
@@ -177,13 +192,14 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
     return i === -1 ? d : process.argv[i + 1];
   };
   const games = Number(arg('games', 200));
+  const seed = arg('seed', null);
   if (process.argv.includes('--compare')) {
     // 每格同时列出：善良胜 / 邪恶胜 / 僵局（模拟玩家打不完、被排除的局）/ 开局总数。胜率只按打完的局计算，
     // 所以要看僵局数是否在某种风格下明显增多（那样胜率会被"筛"过）。
     for (const players of [5, 7, 10, 13]) {
       const line = [];
       for (const mode of ['random', 'balanced', 'newbie', 'hard']) {
-        const b = runBatch({ players, mode, intensity: 0.7 }, games);
+        const b = runBatch({ players, mode, intensity: 0.7 }, games, { seed });
         const good = b.res.filter(r => r.goodWin).length;
         line.push(`${mode} 善良胜率 ${Math.round(b.goodRate * 100)}%（善 ${good} / 恶 ${b.res.length - good} / 僵局 ${b.stalled} / 共 ${games}）· 平均 ${b.days.toFixed(1)} 天`);
       }
@@ -192,7 +208,7 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
   } else {
     const opts = { players: Number(arg('players', 7)), mode: arg('mode', 'balanced'), intensity: Number(arg('intensity', 0.7)), storyteller: process.argv.includes('--st') };
     const t0 = Date.now();
-    const b = runBatch(opts, games);
+    const b = runBatch(opts, games, { seed });
     console.log(`${opts.players} 人局 · ${opts.mode} · 强度 ${opts.intensity}${opts.storyteller ? ' · 真人说书人(全部采纳AI)' : ''}`);
     console.log(`善良胜率 ${Math.round(b.goodRate * 100)}% · 平均 ${b.days.toFixed(1)} 天 · ${((Date.now() - t0) / games).toFixed(0)} ms/局`);
     console.log('实时估算校准（白天开始时的预测 → 实际善良胜率）：');

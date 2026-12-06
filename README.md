@@ -703,10 +703,13 @@ node server.mjs            # Windows 可双击 start-windows.bat
 ## 开发命令
 
 ```bash
-npm test            # 63 个测试（规则、防泄露、说书人、加密与云桥、服务端与大模型编排、反代与 SSE 部署适配）
+npm test            # 65 个测试（规则、防泄露、说书人、加密与云桥、服务端与大模型编排、反代与 SSE 部署适配、黄金对照快速子集）
 npm run build       # 由 dist/ 与 *.mjs 生成根目录的单文件版 HTML（请勿手改单文件版）
-npm run simulate    # 自对局：--compare 比较各风格、各人数下的善良胜率
-npm run calibrate   # 校准：--sim 自对局 / --records 真实记录 / --csv 线下历史对局
+npm run simulate    # 自对局：--compare 比较各风格、各人数下的善良胜率（加 --seed 可复现、可逐局配对）
+npm run calibrate   # 校准：--sim 自对局 / --records 真实记录 / --csv 线下历史对局（--seed 同上）
+npm run golden      # 黄金对照：40 个带种子的场景逐步比较各视角的可见输出（结构重构的回归闸门）
+npm run baseline    # 基线报表：带种子的自对局胜率、校准、耗时，写入 docs/baseline/
+npm run e2e         # 浏览器端到端：本机 Chrome/Edge 无头模式驱动服务端与单文件两种模式（先 npm run build）
 ```
 
 ## 免责声明与开源协议

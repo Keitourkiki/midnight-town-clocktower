@@ -14,10 +14,10 @@
 // --all 关闭这些过滤。每局的样本按 1/该局样本数 加权，避免长局主导；交叉验证按整局分组，避免同局样本泄漏。
 
 import fs from 'node:fs';
-import { playGameSafe } from './simulate.mjs';
+import { playGameSafe, warmSetupBaselines } from './simulate.mjs';
 import { WIN_FEATURES, WIN_COEF, currentFeatures, roleStrength, setupScale } from '../storyteller.mjs';
 import { KNOWLEDGE } from '../knowledge.mjs';
-import { ROLES, roleAlign, clampSeatCount } from '../core.mjs';
+import { ROLES, roleAlign, clampSeatCount, setRandomSource, seededRandom } from '../core.mjs';
 import { readRecordLines, joinRecords, summarizeGames } from '../records.mjs';
 
 const arg = (k, d = null) => {
@@ -231,24 +231,29 @@ realGames.forEach((g, gi) => {
 if (simN) {
   // --cache 文件：保存/复用自对局样本（同样的局数与特征定义时直接读取）。
   const cacheFile = arg('cache');
+  const seed = arg('seed');
   let cached = null;
   try { cached = cacheFile && JSON.parse(fs.readFileSync(cacheFile, 'utf8')); } catch {}
-  if (cached?.simN === simN && JSON.stringify(cached.features) === JSON.stringify(WIN_FEATURES)) {
+  if (cached?.simN === simN && (cached.seed ?? null) === seed && JSON.stringify(cached.features) === JSON.stringify(WIN_FEATURES)) {
     console.error(`读取自对局缓存 ${cacheFile}（${simN} 局）`);
     cached.games.forEach(([xs, y], g) => pushGame(xs, y, false, 100000 + g));
   } else {
-    console.error(`自对局 ${simN} 局…`);
+    console.error(`自对局 ${simN} 局${seed != null ? `（种子 ${seed}）` : ''}…`);
     const games = [];
+    // --seed：第 g 局的种子为 `${seed}:cal:${g}`，同一份代码重跑结果相同。
+    if (seed != null) warmSetupBaselines();
     for (let g = 0; g < simN; g++) {
       const players = [5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15][g % 11];
       const mode = g % 2 === 0 ? 'random' : ['balanced', 'balanced', 'newbie', 'hard'][Math.floor(g / 2) % 4];
+      if (seed != null) setRandomSource(seededRandom(`${seed}:cal:${g}`));
       const res = playGameSafe({ players, mode, intensity: 0.7 });
       if (!res) continue;
       const xs = (res.room.forecasts || []).map(f => f.x).filter(Boolean);
       games.push([xs, res.goodWin ? 1 : 0]);
       pushGame(xs, res.goodWin ? 1 : 0, false, 100000 + g);
     }
-    if (cacheFile) fs.writeFileSync(cacheFile, JSON.stringify({ simN, features: WIN_FEATURES, games }));
+    if (seed != null) setRandomSource(null);
+    if (cacheFile) fs.writeFileSync(cacheFile, JSON.stringify({ simN, seed, features: WIN_FEATURES, games }));
   }
 }
 if (stateRows.length) {

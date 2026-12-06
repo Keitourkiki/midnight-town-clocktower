@@ -67,7 +67,58 @@ export function roleName(key) {
   return ROLES[key]?.[0] || '未知';
 }
 
+// ── 随机源与时钟 ──
+// 生产环境始终用加密安全的随机数与系统时钟。测试、自对局与"黄金对照"可以注入带种子的随机源和假时钟，
+// 让同一份代码、同一个种子得到逐步相同的对局（setRandomSource / setClock 只在进程内可调，网络请求够不到）。
+let randomSource = null;
+let clockSource = null;
+
+/** 注入随机源（返回 [0,1) 的函数）；传 null 恢复加密随机数。只供测试与离线脚本使用。 */
+export function setRandomSource(fn) {
+  randomSource = typeof fn === 'function' ? fn : null;
+}
+
+/** 注入时钟（返回毫秒时间戳的函数）；传 null 恢复系统时钟。只供测试与离线脚本使用。 */
+export function setClock(fn) {
+  clockSource = typeof fn === 'function' ? fn : null;
+}
+
+/** 当前时间（毫秒）。引擎内部一律用它，不直接调用 Date.now()。 */
+export function clockNow() {
+  return clockSource ? clockSource() : Date.now();
+}
+
+/** 带种子的伪随机数（sfc32，种子可以是任意字符串）。精度与 cryptoRand 相同：u32 / 2^32。 */
+export function seededRandom(seed) {
+  let h1 = 1779033703, h2 = 3144134277, h3 = 1013904242, h4 = 2773480762;
+  const s = String(seed);
+  for (let i = 0; i < s.length; i++) {
+    const k = s.charCodeAt(i);
+    h1 = h2 ^ Math.imul(h1 ^ k, 597399067);
+    h2 = h3 ^ Math.imul(h2 ^ k, 2869860233);
+    h3 = h4 ^ Math.imul(h3 ^ k, 951274213);
+    h4 = h1 ^ Math.imul(h4 ^ k, 2716044179);
+  }
+  h1 = Math.imul(h3 ^ (h1 >>> 18), 597399067);
+  h2 = Math.imul(h4 ^ (h2 >>> 22), 2869860233);
+  h3 = Math.imul(h1 ^ (h3 >>> 17), 951274213);
+  h4 = Math.imul(h2 ^ (h4 >>> 19), 2716044179);
+  let a = (h1 ^ h2 ^ h3 ^ h4) >>> 0, b = (h2 ^ h1) >>> 0, c = (h3 ^ h1) >>> 0, d = (h4 ^ h1) >>> 0;
+  const next = () => {
+    const t = (((a + b) >>> 0) + d) >>> 0;
+    d = (d + 1) >>> 0;
+    a = b ^ (b >>> 9);
+    b = (c + (c << 3)) >>> 0;
+    c = (c << 21) | (c >>> 11);
+    c = (c + t) >>> 0;
+    return t / 4294967296;
+  };
+  for (let i = 0; i < 12; i++) next(); // 丢掉前几个输出，让相近的种子充分分开
+  return next;
+}
+
 export function cryptoRand() {
+  if (randomSource) return randomSource();
   try {
     const u = new Uint32Array(1);
     globalThis.crypto.getRandomValues(u);

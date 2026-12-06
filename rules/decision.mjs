@@ -46,6 +46,7 @@ export function settleDecision(room, d) {
     desc: d.desc || '',
     seat: d.seat ?? null,
     prefix: d.prefix || '',
+    cue: d.cue || null,
     stepKey: d.stepKey || null,
     allowCustom: Boolean(d.allowCustom),
     pBefore: ranked.pBefore,
@@ -80,7 +81,7 @@ function applyDecision(room, p, key, customText, by, note = null) {
   if (!cand && !customText) throw new Error('无效的选项');
   if (p.kind === 'info') {
     const text = customText || cand.msg;
-    nightPrivate(room, `${p.prefix}${text}`, p.seat);
+    nightPrivate(room, `${p.prefix}${text}`, p.seat, p.cue ?? null);
     if (room.night && room.seats[p.seat]?.occupantType === 'human') room.night.pendingInfo = Math.max(0, room.night.pendingInfo - 1);
     room.ledger.push({
       t: 'info', day: room.day, seat: p.seat, human: room.seats[p.seat]?.occupantType === 'human',

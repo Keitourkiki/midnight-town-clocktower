@@ -20,9 +20,9 @@ function setupLabel(roles) {
 }
 
 export function startGameState(room, { playerToken, clientHistory }) {
-  const seatIdx = findSeatByToken(room, playerToken);
   const isSt = isStorytellerToken(room, playerToken);
-  if (room.hostToken !== playerToken && !isSt && seatIdx !== 0) {
+  // v1 还允许坐在 1 号位的任何人开局（seatIdx !== 0 的判断），已改为只有房主或说书人。
+  if (room.hostToken !== playerToken && !isSt) {
     throw new Error('仅房主或说书人可以开启新对局');
   }
   mergeClientHistory(room, clientHistory, playerToken);
@@ -153,7 +153,7 @@ export function applySetupPlan(room, plan, by) {
   addLog(room, '第 1 夜降临。所有旅人请闭眼，查看右侧你的秘密身份与首夜指引。');
   room.seats.forEach((s, i) => {
     const r = roleDef(getApparentRole(s));
-    addLog(room, `你的秘密身份是【${r.name}】（${alignOf(room, i) === 'evil' ? '邪恶阵营' : '善良阵营'} · ${r.teamName}）。能力：${r.ability}`, { seat: i });
+    addLog(room, `你的秘密身份是【${r.name}】（${alignOf(room, i) === 'evil' ? '邪恶阵营' : '善良阵营'} · ${r.teamName}）。能力：${r.ability}`, { seat: i, cue: `reveal:${r.key}` });
   });
   announceEvilTeam(room);
   setupNight(room);
@@ -171,12 +171,12 @@ function announceEvilTeam(room) {
     addLog(room, `【恶魔首夜信息】你的爪牙同伴是：${minionText || '无'}。本局不在场的三个善良身份伪装：${room.bluffs.join('、')}。`, { seat: impIdx });
     for (const mIdx of minionIdxs) {
       const otherMinions = minionIdxs.filter(x => x !== mIdx).map(x => `${x + 1}号「${room.seats[x].name}」`);
-      addLog(room, `【爪牙首夜信息】你的恶魔（小恶魔）是 ${impIdx + 1} 号「${room.seats[impIdx].name}」${otherMinions.length ? `；其他爪牙同伴：${otherMinions.join('、')}` : ''}。${baronNote(mIdx)}`, { seat: mIdx });
+      addLog(room, `【爪牙首夜信息】你的恶魔（小恶魔）是 ${impIdx + 1} 号「${room.seats[impIdx].name}」${otherMinions.length ? `；其他爪牙同伴：${otherMinions.join('、')}` : ''}。${baronNote(mIdx)}`, { seat: mIdx, cue: baronNote(mIdx) ? 'baron' : null });
     }
   } else {
     addLog(room, `【弦月局规则】当前为 ${N} 人弦月局，恶魔与爪牙首夜互不认识，且恶魔不获得不在场伪装身份。`, { seat: impIdx });
     for (const mIdx of minionIdxs) {
-      addLog(room, `【弦月局规则】当前为 ${N} 人弦月局，爪牙与恶魔首夜互不认识，请通过发言寻找同伴。${baronNote(mIdx)}`, { seat: mIdx });
+      addLog(room, `【弦月局规则】当前为 ${N} 人弦月局，爪牙与恶魔首夜互不认识，请通过发言寻找同伴。${baronNote(mIdx)}`, { seat: mIdx, cue: baronNote(mIdx) ? 'baron' : null });
     }
   }
 }

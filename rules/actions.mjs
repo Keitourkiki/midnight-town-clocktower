@@ -3,7 +3,7 @@
 import { sendChatState, sendWhisperState } from './chat.mjs';
 import { advanceDayState, castVoteState, nominateState, slayerShotState } from './day.mjs';
 import { submitFeedbackState } from './history.mjs';
-import { submitNightActionState } from './night.mjs';
+import { submitNightActionState, submitWakeChoiceState } from './night.mjs';
 import {
   claimHostState, claimSeatState, claimStorytellerState, cleanProfileId, ensureRoomFields, findSeatByToken,
   hostJoinRequestState, joinRoomState, leaveRoomState, setSeatCountState, toggleFillBotsState,
@@ -25,7 +25,7 @@ export function applyAction(room, action, b = {}, playerToken) {
   const fn = {
     join: joinRoomState, leave: leaveRoomState, claim_seat: claimSeatState, claim_storyteller: claimStorytellerState,
     set_seat_count: setSeatCountState, ready: toggleReadyState, toggle_bots: toggleFillBotsState, claim_host: claimHostState,
-    start: startGameState, night_action: submitNightActionState, slayer_shot: slayerShotState, nominate: nominateState,
+    start: startGameState, night_action: submitNightActionState, night_wake: submitWakeChoiceState, slayer_shot: slayerShotState, nominate: nominateState,
     vote: castVoteState, advance: advanceDayState, chat: sendChatState, whisper: sendWhisperState,
     st_config: setStorytellerConfigState, st_setup: storytellerSetupState, st_decide: storytellerDecideState,
     st_auto: storytellerAutoState, st_tool: storytellerToolState, feedback: submitFeedbackState,

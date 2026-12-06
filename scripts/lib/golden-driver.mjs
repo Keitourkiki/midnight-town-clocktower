@@ -46,7 +46,7 @@ export function makeCanon(ignore = IGNORED_PATHS) {
 // ───────────────────────── 两种被测对象：源模块 / 打包后的单文件脚本 ─────────────────────────
 
 const API_NAMES = [
-  'createRoomState', 'applyAction', 'sanitizeRoomForViewer', 'buildGameRecord', 'applyAdvisorResult', 'releaseDawn', 'ensureRoomFields',
+  'createRoomState', 'applyAction', 'sanitizeRoomForViewer', 'buildGameRecord', 'applyAdvisorResult', 'releaseDawn', 'runTimers', 'nextTimerAt', 'ensureRoomFields',
   'publicDemonBelief', 'setupScale', 'getSetupBaselines', 'pinSetupBaselines', 'ROLES', 'ROLE_GROUPS', 'roleAlign',
   'setRandomStreams', 'setRandomSource', 'setClock', 'seededRandom',
   'ensureCloudKeys', 'createCloudSnapshot', 'decodeCloudSnapshotForViewer'
@@ -177,13 +177,15 @@ export async function runScenario(sc, { api = esmApi, baselines, onStep = null, 
   const chance = p => R() < p;
   const q = x => Math.round(x * 1e9) / 1e9;
   let step = 0;
+  let clockSkip = 0;
   if (!baselines) throw new Error('runScenario 需要 baselines（录制文件里的开局基线）');
   A.pinSetupBaselines(baselines);
   A.setRandomStreams({
     setup: A.seededRandom(`${sc.seed}:setup`), rule: A.seededRandom(`${sc.seed}:rule`),
     misc: A.seededRandom(`${sc.seed}:misc`), id: A.seededRandom(`${sc.seed}:id`)
   });
-  A.setClock(() => CLOCK_BASE + step * 1000);
+  // 假时钟：每一步前进 1 秒；等待夜晚最短时长、守鸦人超时时整段跳过（clockSkip）。
+  A.setClock(() => CLOCK_BASE + step * 1000 + clockSkip);
   try {
     return await drive();
   } finally {
@@ -435,6 +437,21 @@ export async function runScenario(sc, { api = esmApi, baselines, onStep = null, 
       }
 
       if (P.phase === 'night') {
+        // 守鸦人夜里死亡后被唤醒：多数时候本人选人（偶尔选错人数、由别人提交），有时等到超时由 AI 代选。
+        const wake = room.night?.wake;
+        if (wake) {
+          const wt = seated().find(t => mySeat(t) === wake.seat);
+          if (wt && chance(0.85)) {
+            if (chance(0.05)) act('night_wake', { targets: [] }, wt); // 人数不对
+            if (chance(0.05)) act('night_wake', { targets: [0] }, rpick(seated().filter(t => t !== wt)) || wt); // 不是被唤醒的人
+            act('night_wake', { targets: [rpick(room.seats.map(s => s.index))] }, wt);
+          } else {
+            bump('守鸦人:超时由 AI 代选');
+            clockSkip += Math.max(0, A.nextTimerAt(room) - (CLOCK_BASE + step * 1000 + clockSkip));
+            run({ action: 'runTimers' }, () => A.runTimers(room));
+          }
+          continue;
+        }
         // 模拟服务端的大模型：代为裁定（awaiting = advisor）或给真人说书人建议（awaiting = storyteller）。
         const sp = room.stPending;
         if (sp?.awaiting === 'advisor') {
@@ -472,9 +489,11 @@ export async function runScenario(sc, { api = esmApi, baselines, onStep = null, 
         });
         if (!actors.length) {
           if (room.night?.awaitDawn) {
-            // 统一夜晚时长：到点前 releaseDawn 返回 false，每一步假时钟前进 1 秒。
+            // 统一夜晚时长：到点前 releaseDawn 返回 false；先试一次，再把假时钟跳到到点时刻。
             bump('服务端:统一夜晚时长等待');
-            run({ action: 'releaseDawn' }, () => A.releaseDawn(room));
+            if (once(`dawnEarly${P.day}`, () => run({ action: 'releaseDawn' }, () => A.releaseDawn(room)))) continue;
+            clockSkip += Math.max(0, A.nextTimerAt(room) - (CLOCK_BASE + step * 1000 + clockSkip));
+            run({ action: 'runTimers' }, () => A.runTimers(room));
             continue;
           }
           if (stT && chance(0.5)) { act('st_tool', { tool: 'skip_night' }, stT); continue; }

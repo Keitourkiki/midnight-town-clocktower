@@ -5,7 +5,8 @@ import { ROLES, ROLE_GROUPS, roleTeam, roleAlign, roleName } from '../core.mjs';
 import { getNightRequiredCount, roleDef, editionOf, scriptRoles, scriptGroups, DEFAULT_EDITION, createRoomState } from '../engine.mjs';
 import { nightOrder } from '../rules/registry.mjs';
 
-// v1 engine.mjs 里的写法，原样抄在这里作为对照。
+// v1 engine.mjs 里的写法，原样抄在这里作为对照。P2 唯一有意的改动：守鸦人改为官方流程（夜里死亡后被唤醒再选），
+// 夜晚行动阶段不再预选目标。
 const V1_FIRST = ['poisoner', 'washerwoman', 'librarian', 'investigator', 'chef', 'empath', 'fortune', 'butler', 'spy'];
 const V1_OTHER = ['poisoner', 'monk', 'imp', 'ravenkeeper', 'empath', 'fortune', 'undertaker', 'butler', 'spy'];
 function v1Required(role, day) {
@@ -14,11 +15,10 @@ function v1Required(role, day) {
   if (role === 'butler') return 1;
   if (role === 'monk' && day >= 2) return 1;
   if (role === 'imp' && day >= 2) return 1;
-  if (role === 'ravenkeeper' && day >= 2) return 1;
   return 0;
 }
 
-test('登记表：暗流涌动的夜晚顺序、每晚目标数与 v1 一致', () => {
+test('登记表：暗流涌动的夜晚顺序、每晚目标数与 v1 一致（守鸦人除外）', () => {
   const room = createRoomState({ code: 'REG001', hostName: 'h', hostToken: 'p_reg_host', seatCount: 7 });
   assert.equal(room.edition, DEFAULT_EDITION);
   assert.deepEqual(nightOrder({ ...room, day: 1 }), V1_FIRST);

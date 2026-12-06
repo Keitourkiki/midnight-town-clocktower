@@ -2,7 +2,7 @@
 
 import { analyzeRoom } from '../ai/policy.mjs';
 import { historyKey } from './history.mjs';
-import { getNightRequiredCount, roleDef, roleName } from './registry.mjs';
+import { editionOf, getNightRequiredCount, roleDef, roleName } from './registry.mjs';
 import { masterOf, poisonedSeat, protectedSeat, redHerringSeat, stPoisonSeat } from './reminders.mjs';
 import { findSeatByToken, isStorytellerToken } from './room.mjs';
 import { alignOf, getApparentRole, getTrueRoleDisplayName } from './seats.mjs';
@@ -14,6 +14,7 @@ export function buildStorytellerView(room) {
     analysis: room.phase === 'lobby' || room.phase === 'setup' ? null : analyzeRoom(room),
     pending: room.stPending,
     resolving: Boolean(room.night),
+    wake: room.night?.wake ? { seat: room.night.wake.seat, role: room.night.wake.role, deadline: room.night.wake.deadline } : null,
     waiting: room.phase === 'night' && !room.night
       ? room.seats.filter(s => s.alive && s.occupantType === 'human' && !s.nightDone).map(s => s.index)
       : [],
@@ -68,11 +69,13 @@ export function buildNightPromptForRole(appRole, day, alive, nightDone, isStoryt
   if (appRole === 'butler') {
     return '【管家】请点击圆桌上除你以外的 1 名玩家作为明日主人（明日只有主人举手时你才能举手）。';
   }
-  if (appRole === 'ravenkeeper' && day >= 2) {
-    return '【守鸦人】请点击圆桌上的 1 名玩家作为预设查验目标（若你今夜被恶魔杀害，将得知其真实角色）。';
-  }
   const rName = roleDef(appRole)?.name || '旅人';
   return `【${rName}】今夜无需手动选人，请点击右侧「确认闭眼」以同步推进到黎明。`;
+}
+
+/** 夜里被单独唤醒的玩家看到的提示（例如死在今夜的守鸦人）。 */
+export function wakePrompt(room, wake) {
+  return editionOf(room).wakePrompt?.(wake) || `【${roleName(wake.role)}】你被唤醒了：请在倒计时结束前点击圆桌上的 ${wake.count} 名玩家。`;
 }
 
 /** 下发给客户端的日志只保留展示字段（私聊日志内部记着收发双方的令牌，绝不能外发）。 */
@@ -138,6 +141,8 @@ export function sanitizeRoomForViewer(room, viewerToken) {
   let myNightNeed = 0;
   let myNightPrompt = '';
   const resolving = Boolean(room.night);
+  const w = room.night?.wake;
+  const myWake = w && !isStoryteller && mySeat !== -1 && w.seat === mySeat ? { role: w.role, count: w.count, deadline: w.deadline } : null;
   if (room.phase === 'night') {
     if (isStoryteller) {
       myNightPrompt = buildNightPromptForRole(null, room.day, true, false, true, resolving);
@@ -145,7 +150,7 @@ export function sanitizeRoomForViewer(room, viewerToken) {
       const me = room.seats[mySeat];
       const appRole = getApparentRole(me);
       myNightNeed = me.alive && !resolving ? getNightRequiredCount(appRole, room.day) : 0;
-      myNightPrompt = buildNightPromptForRole(appRole, room.day, me.alive, me.nightDone, false, resolving);
+      myNightPrompt = myWake ? wakePrompt(room, myWake) : buildNightPromptForRole(appRole, room.day, me.alive, me.nightDone, false, resolving);
     }
   }
 
@@ -193,6 +198,7 @@ export function sanitizeRoomForViewer(room, viewerToken) {
       isStoryteller,
       nightNeed: myNightNeed,
       nightPrompt: myNightPrompt,
+      wake: myWake,
       joinPending: Boolean(viewerToken && mySeat === -1 && (room.joinRequests || []).some(r => r.token === viewerToken)),
       nightPending: room.phase === 'night' && !room.night ? room.seats.filter(s => s.alive && s.occupantType === 'human' && !s.nightDone).length : 0,
       receivedInfo: room.phase === 'end' && mySeat !== -1 ? (room.ledger || []).some(e => e.t === 'info' && e.seat === mySeat) : null,

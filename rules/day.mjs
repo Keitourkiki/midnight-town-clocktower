@@ -34,15 +34,13 @@ export function slayerShotState(room, { playerToken, targetSeat }) {
     throw new Error('请选择有效的射击目标');
   }
   const target = room.seats[tIdx];
-  if (!target.alive) {
-    throw new Error('只能向当前存活的玩家开枪');
-  }
+  // 官方规则：猎手可以选择任意玩家；选中已死的玩家时无事发生，能力照样用掉。
 
   me.slayerUsed = true;
   const appRole = getApparentRole(me);
   const realShot = isHealthy(room, idx) && me.role === 'slayer';
-  let hitDemon = realShot && target.role === 'imp';
-  if (realShot && target.role === 'recluse' && isHealthy(room, tIdx)) {
+  let hitDemon = realShot && target.alive && roleTeam(target.role) === 'demon';
+  if (realShot && target.alive && target.role === 'recluse' && isHealthy(room, tIdx)) {
     hitDemon = instantRuling(room, 'recluseSlayer', `第 ${room.day} 天 · 猎手 ${idx + 1}号射击陌客 ${tIdx + 1}号：陌客是否登记为恶魔`, [
       { key: 'yes', label: '登记为恶魔，陌客中箭死亡', kills: [tIdx] },
       { key: 'no', label: '不登记，无事发生', publicEvidence: [{ k: 'slayer_miss', x: tIdx }] }
@@ -56,7 +54,8 @@ export function slayerShotState(room, { playerToken, targetSeat }) {
     room.ledger.push({ t: 'death', day: room.day, seat: tIdx, cause: 'slayer' });
     addLog(
       room,
-      `🏹 【猎手神威】${idx + 1} 号「${me.name}」公开亮出【猎手】身份，一箭射向 ${tIdx + 1} 号「${target.name}」——${tIdx + 1} 号当场倒地死亡！`
+      `🏹 【猎手神威】${idx + 1} 号「${me.name}」公开亮出【猎手】身份，一箭射向 ${tIdx + 1} 号「${target.name}」——${tIdx + 1} 号当场倒地死亡！`,
+      { cue: 'slayer' }
     );
     checkScarletWomanTakeover(room, aliveBefore);
     checkWin(room);
@@ -70,7 +69,8 @@ export function slayerShotState(room, { playerToken, targetSeat }) {
     }
     addLog(
       room,
-      `🏹 ${idx + 1} 号「${me.name}」公开声称发动【猎手】向 ${tIdx + 1} 号「${target.name}」开枪——但无事发生。`
+      `🏹 ${idx + 1} 号「${me.name}」公开声称发动【猎手】向 ${tIdx + 1} 号「${target.name}」开枪——但无事发生。`,
+      { cue: 'slayer' }
     );
     room.ledger.push({ t: 'slayer_miss', day: room.day, shooter: idx, x: tIdx });
   }
@@ -111,9 +111,10 @@ export function nominateState(room, { playerToken, targetSeat }) {
   room.ledger.push({ t: 'nom', day: room.day, from: isSt ? -1 : idx, x: targetSeat, at: clockNow() });
 
   const targetAppRole = getApparentRole(target);
-  if (targetAppRole === 'virgin' && !target.virginUsed) {
+  // 说书人代为发起的提名不是玩家的提名，不消耗贞洁者的能力。
+  if (!isSt && targetAppRole === 'virgin' && !target.virginUsed) {
     target.virginUsed = true;
-    if (!isSt && idx !== -1 && target.role === 'virgin' && isHealthy(room, targetSeat)) {
+    if (idx !== -1 && target.role === 'virgin' && isHealthy(room, targetSeat)) {
       const nominator = room.seats[idx];
       let nomIsTownsfolk = roleTeam(nominator.role) === 'townsfolk';
       if (nominator.role === 'spy' && isHealthy(room, idx)) {
@@ -128,7 +129,8 @@ export function nominateState(room, { playerToken, targetSeat }) {
         room.ledger.push({ t: 'virgin', day: room.day, n: idx }, { t: 'death', day: room.day, seat: idx, cause: 'virgin' });
         addLog(
           room,
-          `⚜ 【贞洁者】${idx + 1} 号「${nominator.name}」提名了 ${targetSeat + 1} 号「${target.name}」，${idx + 1} 号立刻被处决！`
+          `⚜ 【贞洁者】${idx + 1} 号「${nominator.name}」提名了 ${targetSeat + 1} 号「${target.name}」，${idx + 1} 号立刻被处决！`,
+          { cue: 'virgin' }
         );
         if (checkWin(room)) return;
         room.day += 1;
@@ -285,7 +287,8 @@ export function finishVote(room) {
   room.updatedAt = clockNow();
 }
 
-export function advanceDayState(room, { playerToken, force = false }) {
+// force 只对房主和说书人有效（v1 里任何在座玩家带上 force 都能直接结束白天或投票）；其他人带 force 等同于普通的"提议结束白天"。
+export function advanceDayState(room, { playerToken }) {
   const idx = findSeatByToken(room, playerToken);
   const isSt = isStorytellerToken(room, playerToken);
   const isHost = room.hostToken === playerToken || isSt;
@@ -296,7 +299,7 @@ export function advanceDayState(room, { playerToken, force = false }) {
   }
 
   if (room.phase === 'vote') {
-    if (isHost || force) {
+    if (isHost) {
       finishVote(room);
       return;
     }
@@ -315,7 +318,7 @@ export function advanceDayState(room, { playerToken, force = false }) {
 
   const livingHumans = room.seats.filter(p => p.alive && p.occupantType === 'human');
 
-  if (!isHost && !force && livingHumans.some(p => !p.dayEndReady)) {
+  if (!isHost && livingHumans.some(p => !p.dayEndReady)) {
     const readyNum = livingHumans.filter(p => p.dayEndReady).length;
     const s = room.seats[idx];
     addLog(room, `${idx + 1} 号「${s.name}」提议结束白天进入夜晚（已确认 ${readyNum}/${livingHumans.length}，房主或说书人可直接推进）。`);
@@ -330,10 +333,10 @@ export function advanceDayState(room, { playerToken, force = false }) {
     execSeat.alive = false;
     room.lastExecutedSeat = execIdx;
     room.ledger.push({ t: 'death', day: room.day, seat: execIdx, cause: 'exec' });
-    addLog(room, `⚔ 黄昏钟声敲响，处决台上的 ${execIdx + 1} 号「${execSeat.name}」被正式处决！`);
+    addLog(room, `⚔ 黄昏钟声敲响，处决台上的 ${execIdx + 1} 号「${execSeat.name}」被正式处决！`, { cue: 'execute' });
 
     if (execSeat.role === 'saint' && isHealthy(room, execIdx)) {
-      addLog(room, `✟ 【圣徒殉道】被处决的 ${execIdx + 1} 号「${execSeat.name}」是善良的【圣徒】！圣徒蒙冤陨落，邪恶阵营立即获胜！`);
+      addLog(room, `✟ 【圣徒殉道】被处决的 ${execIdx + 1} 号「${execSeat.name}」是善良的【圣徒】！圣徒蒙冤陨落，邪恶阵营立即获胜！`, { cue: 'saint' });
       room.winner = '邪恶阵营获胜（圣徒死于处决）';
       checkWin(room);
       return;
@@ -352,7 +355,8 @@ export function advanceDayState(room, { playerToken, force = false }) {
       if (healthyMayor) {
         addLog(
           room,
-          `♛ 【镇长和平胜利】黄昏时场上恰好 3 人存活且今日无人被处决，存活的【镇长】${healthyMayor.index + 1} 号「${healthyMayor.name}」带领善良阵营直接获胜！`
+          `♛ 【镇长和平胜利】黄昏时场上恰好 3 人存活且今日无人被处决，存活的【镇长】${healthyMayor.index + 1} 号「${healthyMayor.name}」带领善良阵营直接获胜！`,
+          { cue: 'mayor' }
         );
         room.winner = '善良阵营获胜（镇长和平胜利）';
         checkWin(room);

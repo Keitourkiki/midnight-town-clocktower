@@ -20,6 +20,7 @@ export function infoDecision(room, idx, prefix, candidates, desc = '') {
     seat: idx,
     infoSeat: idx,
     prefix,
+    cue: app,
     allowCustom: true,
     meta: { seat: idx, role: app, droisoned: !healthy },
     title: `第 ${room.day} 夜 · ${idx + 1}号「${s.name}」【${roleName(app)}】${state}`,

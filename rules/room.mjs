@@ -6,7 +6,7 @@ import { cleanPlayerName } from '../core/text.mjs';
 import { checkVoteComplete } from './day.mjs';
 import { resumeAutoStoryteller } from './decision.mjs';
 import { addLog } from './log.mjs';
-import { botNightAct, checkNightComplete } from './night.mjs';
+import { botNightAct, checkNightComplete, resolveBotWake } from './night.mjs';
 import { randomCode } from './random.mjs';
 import { DEFAULT_EDITION, roleAlign, roleDef } from './registry.mjs';
 import { reminders } from './reminders.mjs';
@@ -223,7 +223,7 @@ function takeOverSeat(room, target, playerToken, cleanName) {
   room.joinRequests = room.joinRequests.filter(r => r.token !== playerToken);
   addLog(room, `「${cleanName}」接管了 ${target + 1} 号座位。`);
   const r = roleDef(getApparentRole(s));
-  if (r) addLog(room, `你接管了 ${target + 1} 号位。你的秘密身份是【${r.name}】（${alignOf(room, target) === 'evil' ? '邪恶阵营' : '善良阵营'} · ${r.teamName}）：${r.ability}`, { seat: target });
+  if (r) addLog(room, `你接管了 ${target + 1} 号位。你的秘密身份是【${r.name}】（${alignOf(room, target) === 'evil' ? '邪恶阵营' : '善良阵营'} · ${r.teamName}）：${r.ability}`, { seat: target, cue: `reveal:${r.key}` });
   room.updatedAt = clockNow();
   return { seat: target, joined: true };
 }
@@ -470,7 +470,9 @@ export function claimHostState(room, { playerToken, name }) {
 
 // 玩家中途离开后由 AI 托管：只补上这名托管者的行动，不重置其他人已提交的夜间行动。
 function autoBotProgress(room) {
-  if (room.phase === 'night' && !room.night) {
+  if (room.phase === 'night' && room.night?.wake) {
+    resolveBotWake(room);
+  } else if (room.phase === 'night' && !room.night) {
     room.seats.forEach((_, i) => botNightAct(room, i));
     checkNightComplete(room);
   } else if (room.phase === 'vote') {

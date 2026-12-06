@@ -1,7 +1,7 @@
 // 暗流涌动（Trouble Brewing）的剧本定义：规则引擎通过 rules/registry.mjs 读取这里的角色、夜晚顺序与夜间步骤。
 
 import {
-  NIGHT_META, NIGHT_STEPS, WAKE_SEATS, actionNote, botTargets, infoRolesTonight, onNightStart, onSubmit
+  NIGHT_META, NIGHT_PACE, NIGHT_STEPS, WAKE_SEATS, actionNote, botTargets, infoRolesTonight, onNightStart, onSubmit, tbWakePrompt
 } from './night.mjs';
 import { TB_INFO_EVIDENCE, TB_PUBLIC_EVIDENCE, tbPublicEvidence } from './evidence.mjs';
 import { ROLES, ROLE_GROUPS } from './roles.mjs';
@@ -18,6 +18,8 @@ export function tbEdition() {
       night: NIGHT_META,
       steps: NIGHT_STEPS,
       wakeSeats: WAKE_SEATS,
+      nightPace: NIGHT_PACE,
+      wakePrompt: tbWakePrompt,
       infoRolesTonight,
       onNightStart,
       botTargets,

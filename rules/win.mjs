@@ -30,7 +30,7 @@ export function checkWin(room) {
     const revealSummary = room.seats
       .map((s, i) => `${i + 1}号「${s.name}」:${getTrueRoleDisplayName(s)}`)
       .join(' ｜ ');
-    addLog(room, `🏆 终局揭晓：【${room.winner}】！全员真实身份：${revealSummary}`);
+    addLog(room, `🏆 终局揭晓：【${room.winner}】！全员真实身份：${revealSummary}`, { cue: 'end' });
     room.review = buildGameReview(room);
     room.updatedAt = clockNow();
     return true;

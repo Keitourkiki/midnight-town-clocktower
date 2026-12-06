@@ -193,9 +193,8 @@ export function undertakerDecision(room, idx) {
   return infoDecision(room, idx, `⚰ 【送葬者第 ${room.day} 夜信息】`, cands, `被处决者：${x + 1}号 ${getTrueRoleDisplayName(room.seats[x])}`);
 }
 
-export function ravenkeeperDecision(room, idx) {
-  const s = room.seats[idx];
-  const t = s.nightTargets?.[0] ?? pick(othersOf(room, idx), ruleRand);
+/** 守鸦人醒来选了 t（可以是任意玩家，包括自己和已死的玩家）。 */
+export function ravenkeeperDecision(room, idx, t) {
   if (t == null || !room.seats[t]) return null;
   const cands = revealCandidates(room, t, idx, role => `你在第 ${room.day} 夜不幸遇害，临终查验了 ${seatLabel(room, t)}——他的角色是【${roleName(role)}】！`);
   return infoDecision(room, idx, '🐦 【守鸦人临终查验】', cands, `查验目标：${t + 1}号 ${getTrueRoleDisplayName(room.seats[t])}`);

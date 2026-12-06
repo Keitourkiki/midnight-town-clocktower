@@ -1465,6 +1465,7 @@ function infoDecision(room, idx, prefix, candidates, desc = '') {
     seat: idx,
     infoSeat: idx,
     prefix,
+    cue: app,
     allowCustom: true,
     meta: { seat: idx, role: app, droisoned: !healthy },
     title: `第 ${room.day} 夜 · ${idx + 1}号「${s.name}」【${roleName(app)}】${state}`,
@@ -1786,73 +1787,11 @@ function undertakerDecision(room, idx) {
   return infoDecision(room, idx, `⚰ 【送葬者第 ${room.day} 夜信息】`, cands, `被处决者：${x + 1}号 ${getTrueRoleDisplayName(room.seats[x])}`);
 }
 
-function ravenkeeperDecision(room, idx) {
-  const s = room.seats[idx];
-  const t = s.nightTargets?.[0] ?? pick(othersOf(room, idx), ruleRand);
+/** 守鸦人醒来选了 t（可以是任意玩家，包括自己和已死的玩家）。 */
+function ravenkeeperDecision(room, idx, t) {
   if (t == null || !room.seats[t]) return null;
   const cands = revealCandidates(room, t, idx, role => `你在第 ${room.day} 夜不幸遇害，临终查验了 ${seatLabel(room, t)}——他的角色是【${roleName(role)}】！`);
   return infoDecision(room, idx, '🐦 【守鸦人临终查验】', cands, `查验目标：${t + 1}号 ${getTrueRoleDisplayName(room.seats[t])}`);
-}
-
-// ── rules/cues.mjs ──
-// 日志的过场动画标记（log.cue）：前端只按这个标记播放过场动画，不再自己匹配日志文字。
-//
-// 取值：
-//   'reveal:<角色键>'  开局告知身份（播放该角色的动画，配全文）
-//   'baron'            男爵带来外来者（配固定文字）
-//   'end'              终局揭晓（酒鬼揭晓 + 复盘）
-//   其他角色/事件键    'poisoner'、'empath'、'execute'……（配去掉前缀的文字）
-//   null               不播放
-//
-// 现阶段由日志文字推出，与 v1 前端的匹配规则逐条相同（包括它的先后顺序）；之后各处写日志时直接给出标记，
-// 这里只用来兼容没有 cue 字段的旧日志。
-
-
-const PRIVATE_RULES = [
-  [t => t.includes('【恶魔首夜信息】') || t.includes('不在场的三个善良身份伪装'), null],
-  [t => t.includes('【男爵】能力'), 'baron'],
-  [t => t.includes('悄然下毒'), 'poisoner'],
-  [t => t.includes('祈祷庇护') || t.includes('【僧侣】'), 'monk'],
-  [t => /袭击 \d+ 号|【恶魔传位】/.test(t), 'imp'],
-  [t => t.includes('作为明天白天的主人'), 'butler'],
-  [t => t.includes('临终查验'), 'ravenkeeper'],
-  [t => t.includes('【占卜师') || t.includes('提交占卜目标'), 'fortune'],
-  [t => t.includes('【洗衣妇'), 'washerwoman'],
-  [t => t.includes('【图书管理员'), 'librarian'],
-  [t => t.includes('【调查员'), 'investigator'],
-  [t => t.includes('【厨师'), 'chef'],
-  [t => t.includes('【共情者'), 'empath'],
-  [t => t.includes('【送葬者'), 'undertaker'],
-  [t => t.includes('【间谍'), 'spy'],
-  [t => t.includes('【红唇女郎'), 'scarlet'],
-  [t => t.includes('【士兵】'), 'soldier'],
-  [t => t.includes('【镇长】'), 'mayor'],
-  [t => t.includes('【说书人信息】') || t.startsWith('📖 说书人告知'), 'check']
-];
-
-const SYSTEM_RULES = [
-  [t => t.startsWith('🏹'), 'slayer'],
-  [t => t.startsWith('⚜ 【贞洁者】') || t.includes('贞洁者神迹'), 'virgin'],
-  [t => t.includes('镇长和平胜利'), 'mayor'],
-  [t => t.includes('圣徒殉道'), 'saint'],
-  [t => t.startsWith('⚔'), 'execute'],
-  [t => t.startsWith('🏆'), 'end']
-];
-
-/** 由日志文字推出过场动画标记（只看私密日志与系统日志）。 */
-function cueFromText(text, kind) {
-  const t = String(text || '');
-  if (kind === 'private') {
-    const m = t.match(/^你的秘密身份是【([^】]+)】/);
-    const key = m && roleKeyByName(m[1]);
-    if (key) return `reveal:${key}`;
-    for (const [test, cue] of PRIVATE_RULES) if (test(t)) return cue;
-    return null;
-  }
-  if (kind === 'system') {
-    for (const [test, cue] of SYSTEM_RULES) if (test(t)) return cue;
-  }
-  return null;
 }
 
 // ── rules/log.mjs ──
@@ -1864,7 +1803,7 @@ function nowTime() {
   return `${String(d.getHours()).padStart(2, '0')}:${String(d.getMinutes()).padStart(2, '0')}`;
 }
 
-/** opts.cue 为过场动画标记（见 rules/cues.mjs）；不给时由文字推出。 */
+/** opts.cue 为过场动画标记（取值见 rules/cues.mjs），不给时不播放过场动画。 */
 function addLog(room, text, opts = {}) {
   const clean = String(text).slice(0, 350);
   const kind = opts.kind || (opts.seat != null ? 'private' : 'system');
@@ -1875,7 +1814,7 @@ function addLog(room, text, opts = {}) {
     phase: room.phase,
     text: clean,
     kind,
-    cue: opts.cue !== undefined ? opts.cue : cueFromText(clean, kind),
+    cue: opts.cue ?? null,
     seat: opts.seat ?? null,
     fromSeat: opts.fromSeat ?? null,
     toSeat: opts.toSeat ?? null,
@@ -1884,10 +1823,24 @@ function addLog(room, text, opts = {}) {
     senderName: opts.senderName || null,
     time: nowTime()
   });
-  if (room.logs.length > 260) {
-    room.logs = room.logs.slice(-260);
-  }
+  trimLogs(room);
   room.updatedAt = clockNow();
+}
+
+// 公屏、聊天、私聊、旧局的私密信息合计最多保留 LOG_CAP 条；本局发给玩家的私密信息（身份、夜间信息）整局都不删，
+// 否则大局打到后半程，玩家会看不到自己最早拿到的身份和信息（v1 按总数截断，15 人局第 7–9 天就会出现）。
+const LOG_CAP = 260;
+const LOG_HARD_CAP = 1500;
+/** 是否为本局的私密信息（整局保留）。 */
+function isGamePrivateLog(room, l) {
+  return l.kind === 'private' && room.startedAt != null && (l.at ?? 0) >= room.startedAt;
+}
+
+function trimLogs(room) {
+  const others = room.logs.reduce((n, l) => n + (isGamePrivateLog(room, l) ? 0 : 1), 0);
+  let drop = others - LOG_CAP;
+  if (drop > 0) room.logs = room.logs.filter(l => isGamePrivateLog(room, l) || drop-- <= 0);
+  if (room.logs.length > LOG_HARD_CAP) room.logs = room.logs.slice(-LOG_HARD_CAP);
 }
 
 function pushStLog(room, entry) {
@@ -2962,7 +2915,7 @@ function checkWin(room) {
     const revealSummary = room.seats
       .map((s, i) => `${i + 1}号「${s.name}」:${getTrueRoleDisplayName(s)}`)
       .join(' ｜ ');
-    addLog(room, `🏆 终局揭晓：【${room.winner}】！全员真实身份：${revealSummary}`);
+    addLog(room, `🏆 终局揭晓：【${room.winner}】！全员真实身份：${revealSummary}`, { cue: 'end' });
     room.review = buildGameReview(room);
     room.updatedAt = clockNow();
     return true;
@@ -3031,7 +2984,7 @@ function storytellerToolState(room, { playerToken, tool, seat, text, role, notif
     needSeat();
     const clean = String(text || '').trim().slice(0, 200);
     if (!clean) throw new Error('请输入要告知的信息');
-    addLog(room, `📖 【说书人信息】${clean}`, { seat: i });
+    addLog(room, `📖 【说书人信息】${clean}`, { seat: i, cue: 'check' });
     room.ledger.push({ t: 'info', day: room.day, seat: i, human: s.occupantType === 'human', role: getApparentRole(s), ev: null, truthful: null, custom: true, text: anonText(clean).slice(0, 200) });
     desc = `私下告知 ${i + 1}号：${clean}`;
   } else if (tool === 'kill' || tool === 'revive') {
@@ -3064,7 +3017,7 @@ function storytellerToolState(room, { playerToken, tool, seat, text, role, notif
     s.drunkAs = role === 'drunk' ? pick(scriptGroups(room).townsfolk.filter(r => !room.seats.some(x => x.role === r)), ruleRand) || 'soldier' : null;
     if (notify) {
       const r = roleDef(getApparentRole(s));
-      addLog(room, `📖 说书人告知：你的身份现在是【${r.name}】（${alignOf(room, i) === 'evil' ? '邪恶阵营' : '善良阵营'} · ${r.teamName}）。能力：${r.ability}`, { seat: i });
+      addLog(room, `📖 说书人告知：你的身份现在是【${r.name}】（${alignOf(room, i) === 'evil' ? '邪恶阵营' : '善良阵营'} · ${r.teamName}）。能力：${r.ability}`, { seat: i, cue: 'check' });
     }
     desc = `将 ${i + 1}号 身份改为 ${getTrueRoleDisplayName(s)}${notify ? '（已告知）' : ''}`;
   } else if (tool === 'skip_night') {
@@ -3102,9 +3055,9 @@ function setupLabel(roles) {
 }
 
 function startGameState(room, { playerToken, clientHistory }) {
-  const seatIdx = findSeatByToken(room, playerToken);
   const isSt = isStorytellerToken(room, playerToken);
-  if (room.hostToken !== playerToken && !isSt && seatIdx !== 0) {
+  // v1 还允许坐在 1 号位的任何人开局（seatIdx !== 0 的判断），已改为只有房主或说书人。
+  if (room.hostToken !== playerToken && !isSt) {
     throw new Error('仅房主或说书人可以开启新对局');
   }
   mergeClientHistory(room, clientHistory, playerToken);
@@ -3235,7 +3188,7 @@ function applySetupPlan(room, plan, by) {
   addLog(room, '第 1 夜降临。所有旅人请闭眼，查看右侧你的秘密身份与首夜指引。');
   room.seats.forEach((s, i) => {
     const r = roleDef(getApparentRole(s));
-    addLog(room, `你的秘密身份是【${r.name}】（${alignOf(room, i) === 'evil' ? '邪恶阵营' : '善良阵营'} · ${r.teamName}）。能力：${r.ability}`, { seat: i });
+    addLog(room, `你的秘密身份是【${r.name}】（${alignOf(room, i) === 'evil' ? '邪恶阵营' : '善良阵营'} · ${r.teamName}）。能力：${r.ability}`, { seat: i, cue: `reveal:${r.key}` });
   });
   announceEvilTeam(room);
   setupNight(room);
@@ -3253,12 +3206,12 @@ function announceEvilTeam(room) {
     addLog(room, `【恶魔首夜信息】你的爪牙同伴是：${minionText || '无'}。本局不在场的三个善良身份伪装：${room.bluffs.join('、')}。`, { seat: impIdx });
     for (const mIdx of minionIdxs) {
       const otherMinions = minionIdxs.filter(x => x !== mIdx).map(x => `${x + 1}号「${room.seats[x].name}」`);
-      addLog(room, `【爪牙首夜信息】你的恶魔（小恶魔）是 ${impIdx + 1} 号「${room.seats[impIdx].name}」${otherMinions.length ? `；其他爪牙同伴：${otherMinions.join('、')}` : ''}。${baronNote(mIdx)}`, { seat: mIdx });
+      addLog(room, `【爪牙首夜信息】你的恶魔（小恶魔）是 ${impIdx + 1} 号「${room.seats[impIdx].name}」${otherMinions.length ? `；其他爪牙同伴：${otherMinions.join('、')}` : ''}。${baronNote(mIdx)}`, { seat: mIdx, cue: baronNote(mIdx) ? 'baron' : null });
     }
   } else {
     addLog(room, `【弦月局规则】当前为 ${N} 人弦月局，恶魔与爪牙首夜互不认识，且恶魔不获得不在场伪装身份。`, { seat: impIdx });
     for (const mIdx of minionIdxs) {
-      addLog(room, `【弦月局规则】当前为 ${N} 人弦月局，爪牙与恶魔首夜互不认识，请通过发言寻找同伴。${baronNote(mIdx)}`, { seat: mIdx });
+      addLog(room, `【弦月局规则】当前为 ${N} 人弦月局，爪牙与恶魔首夜互不认识，请通过发言寻找同伴。${baronNote(mIdx)}`, { seat: mIdx, cue: baronNote(mIdx) ? 'baron' : null });
     }
   }
 }
@@ -3286,15 +3239,13 @@ function slayerShotState(room, { playerToken, targetSeat }) {
     throw new Error('请选择有效的射击目标');
   }
   const target = room.seats[tIdx];
-  if (!target.alive) {
-    throw new Error('只能向当前存活的玩家开枪');
-  }
+  // 官方规则：猎手可以选择任意玩家；选中已死的玩家时无事发生，能力照样用掉。
 
   me.slayerUsed = true;
   const appRole = getApparentRole(me);
   const realShot = isHealthy(room, idx) && me.role === 'slayer';
-  let hitDemon = realShot && target.role === 'imp';
-  if (realShot && target.role === 'recluse' && isHealthy(room, tIdx)) {
+  let hitDemon = realShot && target.alive && roleTeam(target.role) === 'demon';
+  if (realShot && target.alive && target.role === 'recluse' && isHealthy(room, tIdx)) {
     hitDemon = instantRuling(room, 'recluseSlayer', `第 ${room.day} 天 · 猎手 ${idx + 1}号射击陌客 ${tIdx + 1}号：陌客是否登记为恶魔`, [
       { key: 'yes', label: '登记为恶魔，陌客中箭死亡', kills: [tIdx] },
       { key: 'no', label: '不登记，无事发生', publicEvidence: [{ k: 'slayer_miss', x: tIdx }] }
@@ -3308,7 +3259,8 @@ function slayerShotState(room, { playerToken, targetSeat }) {
     room.ledger.push({ t: 'death', day: room.day, seat: tIdx, cause: 'slayer' });
     addLog(
       room,
-      `🏹 【猎手神威】${idx + 1} 号「${me.name}」公开亮出【猎手】身份，一箭射向 ${tIdx + 1} 号「${target.name}」——${tIdx + 1} 号当场倒地死亡！`
+      `🏹 【猎手神威】${idx + 1} 号「${me.name}」公开亮出【猎手】身份，一箭射向 ${tIdx + 1} 号「${target.name}」——${tIdx + 1} 号当场倒地死亡！`,
+      { cue: 'slayer' }
     );
     checkScarletWomanTakeover(room, aliveBefore);
     checkWin(room);
@@ -3322,7 +3274,8 @@ function slayerShotState(room, { playerToken, targetSeat }) {
     }
     addLog(
       room,
-      `🏹 ${idx + 1} 号「${me.name}」公开声称发动【猎手】向 ${tIdx + 1} 号「${target.name}」开枪——但无事发生。`
+      `🏹 ${idx + 1} 号「${me.name}」公开声称发动【猎手】向 ${tIdx + 1} 号「${target.name}」开枪——但无事发生。`,
+      { cue: 'slayer' }
     );
     room.ledger.push({ t: 'slayer_miss', day: room.day, shooter: idx, x: tIdx });
   }
@@ -3363,9 +3316,10 @@ function nominateState(room, { playerToken, targetSeat }) {
   room.ledger.push({ t: 'nom', day: room.day, from: isSt ? -1 : idx, x: targetSeat, at: clockNow() });
 
   const targetAppRole = getApparentRole(target);
-  if (targetAppRole === 'virgin' && !target.virginUsed) {
+  // 说书人代为发起的提名不是玩家的提名，不消耗贞洁者的能力。
+  if (!isSt && targetAppRole === 'virgin' && !target.virginUsed) {
     target.virginUsed = true;
-    if (!isSt && idx !== -1 && target.role === 'virgin' && isHealthy(room, targetSeat)) {
+    if (idx !== -1 && target.role === 'virgin' && isHealthy(room, targetSeat)) {
       const nominator = room.seats[idx];
       let nomIsTownsfolk = roleTeam(nominator.role) === 'townsfolk';
       if (nominator.role === 'spy' && isHealthy(room, idx)) {
@@ -3380,7 +3334,8 @@ function nominateState(room, { playerToken, targetSeat }) {
         room.ledger.push({ t: 'virgin', day: room.day, n: idx }, { t: 'death', day: room.day, seat: idx, cause: 'virgin' });
         addLog(
           room,
-          `⚜ 【贞洁者】${idx + 1} 号「${nominator.name}」提名了 ${targetSeat + 1} 号「${target.name}」，${idx + 1} 号立刻被处决！`
+          `⚜ 【贞洁者】${idx + 1} 号「${nominator.name}」提名了 ${targetSeat + 1} 号「${target.name}」，${idx + 1} 号立刻被处决！`,
+          { cue: 'virgin' }
         );
         if (checkWin(room)) return;
         room.day += 1;
@@ -3537,7 +3492,8 @@ function finishVote(room) {
   room.updatedAt = clockNow();
 }
 
-function advanceDayState(room, { playerToken, force = false }) {
+// force 只对房主和说书人有效（v1 里任何在座玩家带上 force 都能直接结束白天或投票）；其他人带 force 等同于普通的"提议结束白天"。
+function advanceDayState(room, { playerToken }) {
   const idx = findSeatByToken(room, playerToken);
   const isSt = isStorytellerToken(room, playerToken);
   const isHost = room.hostToken === playerToken || isSt;
@@ -3548,7 +3504,7 @@ function advanceDayState(room, { playerToken, force = false }) {
   }
 
   if (room.phase === 'vote') {
-    if (isHost || force) {
+    if (isHost) {
       finishVote(room);
       return;
     }
@@ -3567,7 +3523,7 @@ function advanceDayState(room, { playerToken, force = false }) {
 
   const livingHumans = room.seats.filter(p => p.alive && p.occupantType === 'human');
 
-  if (!isHost && !force && livingHumans.some(p => !p.dayEndReady)) {
+  if (!isHost && livingHumans.some(p => !p.dayEndReady)) {
     const readyNum = livingHumans.filter(p => p.dayEndReady).length;
     const s = room.seats[idx];
     addLog(room, `${idx + 1} 号「${s.name}」提议结束白天进入夜晚（已确认 ${readyNum}/${livingHumans.length}，房主或说书人可直接推进）。`);
@@ -3582,10 +3538,10 @@ function advanceDayState(room, { playerToken, force = false }) {
     execSeat.alive = false;
     room.lastExecutedSeat = execIdx;
     room.ledger.push({ t: 'death', day: room.day, seat: execIdx, cause: 'exec' });
-    addLog(room, `⚔ 黄昏钟声敲响，处决台上的 ${execIdx + 1} 号「${execSeat.name}」被正式处决！`);
+    addLog(room, `⚔ 黄昏钟声敲响，处决台上的 ${execIdx + 1} 号「${execSeat.name}」被正式处决！`, { cue: 'execute' });
 
     if (execSeat.role === 'saint' && isHealthy(room, execIdx)) {
-      addLog(room, `✟ 【圣徒殉道】被处决的 ${execIdx + 1} 号「${execSeat.name}」是善良的【圣徒】！圣徒蒙冤陨落，邪恶阵营立即获胜！`);
+      addLog(room, `✟ 【圣徒殉道】被处决的 ${execIdx + 1} 号「${execSeat.name}」是善良的【圣徒】！圣徒蒙冤陨落，邪恶阵营立即获胜！`, { cue: 'saint' });
       room.winner = '邪恶阵营获胜（圣徒死于处决）';
       checkWin(room);
       return;
@@ -3604,7 +3560,8 @@ function advanceDayState(room, { playerToken, force = false }) {
       if (healthyMayor) {
         addLog(
           room,
-          `♛ 【镇长和平胜利】黄昏时场上恰好 3 人存活且今日无人被处决，存活的【镇长】${healthyMayor.index + 1} 号「${healthyMayor.name}」带领善良阵营直接获胜！`
+          `♛ 【镇长和平胜利】黄昏时场上恰好 3 人存活且今日无人被处决，存活的【镇长】${healthyMayor.index + 1} 号「${healthyMayor.name}」带领善良阵营直接获胜！`,
+          { cue: 'mayor' }
         );
         room.winner = '善良阵营获胜（镇长和平胜利）';
         checkWin(room);
@@ -3842,7 +3799,7 @@ function takeOverSeat(room, target, playerToken, cleanName) {
   room.joinRequests = room.joinRequests.filter(r => r.token !== playerToken);
   addLog(room, `「${cleanName}」接管了 ${target + 1} 号座位。`);
   const r = roleDef(getApparentRole(s));
-  if (r) addLog(room, `你接管了 ${target + 1} 号位。你的秘密身份是【${r.name}】（${alignOf(room, target) === 'evil' ? '邪恶阵营' : '善良阵营'} · ${r.teamName}）：${r.ability}`, { seat: target });
+  if (r) addLog(room, `你接管了 ${target + 1} 号位。你的秘密身份是【${r.name}】（${alignOf(room, target) === 'evil' ? '邪恶阵营' : '善良阵营'} · ${r.teamName}）：${r.ability}`, { seat: target, cue: `reveal:${r.key}` });
   room.updatedAt = clockNow();
   return { seat: target, joined: true };
 }
@@ -4089,7 +4046,9 @@ function claimHostState(room, { playerToken, name }) {
 
 // 玩家中途离开后由 AI 托管：只补上这名托管者的行动，不重置其他人已提交的夜间行动。
 function autoBotProgress(room) {
-  if (room.phase === 'night' && !room.night) {
+  if (room.phase === 'night' && room.night?.wake) {
+    resolveBotWake(room);
+  } else if (room.phase === 'night' && !room.night) {
     room.seats.forEach((_, i) => botNightAct(room, i));
     checkNightComplete(room);
   } else if (room.phase === 'vote') {
@@ -4135,6 +4094,7 @@ function settleDecision(room, d) {
     desc: d.desc || '',
     seat: d.seat ?? null,
     prefix: d.prefix || '',
+    cue: d.cue || null,
     stepKey: d.stepKey || null,
     allowCustom: Boolean(d.allowCustom),
     pBefore: ranked.pBefore,
@@ -4169,7 +4129,7 @@ function applyDecision(room, p, key, customText, by, note = null) {
   if (!cand && !customText) throw new Error('无效的选项');
   if (p.kind === 'info') {
     const text = customText || cand.msg;
-    nightPrivate(room, `${p.prefix}${text}`, p.seat);
+    nightPrivate(room, `${p.prefix}${text}`, p.seat, p.cue ?? null);
     if (room.night && room.seats[p.seat]?.occupantType === 'human') room.night.pendingInfo = Math.max(0, room.night.pendingInfo - 1);
     room.ledger.push({
       t: 'info', day: room.day, seat: p.seat, human: room.seats[p.seat]?.occupantType === 'human',
@@ -4329,7 +4289,8 @@ function submitNightActionState(room, { playerToken, targets = [] }) {
   s.nightDone = true;
   const ed = editionOf(room);
   ed.onSubmit?.(room, idx, role, cleanTargets);
-  addLog(room, ed.actionNote?.(room, idx, role, cleanTargets) || `第 ${room.day} 夜：你已确认闭眼，静候黎明钟声。`, { seat: idx });
+  const note = ed.actionNote?.(room, idx, role, cleanTargets);
+  addLog(room, note || `第 ${room.day} 夜：你已确认闭眼，静候黎明钟声。`, { seat: idx, cue: note ? role : null });
 
   room.updatedAt = clockNow();
   checkNightComplete(room);
@@ -4345,7 +4306,10 @@ function beginNightResolution(room) {
   const ed = editionOf(room);
   const infoSteps = ed.infoRolesTonight?.(room) || [];
   const pendingInfo = room.seats.filter(s => s.alive && s.occupantType === 'human' && infoSteps.includes(abilityOf(s))).length;
+  // 最短夜晚：服务端配置的 nightMinMs（大模型代为裁定时），与剧本规定的 AI 说书人局节奏，取较长者。
   const minMs = Number(room.nightMinMs) || 0;
+  const pace = ed.nightPace;
+  const paced = pace && !room.storyteller && room.day >= pace.fromNight && pace.minMs >= minMs;
   room.night = {
     day: room.day,
     done: [],
@@ -4357,7 +4321,8 @@ function beginNightResolution(room) {
     outbox: [],
     pendingInfo,
     startedAt: clockNow(),
-    holdUntil: minMs ? clockNow() + minMs + Math.floor(miscRand() * Math.min(4000, minMs)) : 0,
+    holdUntil: paced ? clockNow() + pace.minMs + Math.floor(miscRand() * pace.jitterMs)
+      : minMs ? clockNow() + minMs + Math.floor(miscRand() * Math.min(4000, minMs)) : 0,
     awaitDawn: false
   };
   ed.onNightStart?.(room, room.night);
@@ -4372,9 +4337,9 @@ function beginNightResolution(room) {
 }
 
 // 夜里的私密信息先放进待发箱，黎明时统一送达。
-function nightPrivate(room, text, seat) {
-  if (room.night) room.night.outbox.push({ text, seat });
-  else addLog(room, text, { seat });
+function nightPrivate(room, text, seat, cue = null) {
+  if (room.night) room.night.outbox.push({ text, seat, cue });
+  else addLog(room, text, { seat, cue });
 }
 
 // 今夜按这一步唤醒的座位：默认是存活且持有该能力的玩家，剧本可以覆盖（例如死在今夜才唤醒的守鸦人）。
@@ -4391,7 +4356,12 @@ function runNightQueue(room) {
     for (const idx of nightStepSeats(room, step)) {
       const key = `${step}:${idx}`;
       if (room.night.done.includes(key)) continue;
-      const decision = ed.steps[step](room, idx);
+      let decision = ed.steps[step](room, idx);
+      // 需要先唤醒玩家做选择（守鸦人）：AI 补位玩家当场选；真人则挂起，等他选或超时。
+      while (decision?.kind === 'wake') {
+        if (!wakePlayer(room, decision, key)) return;
+        decision = ed.steps[step](room, idx);
+      }
       if (decision && !settleDecision(room, { ...decision, stepKey: key })) return;
       room.night.done.push(key);
     }
@@ -4402,6 +4372,79 @@ function runNightQueue(room) {
     return;
   }
   finishDawn(room);
+}
+
+// ───────────────────────── 夜里单独唤醒一名玩家 ─────────────────────────
+// 守鸦人在夜里死亡后被唤醒选人。真人限时 WAKE_MS，超时由 AI 代选；AI 补位玩家当场选。
+
+const WAKE_MS = 30000;
+
+function recordWakeChoice(room, seat, role, targets) {
+  room.night.wakeChoices = { ...(room.night.wakeChoices || {}), [seat]: [...targets] };
+  room.ledger.push({ t: 'act', day: room.day, seat, role, targets: [...targets], wake: true });
+}
+
+function autoWakeTargets(room, w) {
+  return shuffle(room.seats.map(s => s.index).filter(i => i !== w.seat), miscRand).slice(0, w.count);
+}
+
+function wakePlayer(room, w, stepKey) {
+  if (room.seats[w.seat]?.occupantType !== 'human') {
+    recordWakeChoice(room, w.seat, w.role, autoWakeTargets(room, w));
+    return true;
+  }
+  room.night.wake = { seat: w.seat, role: w.role, count: w.count, stepKey, deadline: clockNow() + WAKE_MS };
+  room.updatedAt = clockNow();
+  return false;
+}
+
+/** 被唤醒的玩家提交选择。 */
+function submitWakeChoiceState(room, { playerToken, targets = [] }) {
+  const w = room.night?.wake;
+  const idx = findSeatByToken(room, playerToken);
+  if (!w || idx === -1 || idx !== w.seat) throw new Error('现在没有需要你做的夜间选择');
+  const N = room.seats.length;
+  const clean = Array.isArray(targets) ? [...new Set(targets.map(Number).filter(n => Number.isInteger(n) && n >= 0 && n < N))] : [];
+  if (clean.length !== w.count) throw new Error(`请先在圆桌上选择 ${w.count} 名玩家`);
+  room.night.wake = null;
+  recordWakeChoice(room, idx, w.role, clean);
+  runNightQueue(room);
+  room.updatedAt = clockNow();
+}
+
+/** 被唤醒的玩家离开、改由 AI 托管时，当场代选。 */
+function resolveBotWake(room) {
+  const w = room.night?.wake;
+  if (!w || room.seats[w.seat]?.occupantType === 'human') return false;
+  room.night.wake = null;
+  recordWakeChoice(room, w.seat, w.role, autoWakeTargets(room, w));
+  runNightQueue(room);
+  return true;
+}
+
+/** 下一个到点要处理的时刻（夜晚最短时长、唤醒超时）；没有时为 null。服务端与浏览器房主据此设定时器。 */
+function nextTimerAt(room) {
+  const n = room.night;
+  if (!n) return null;
+  if (n.wake) return n.wake.deadline;
+  if (n.awaitDawn) return n.holdUntil || 0;
+  return null;
+}
+
+/** 处理到点的事项；状态有变化时返回 true。 */
+function runTimers(room) {
+  const n = room.night;
+  if (!n) return false;
+  if (n.wake) {
+    if (clockNow() < n.wake.deadline) return false;
+    const w = n.wake;
+    n.wake = null;
+    recordWakeChoice(room, w.seat, w.role, autoWakeTargets(room, w));
+    runNightQueue(room);
+    room.updatedAt = clockNow();
+    return true;
+  }
+  return releaseDawn(room);
 }
 
 /** 服务端在 holdUntil 到点后调用，统一夜晚时长（防止从天亮快慢推断夜里是否触发了裁定）。 */
@@ -4421,7 +4464,7 @@ function killAtNight(room, i) {
 
 function finishDawn(room) {
   const deaths = room.night?.deaths || [];
-  for (const m of room.night?.outbox || []) addLog(room, m.text, { seat: m.seat });
+  for (const m of room.night?.outbox || []) addLog(room, m.text, { seat: m.seat, cue: m.cue ?? null });
   room.night = null;
   room.stPending = null;
   room.lastExecutedSeat = null;
@@ -4484,7 +4527,7 @@ const NIGHT_META = {
   monk:         { order: [0, 12], targets: [0, 1], notSelf: true },
   scarlet:      { order: [0, 19] },
   imp:          { order: [0, 24], targets: [0, 1] },
-  ravenkeeper:  { order: [0, 52], targets: [0, 1] },
+  ravenkeeper:  { order: [0, 52] },
   undertaker:   { order: [0, 55] }
 };
 
@@ -4495,17 +4538,29 @@ function infoRolesTonight(room) {
     : ['empath', 'fortune', ...(room.lastExecutedSeat != null ? ['undertaker'] : [])];
 }
 
+/**
+ * AI 说书人局的夜晚最短时长（第 fromNight 夜起，minMs 加 0–jitterMs 随机）。守鸦人在夜里死亡后要醒来选人，
+ * 结算会变慢；统一时长，避免从"天亮得慢"推断"今晚死的是守鸦人"。真人说书人局不加，夜晚节奏本来由说书人掌握。
+ */
+const NIGHT_PACE = { fromNight: 2, minMs: 10000, jitterMs: 5000 };
+
 /** 入夜结算开始时记下今夜行动的小恶魔：他当晚传位后，继任者不会在同一晚再行动一次。 */
 function onNightStart(room, night) {
   night.impSeat = room.seats.findIndex(s => s.alive && s.role === 'imp');
 }
 
-/** 默认按"存活且持有该能力"唤醒；这里是例外。返回要唤醒的座位列表。 */
+/** 默认按"存活且持有该能力"唤醒；这里是例外（守鸦人是今夜死去的那一位）。返回要唤醒的座位列表。 */
 const WAKE_SEATS = {
   imp: room => (room.night.impSeat !== -1 ? [room.night.impSeat] : []),
   ravenkeeper: room => room.night.deaths.filter(i => abilityOf(room.seats[i]) === 'ravenkeeper'),
   undertaker: (room, seats) => (room.lastExecutedSeat == null ? [] : seats)
 };
+
+/** 夜里被单独唤醒时的提示。 */
+function tbWakePrompt(wake) {
+  if (wake.role === 'ravenkeeper') return '【守鸦人】你在今夜死亡，现被唤醒：请在倒计时结束前点击圆桌上的 1 名玩家，你会得知他的角色（可以选自己或已死的玩家）。';
+  return null;
+}
 
 /** AI 补位玩家的夜间目标。 */
 function botTargets(room, i, role) {
@@ -4519,7 +4574,6 @@ function botTargets(room, i, role) {
     const others = living.filter(idx => idx !== i);
     return [pick(others.length ? others : Array.from({ length: N }, (_, idx) => idx).filter(idx => idx !== i), miscRand)];
   }
-  if (role === 'ravenkeeper') return [pick(Array.from({ length: N }, (_, idx) => idx).filter(idx => idx !== i), miscRand) ?? 0];
   if (role === 'fortune') return shuffle(Array.from({ length: N }, (_, idx) => idx).filter(idx => idx !== i), miscRand).slice(0, 2);
   return null;
 }
@@ -4533,7 +4587,6 @@ function actionNote(room, idx, role, targets) {
   if (role === 'monk' && room.day >= 2) return `${night}你祈祷庇护 ${tl}今晚免受恶魔侵害。`;
   if (role === 'imp' && room.day >= 2) return `${night}你选择在暗夜中袭击 ${tl}。`;
   if (role === 'butler') return `${night}你选择 ${tl}作为明天白天的主人（只有他举手时你才能举手）。`;
-  if (role === 'ravenkeeper' && room.day >= 2) return `${night}你已预设若今夜不幸遇害，将临终查验 ${tl}的身份。`;
   if (role === 'fortune') return `${night}你已提交占卜目标（${targets.map(x => `${x + 1}号`).join('、')}），天亮前将揭晓占卜结果。`;
   return null;
 }
@@ -4556,7 +4609,7 @@ function checkScarletWomanTakeover(room, aliveBeforeDeath) {
   addLog(
     room,
     `💋 【红唇女郎继任】原小恶魔已死亡，且当时场上有 ${aliveBeforeDeath} 名玩家存活（≥5人），你已秘密化身为新的【小恶魔】！`,
-    { seat: scarlet.index }
+    { seat: scarlet.index, cue: 'scarlet' }
   );
   return true;
 }
@@ -4575,7 +4628,7 @@ function markSaved(room, i) {
 function becomeImpByStarpass(room, heir) {
   room.seats[heir].role = 'imp';
   room.ledger.push({ t: 'starpass', day: room.day, seat: heir });
-  nightPrivate(room, '♆ 【恶魔传位】原小恶魔在暗夜自杀传位，你已继任成为新的【小恶魔】！', heir);
+  nightPrivate(room, '♆ 【恶魔传位】原小恶魔在暗夜自杀传位，你已继任成为新的【小恶魔】！', heir, 'imp');
 }
 
 function impDecision(room, idx) {
@@ -4655,7 +4708,12 @@ const NIGHT_STEPS = {
     return null;
   },
   imp: impDecision,
-  ravenkeeper: ravenkeeperDecision,
+  // 官方流程：守鸦人在夜里死亡后被唤醒，再选择一名玩家（见 rules/night.mjs 的唤醒）。
+  ravenkeeper(room, idx) {
+    const choice = room.night.wakeChoices?.[idx];
+    if (!choice) return { kind: 'wake', seat: idx, role: 'ravenkeeper', count: 1 };
+    return ravenkeeperDecision(room, idx, choice[0]);
+  },
   washerwoman: (room, idx) => pairInfoDecision(room, idx, 'washerwoman'),
   librarian: (room, idx) => pairInfoDecision(room, idx, 'librarian'),
   investigator: (room, idx) => pairInfoDecision(room, idx, 'investigator'),
@@ -4671,7 +4729,7 @@ const NIGHT_STEPS = {
   spy(room, idx) {
     if (room.seats[idx].role !== 'spy') return null;
     const view = isHealthy(room, idx) ? grimoireView(room) : poisonedSpyView(room);
-    nightPrivate(room, `👁 【间谍第 ${room.day} 夜魔典密报】${grimoireText(room, view)}`, idx);
+    nightPrivate(room, `👁 【间谍第 ${room.day} 夜魔典密报】${grimoireText(room, view)}`, idx, 'spy');
     return null;
   }
 };
@@ -4747,6 +4805,8 @@ function tbEdition() {
       night: NIGHT_META,
       steps: NIGHT_STEPS,
       wakeSeats: WAKE_SEATS,
+      nightPace: NIGHT_PACE,
+      wakePrompt: tbWakePrompt,
       infoRolesTonight,
       onNightStart,
       botTargets,
@@ -4877,6 +4937,68 @@ function nightOrder(room) {
 // 角色数据与通用工具的入口（门面）：实现在 core/、rules/、editions/ 下，这里只做转发，导出名字与 v1 相同。
 // 服务端、浏览器房主模式、单文件版共用，不依赖 DOM 或 Node API。
 
+// ── rules/cues.mjs ──
+// 日志的过场动画标记（log.cue）：前端只按这个标记播放过场动画，不再自己匹配日志文字。
+//
+// 取值：
+//   'reveal:<角色键>'  开局告知身份（播放该角色的动画，配全文）
+//   'baron'            男爵带来外来者（配固定文字）
+//   'end'              终局揭晓（酒鬼揭晓 + 复盘）
+//   其他角色/事件键    'poisoner'、'empath'、'execute'……（配去掉前缀的文字）
+//   null               不播放
+//
+// 写日志时直接给出（addLog 的 opts.cue）。这里的 cueFromText 是 v1 前端按文字匹配的规则（逐条、按原先后顺序），
+// 只用来给没有 cue 字段的旧日志兜底。v1 的规则在信息里提到别的角色时会放错动画（洗衣妇得知"有一人是【僧侣】"
+// 会播放僧侣），新日志不再有这个问题。
+
+
+const PRIVATE_RULES = [
+  [t => t.includes('【恶魔首夜信息】') || t.includes('不在场的三个善良身份伪装'), null],
+  [t => t.includes('【男爵】能力'), 'baron'],
+  [t => t.includes('悄然下毒'), 'poisoner'],
+  [t => t.includes('祈祷庇护') || t.includes('【僧侣】'), 'monk'],
+  [t => /袭击 \d+ 号|【恶魔传位】/.test(t), 'imp'],
+  [t => t.includes('作为明天白天的主人'), 'butler'],
+  [t => t.includes('临终查验'), 'ravenkeeper'],
+  [t => t.includes('【占卜师') || t.includes('提交占卜目标'), 'fortune'],
+  [t => t.includes('【洗衣妇'), 'washerwoman'],
+  [t => t.includes('【图书管理员'), 'librarian'],
+  [t => t.includes('【调查员'), 'investigator'],
+  [t => t.includes('【厨师'), 'chef'],
+  [t => t.includes('【共情者'), 'empath'],
+  [t => t.includes('【送葬者'), 'undertaker'],
+  [t => t.includes('【间谍'), 'spy'],
+  [t => t.includes('【红唇女郎'), 'scarlet'],
+  [t => t.includes('【士兵】'), 'soldier'],
+  [t => t.includes('【镇长】'), 'mayor'],
+  [t => t.includes('【说书人信息】') || t.startsWith('📖 说书人告知'), 'check']
+];
+
+const SYSTEM_RULES = [
+  [t => t.startsWith('🏹'), 'slayer'],
+  [t => t.startsWith('⚜ 【贞洁者】') || t.includes('贞洁者神迹'), 'virgin'],
+  [t => t.includes('镇长和平胜利'), 'mayor'],
+  [t => t.includes('圣徒殉道'), 'saint'],
+  [t => t.startsWith('⚔'), 'execute'],
+  [t => t.startsWith('🏆'), 'end']
+];
+
+/** 由日志文字推出过场动画标记（只看私密日志与系统日志）。 */
+function cueFromText(text, kind) {
+  const t = String(text || '');
+  if (kind === 'private') {
+    const m = t.match(/^你的秘密身份是【([^】]+)】/);
+    const key = m && roleKeyByName(m[1]);
+    if (key) return `reveal:${key}`;
+    for (const [test, cue] of PRIVATE_RULES) if (test(t)) return cue;
+    return null;
+  }
+  if (kind === 'system') {
+    for (const [test, cue] of SYSTEM_RULES) if (test(t)) return cue;
+  }
+  return null;
+}
+
 // ── rules/chat.mjs ──
 // 公屏聊天与私聊（含 AI 补位玩家的回复）。
 
@@ -5003,7 +5125,7 @@ function applyAction(room, action, b = {}, playerToken) {
   const fn = {
     join: joinRoomState, leave: leaveRoomState, claim_seat: claimSeatState, claim_storyteller: claimStorytellerState,
     set_seat_count: setSeatCountState, ready: toggleReadyState, toggle_bots: toggleFillBotsState, claim_host: claimHostState,
-    start: startGameState, night_action: submitNightActionState, slayer_shot: slayerShotState, nominate: nominateState,
+    start: startGameState, night_action: submitNightActionState, night_wake: submitWakeChoiceState, slayer_shot: slayerShotState, nominate: nominateState,
     vote: castVoteState, advance: advanceDayState, chat: sendChatState, whisper: sendWhisperState,
     st_config: setStorytellerConfigState, st_setup: storytellerSetupState, st_decide: storytellerDecideState,
     st_auto: storytellerAutoState, st_tool: storytellerToolState, feedback: submitFeedbackState,
@@ -5030,6 +5152,7 @@ function buildStorytellerView(room) {
     analysis: room.phase === 'lobby' || room.phase === 'setup' ? null : analyzeRoom(room),
     pending: room.stPending,
     resolving: Boolean(room.night),
+    wake: room.night?.wake ? { seat: room.night.wake.seat, role: room.night.wake.role, deadline: room.night.wake.deadline } : null,
     waiting: room.phase === 'night' && !room.night
       ? room.seats.filter(s => s.alive && s.occupantType === 'human' && !s.nightDone).map(s => s.index)
       : [],
@@ -5084,11 +5207,13 @@ function buildNightPromptForRole(appRole, day, alive, nightDone, isStoryteller, 
   if (appRole === 'butler') {
     return '【管家】请点击圆桌上除你以外的 1 名玩家作为明日主人（明日只有主人举手时你才能举手）。';
   }
-  if (appRole === 'ravenkeeper' && day >= 2) {
-    return '【守鸦人】请点击圆桌上的 1 名玩家作为预设查验目标（若你今夜被恶魔杀害，将得知其真实角色）。';
-  }
   const rName = roleDef(appRole)?.name || '旅人';
   return `【${rName}】今夜无需手动选人，请点击右侧「确认闭眼」以同步推进到黎明。`;
+}
+
+/** 夜里被单独唤醒的玩家看到的提示（例如死在今夜的守鸦人）。 */
+function wakePrompt(room, wake) {
+  return editionOf(room).wakePrompt?.(wake) || `【${roleName(wake.role)}】你被唤醒了：请在倒计时结束前点击圆桌上的 ${wake.count} 名玩家。`;
 }
 
 /** 下发给客户端的日志只保留展示字段（私聊日志内部记着收发双方的令牌，绝不能外发）。 */
@@ -5154,6 +5279,8 @@ function sanitizeRoomForViewer(room, viewerToken) {
   let myNightNeed = 0;
   let myNightPrompt = '';
   const resolving = Boolean(room.night);
+  const w = room.night?.wake;
+  const myWake = w && !isStoryteller && mySeat !== -1 && w.seat === mySeat ? { role: w.role, count: w.count, deadline: w.deadline } : null;
   if (room.phase === 'night') {
     if (isStoryteller) {
       myNightPrompt = buildNightPromptForRole(null, room.day, true, false, true, resolving);
@@ -5161,7 +5288,7 @@ function sanitizeRoomForViewer(room, viewerToken) {
       const me = room.seats[mySeat];
       const appRole = getApparentRole(me);
       myNightNeed = me.alive && !resolving ? getNightRequiredCount(appRole, room.day) : 0;
-      myNightPrompt = buildNightPromptForRole(appRole, room.day, me.alive, me.nightDone, false, resolving);
+      myNightPrompt = myWake ? wakePrompt(room, myWake) : buildNightPromptForRole(appRole, room.day, me.alive, me.nightDone, false, resolving);
     }
   }
 
@@ -5209,6 +5336,7 @@ function sanitizeRoomForViewer(room, viewerToken) {
       isStoryteller,
       nightNeed: myNightNeed,
       nightPrompt: myNightPrompt,
+      wake: myWake,
       joinPending: Boolean(viewerToken && mySeat === -1 && (room.joinRequests || []).some(r => r.token === viewerToken)),
       nightPending: room.phase === 'night' && !room.night ? room.seats.filter(s => s.alive && s.occupantType === 'human' && !s.nightDone).length : 0,
       receivedInfo: room.phase === 'end' && mySeat !== -1 ? (room.ledger || []).some(e => e.t === 'info' && e.seat === mySeat) : null,
@@ -5447,11 +5575,14 @@ async function createCloudSnapshot(room) {
       masterSeat: masterOf(room, i),
       nightTargets: s.nightTargets || [],
       nightNeed: s.alive && appRole && !room.night ? getNightRequiredCount(appRole, room.day) : 0,
+      wake: room.night?.wake?.seat === i ? { role: room.night.wake.role, count: room.night.wake.count, deadline: room.night.wake.deadline } : null,
       nightDone: Boolean(s.nightDone),
       receivedInfo: revealAll ? (room.ledger || []).some(e => e.t === 'info' && e.seat === i) : null,
       history: room.playerHistory?.[s.profileId && s.occupantType === 'human' ? `pf_${s.profileId}` : tok] || null,
       logs: [
-        ...room.logs.filter(l => l.kind === 'private' && l.seat === i).slice(-40),
+        // 本局的私密信息整局都带上（v1 只带最近 40 条，大局后半程会丢掉身份消息）；旧局的私密信息最多 20 条。
+        ...room.logs.filter(l => l.kind === 'private' && l.seat === i && !isGamePrivateLog(room, l)).slice(-20),
+        ...room.logs.filter(l => l.seat === i && isGamePrivateLog(room, l)).slice(-200),
         ...room.logs.filter(l => l.kind === 'whisper' && (l.fromToken === tok || l.toToken === tok || l.fromSeat === i || l.toSeat === i)).slice(-30)
       ].map(logEntry)
     });
@@ -5581,7 +5712,7 @@ async function decodeCloudSnapshotForViewer(snap, viewerToken, pin = '') {
   let myNightPrompt = '';
   if (snap.phase === 'night') {
     if (isStoryteller) myNightPrompt = buildNightPromptForRole(null, snap.day, true, false, true, Boolean(snap.resolving));
-    else if (mySeat !== -1) myNightPrompt = buildNightPromptForRole(mine?.role || null, snap.day, seats[mySeat].alive, seats[mySeat].nightDone, false, Boolean(snap.resolving));
+    else if (mySeat !== -1) myNightPrompt = mine?.wake ? wakePrompt({ edition: snap.edition }, mine.wake) : buildNightPromptForRole(mine?.role || null, snap.day, seats[mySeat].alive, seats[mySeat].nightDone, false, Boolean(snap.resolving));
   }
 
   return {
@@ -5611,7 +5742,7 @@ async function decodeCloudSnapshotForViewer(snap, viewerToken, pin = '') {
     storytellerView: isStoryteller ? grimoire?.view || null : null,
     updatedAt: snap.updatedAt,
     viewer: {
-      seat: mySeat, isHost, isStoryteller, nightNeed: mine?.nightNeed || 0, nightPrompt: myNightPrompt,
+      seat: mySeat, isHost, isStoryteller, nightNeed: mine?.nightNeed || 0, nightPrompt: myNightPrompt, wake: mine?.wake || null,
       joinPending: Boolean(myFp && mySeat === -1 && (snap.pendingFps || []).includes(myFp)),
       nightPending: snap.nightPending || 0,
       receivedInfo: mine?.receivedInfo ?? null,
@@ -6056,6 +6187,26 @@ const loadLocal = code => { try { return JSON.parse(localStorage.getItem(LS + co
 function saveLocal(r) {
   try { localStorage.setItem(LS + r.code, JSON.stringify(r)); bc?.postMessage({ code: r.code }); } catch {}
   publish(r);
+  scheduleRoomTimers(r);
+}
+
+// 浏览器房主模式没有服务端，夜晚最短时长与守鸦人选人超时由房主页面的定时器推进（与 server.mjs 的做法相同）。
+const roomTimers = new Map();
+function scheduleRoomTimers(r) {
+  clearTimeout(roomTimers.get(r.code));
+  roomTimers.delete(r.code);
+  const at = nextTimerAt(r);
+  if (at == null) return;
+  const code = r.code;
+  roomTimers.set(code, setTimeout(() => {
+    roomTimers.delete(code);
+    const x = loadLocal(code);
+    if (!x) return;
+    if (runTimers(x)) {
+      saveLocal(x);
+      if (code === currentCode) setRoom(sanitizeRoomForViewer(x, TOKEN));
+    } else scheduleRoomTimers(x);
+  }, Math.max(0, at - Date.now()) + 20));
 }
 
 function localAction(code, action, payload, token = TOKEN) {
@@ -6233,6 +6384,7 @@ function connect(code) {
   history.replaceState({}, '', `${pageQuery(code)}${location.hash}`);
   if (serverOn) sse = openStream(code);
   const local = loadLocal(code);
+  if (local && !serverOn) scheduleRoomTimers(local); // 刷新页面后接着推进夜晚计时
   const b = serverOn ? null : getBus();
   if (local?.hostToken === TOKEN && b) {
     (async () => {
@@ -6557,11 +6709,18 @@ function renderAction({ N, seats, v, mySeat, me, st, mgr, phase, dist, need }) {
     phase === 'end' ? '全员真实身份已揭晓' : phase === 'night' ? '请根据角色能力完成夜间操作' : '交流线索，点击座位提名、开枪或私聊'];
 
   if (phase === 'night') {
-    const n = v.nightNeed || 0, waiting = st || !me?.alive || me.nightDone;
+    const wake = v.wake;
+    const n = wake ? wake.count : v.nightNeed || 0, waiting = st || (!wake && (!me?.alive || me.nightDone));
     const pendingText = !room.storytellerView?.resolving && v.nightPending ? `（还有 ${v.nightPending} 名玩家未完成）` : '';
     const stPending = st && room.storytellerView?.pending;
     setStage(...base, st ? (stPending ? '暗夜结算 · 待你裁定' : '暗夜进行中（魔典视角）') : me?.nightDone ? `等待其他旅人闭眼…${pendingText}` : '暗夜降临', v.nightPrompt || '等待夜间行动完成…',
       stPending ? '请在下方裁定 ↓' : waiting ? '等待天亮…' : n ? `提交行动 (${selected.length}/${n})` : '确认闭眼 →', waiting || (n > 0 && selected.length !== n));
+    if (wake) {
+      const left = Math.max(0, Math.ceil((wake.deadline - Date.now()) / 1000));
+      txt('actionTitle', `你被唤醒了 · 剩余 ${left} 秒`);
+      clearTimeout(renderAction.tick);
+      renderAction.tick = setTimeout(render, 1000);
+    }
   } else if (phase === 'day') {
     setStage(...base, '自由讨论 · 提名 · 技能', '点击玩家可【⚖ 提名】【⚡ 发动技能/伪装开枪】【🤫 私聊】；讨论完毕点击「结束白天」。',
       me?.dayEndReady && !mgr ? '已确认入夜' : '结束白天 / 入夜 →', !!(me?.dayEndReady && !mgr));
@@ -6941,7 +7100,7 @@ $('advance').onclick = () => {
   if (!room) return;
   const mgr = room.viewer?.isHost || room.viewer?.isStoryteller;
   if (room.phase === 'lobby') return run(mgr ? 'start' : 'ready');
-  if (room.phase === 'night') return run('night_action', { targets: selected });
+  if (room.phase === 'night') return run(room.viewer?.wake ? 'night_wake' : 'night_action', { targets: selected });
   run('advance');
 };
 
@@ -7022,8 +7181,8 @@ document.addEventListener('click', e => {
     return modal(`${i + 1} 号 · ${p.name}`, r ? `<h3>${r[3]} ${esc(p.roleName || r[0])} <small class="gold">（${r[1]}）</small></h3><p>${r[2]}</p><button class="outline" data-cs-role="${p.role}" style="margin-top:10px">▶ 播放角色过场动画</button>` : '<p>未知身份</p>');
   }
   if (room.phase === 'night') {
-    const n = v.nightNeed || 0;
-    if (!me?.alive || me.nightDone || !n) return i !== v.seat && whisperTo(i);
+    const n = v.wake ? v.wake.count : v.nightNeed || 0;
+    if (!v.wake && (!me?.alive || me.nightDone || !n)) return i !== v.seat && whisperTo(i);
     selected = selected.includes(i) ? selected.filter(x => x !== i) : [...selected, i].slice(-n);
   } else if (room.phase === 'day') selected = selected[0] === i ? [] : [i];
   render();

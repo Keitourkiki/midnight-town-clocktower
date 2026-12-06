@@ -5,7 +5,7 @@ export { isHealthy } from './rules/status.mjs';
 export { reminders, stPoisonSeat, protectedSeat, redHerringSeat, masterOf } from './rules/reminders.mjs';
 export { getApparentRole, getTrueRoleDisplayName, abilityOf, alignOf } from './rules/seats.mjs';
 export { randomCode, secureCode } from './rules/random.mjs';
-export { addLog } from './rules/log.mjs';
+export { addLog, isGamePrivateLog } from './rules/log.mjs';
 export { cueFromText } from './rules/cues.mjs';
 export { PRESET_ROOMS, resolvePreset } from './rules/presets.mjs';
 export {
@@ -17,7 +17,7 @@ export { applyAction } from './rules/actions.mjs';
 export { historyKey, scrubNames, buildGameRecord, submitFeedbackState } from './rules/history.mjs';
 export { buildGameReview } from './rules/review.mjs';
 export { startGameState, storytellerSetupState } from './rules/setup.mjs';
-export { submitNightActionState, releaseDawn } from './rules/night.mjs';
+export { submitNightActionState, submitWakeChoiceState, releaseDawn, nextTimerAt, runTimers, WAKE_MS } from './rules/night.mjs';
 export { applyAdvisorResult } from './rules/decision.mjs';
 export {
   setStorytellerConfigState, storytellerDecideState, storytellerAutoState, storytellerToolState
@@ -26,5 +26,5 @@ export { checkWin } from './rules/win.mjs';
 export { slayerShotState, nominateState, castVoteState, finishVote, advanceDayState } from './rules/day.mjs';
 export { sendChatState, sendWhisperState } from './rules/chat.mjs';
 export {
-  buildStorytellerView, buildNightPromptForRole, publicLogFields, sanitizeRoomForViewer
+  buildStorytellerView, buildNightPromptForRole, publicLogFields, sanitizeRoomForViewer, wakePrompt
 } from './rules/view.mjs';

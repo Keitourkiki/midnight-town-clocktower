@@ -8,7 +8,7 @@
 //   只改了裁定逻辑时，开局配板和模拟玩家的选择仍然与旧版本逐局对得上。
 
 import { pathToFileURL } from 'node:url';
-import { createRoomState, applyAction, getApparentRole, getNightRequiredCount } from '../engine.mjs';
+import { createRoomState, applyAction, getApparentRole, getNightRequiredCount, releaseDawn } from '../engine.mjs';
 import { publicDemonBelief, analyzeRoom, setupScale } from '../storyteller.mjs';
 import { roleAlign, pick, shuffle, setRandomSource, setRandomStreams, seededRandom, cryptoRand } from '../core.mjs';
 
@@ -47,6 +47,13 @@ function nightTargets(room, i, need) {
     return [top, apick(everyoneElse.filter(x => x !== top))];
   }
   return [apick(othersAlive.length ? othersAlive : everyoneElse)];
+}
+
+function wakeTargets(room, w) {
+  const bel = publicDemonBelief(room);
+  const others = room.seats.filter(s => s.alive && s.index !== w.seat).map(s => s.index);
+  const pool = others.length ? others : room.seats.map(s => s.index);
+  return [...pool].sort((a, b) => bel[b] - bel[a]).slice(0, w.count);
 }
 
 function playDay(room) {
@@ -127,6 +134,17 @@ export function playRoom(room, { onDay = null } = {}) {
   let guard = 0;
   while (room.phase !== 'end' && guard++ < 400) {
     if (room.phase === 'night') {
+      // 守鸦人夜里死亡后被唤醒：查验公开信念最高的存活玩家。
+      if (room.night?.wake) {
+        applyAction(room, 'night_wake', { targets: wakeTargets(room, room.night.wake) }, tok(room.night.wake.seat));
+        continue;
+      }
+      // 夜晚最短时长：模拟里直接跳到点。
+      if (room.night?.awaitDawn) {
+        room.night.holdUntil = 0;
+        releaseDawn(room);
+        continue;
+      }
       if (room.stPending) {
         applyAction(room, 'st_decide', { key: room.stPending.recommended }, 'sim_st');
         continue;

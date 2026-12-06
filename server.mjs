@@ -9,7 +9,7 @@ import os from 'node:os';
 import crypto from 'node:crypto';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import {
-  randomCode, secureCode, createRoomState, applyAction, sanitizeRoomForViewer, buildGameRecord, applyAdvisorResult, ensureRoomFields, releaseDawn, addLog
+  randomCode, secureCode, createRoomState, applyAction, sanitizeRoomForViewer, buildGameRecord, applyAdvisorResult, ensureRoomFields, nextTimerAt, runTimers, addLog
 } from './engine.mjs';
 import { clockNow } from './core.mjs';
 import { analyzeRoom } from './storyteller.mjs';
@@ -275,19 +275,23 @@ export async function createAppServer(options = {}) {
     llmTick(room);
   }
 
-  // 统一夜晚时长：引擎在 holdUntil 之前不会天亮，到点由这里放行。
+  // 引擎里的定时事项（夜晚最短时长、守鸦人选人超时）：到点由这里推进。每次状态变化后按最新的到点时刻重排。
   function scheduleDawn(room) {
-    if (!room.night?.awaitDawn || dawnTimers.has(room.code)) return;
-    const ms = Math.max(0, (room.night.holdUntil || 0) - clockNow()) + 20;
+    const at = nextTimerAt(room);
+    const cur = dawnTimers.get(room.code);
+    if (cur && cur.at === at) return;
+    if (cur) clearTimeout(cur.t);
+    dawnTimers.delete(room.code);
+    if (at == null) return;
     const t = setTimeout(() => {
       dawnTimers.delete(room.code);
       if (rooms.get(room.code) !== room) return;
       const before = { phase: room.phase, day: room.day };
-      if (releaseDawn(room)) afterChange(room, before);
+      if (runTimers(room)) afterChange(room, before);
       else scheduleDawn(room);
-    }, ms);
+    }, Math.max(0, at - clockNow()) + 20);
     t.unref?.();
-    dawnTimers.set(room.code, t);
+    dawnTimers.set(room.code, { t, at });
   }
 
   // ── 玩家档案：开局前把服务端累积的历史注入房间，终局后写回 ──
@@ -592,7 +596,7 @@ export async function createAppServer(options = {}) {
     async close() {
       flush();
       bus?.close();
-      for (const t of dawnTimers.values()) clearTimeout(t);
+      for (const x of dawnTimers.values()) clearTimeout(x.t);
       dawnTimers.clear();
       for (const set of sseClients.values()) for (const c of set) try { c.res.end(); } catch {}
       server.closeAllConnections?.();

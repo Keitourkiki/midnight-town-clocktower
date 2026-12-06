@@ -1,5 +1,7 @@
 import { ROLES, ROLE_GROUPS, SETUP_TABLE, clampSeatCount, getBaseSetup, roleAlign } from './core.mjs';
-import { BOT_NAMES, SEAT_SYMBOLS, randomCode, secureCode, createRoomState, applyAction, sanitizeRoomForViewer, cueFromText } from './engine.mjs';
+import {
+  BOT_NAMES, SEAT_SYMBOLS, randomCode, secureCode, createRoomState, applyAction, sanitizeRoomForViewer, cueFromText, nextTimerAt, runTimers
+} from './engine.mjs';
 import {
   createCloudSnapshot, decodeCloudSnapshotForViewer, cloudCryptoAvailable, MqttRoomBus,
   ensureCloudKeys, sealCommand, openCommand, keyFingerprint, cloudTopics
@@ -195,6 +197,26 @@ const loadLocal = code => { try { return JSON.parse(localStorage.getItem(LS + co
 function saveLocal(r) {
   try { localStorage.setItem(LS + r.code, JSON.stringify(r)); bc?.postMessage({ code: r.code }); } catch {}
   publish(r);
+  scheduleRoomTimers(r);
+}
+
+// 浏览器房主模式没有服务端，夜晚最短时长与守鸦人选人超时由房主页面的定时器推进（与 server.mjs 的做法相同）。
+const roomTimers = new Map();
+function scheduleRoomTimers(r) {
+  clearTimeout(roomTimers.get(r.code));
+  roomTimers.delete(r.code);
+  const at = nextTimerAt(r);
+  if (at == null) return;
+  const code = r.code;
+  roomTimers.set(code, setTimeout(() => {
+    roomTimers.delete(code);
+    const x = loadLocal(code);
+    if (!x) return;
+    if (runTimers(x)) {
+      saveLocal(x);
+      if (code === currentCode) setRoom(sanitizeRoomForViewer(x, TOKEN));
+    } else scheduleRoomTimers(x);
+  }, Math.max(0, at - Date.now()) + 20));
 }
 
 function localAction(code, action, payload, token = TOKEN) {
@@ -372,6 +394,7 @@ function connect(code) {
   history.replaceState({}, '', `${pageQuery(code)}${location.hash}`);
   if (serverOn) sse = openStream(code);
   const local = loadLocal(code);
+  if (local && !serverOn) scheduleRoomTimers(local); // 刷新页面后接着推进夜晚计时
   const b = serverOn ? null : getBus();
   if (local?.hostToken === TOKEN && b) {
     (async () => {
@@ -696,11 +719,18 @@ function renderAction({ N, seats, v, mySeat, me, st, mgr, phase, dist, need }) {
     phase === 'end' ? '全员真实身份已揭晓' : phase === 'night' ? '请根据角色能力完成夜间操作' : '交流线索，点击座位提名、开枪或私聊'];
 
   if (phase === 'night') {
-    const n = v.nightNeed || 0, waiting = st || !me?.alive || me.nightDone;
+    const wake = v.wake;
+    const n = wake ? wake.count : v.nightNeed || 0, waiting = st || (!wake && (!me?.alive || me.nightDone));
     const pendingText = !room.storytellerView?.resolving && v.nightPending ? `（还有 ${v.nightPending} 名玩家未完成）` : '';
     const stPending = st && room.storytellerView?.pending;
     setStage(...base, st ? (stPending ? '暗夜结算 · 待你裁定' : '暗夜进行中（魔典视角）') : me?.nightDone ? `等待其他旅人闭眼…${pendingText}` : '暗夜降临', v.nightPrompt || '等待夜间行动完成…',
       stPending ? '请在下方裁定 ↓' : waiting ? '等待天亮…' : n ? `提交行动 (${selected.length}/${n})` : '确认闭眼 →', waiting || (n > 0 && selected.length !== n));
+    if (wake) {
+      const left = Math.max(0, Math.ceil((wake.deadline - Date.now()) / 1000));
+      txt('actionTitle', `你被唤醒了 · 剩余 ${left} 秒`);
+      clearTimeout(renderAction.tick);
+      renderAction.tick = setTimeout(render, 1000);
+    }
   } else if (phase === 'day') {
     setStage(...base, '自由讨论 · 提名 · 技能', '点击玩家可【⚖ 提名】【⚡ 发动技能/伪装开枪】【🤫 私聊】；讨论完毕点击「结束白天」。',
       me?.dayEndReady && !mgr ? '已确认入夜' : '结束白天 / 入夜 →', !!(me?.dayEndReady && !mgr));
@@ -1080,7 +1110,7 @@ $('advance').onclick = () => {
   if (!room) return;
   const mgr = room.viewer?.isHost || room.viewer?.isStoryteller;
   if (room.phase === 'lobby') return run(mgr ? 'start' : 'ready');
-  if (room.phase === 'night') return run('night_action', { targets: selected });
+  if (room.phase === 'night') return run(room.viewer?.wake ? 'night_wake' : 'night_action', { targets: selected });
   run('advance');
 };
 
@@ -1161,8 +1191,8 @@ document.addEventListener('click', e => {
     return modal(`${i + 1} 号 · ${p.name}`, r ? `<h3>${r[3]} ${esc(p.roleName || r[0])} <small class="gold">（${r[1]}）</small></h3><p>${r[2]}</p><button class="outline" data-cs-role="${p.role}" style="margin-top:10px">▶ 播放角色过场动画</button>` : '<p>未知身份</p>');
   }
   if (room.phase === 'night') {
-    const n = v.nightNeed || 0;
-    if (!me?.alive || me.nightDone || !n) return i !== v.seat && whisperTo(i);
+    const n = v.wake ? v.wake.count : v.nightNeed || 0;
+    if (!v.wake && (!me?.alive || me.nightDone || !n)) return i !== v.seat && whisperTo(i);
     selected = selected.includes(i) ? selected.filter(x => x !== i) : [...selected, i].slice(-n);
   } else if (room.phase === 'day') selected = selected[0] === i ? [] : [i];
   render();

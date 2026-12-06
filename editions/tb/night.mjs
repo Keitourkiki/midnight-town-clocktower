@@ -30,7 +30,7 @@ export const NIGHT_META = {
   monk:         { order: [0, 12], targets: [0, 1], notSelf: true },
   scarlet:      { order: [0, 19] },
   imp:          { order: [0, 24], targets: [0, 1] },
-  ravenkeeper:  { order: [0, 52], targets: [0, 1] },
+  ravenkeeper:  { order: [0, 52] },
   undertaker:   { order: [0, 55] }
 };
 
@@ -41,17 +41,29 @@ export function infoRolesTonight(room) {
     : ['empath', 'fortune', ...(room.lastExecutedSeat != null ? ['undertaker'] : [])];
 }
 
+/**
+ * AI 说书人局的夜晚最短时长（第 fromNight 夜起，minMs 加 0–jitterMs 随机）。守鸦人在夜里死亡后要醒来选人，
+ * 结算会变慢；统一时长，避免从"天亮得慢"推断"今晚死的是守鸦人"。真人说书人局不加，夜晚节奏本来由说书人掌握。
+ */
+export const NIGHT_PACE = { fromNight: 2, minMs: 10000, jitterMs: 5000 };
+
 /** 入夜结算开始时记下今夜行动的小恶魔：他当晚传位后，继任者不会在同一晚再行动一次。 */
 export function onNightStart(room, night) {
   night.impSeat = room.seats.findIndex(s => s.alive && s.role === 'imp');
 }
 
-/** 默认按"存活且持有该能力"唤醒；这里是例外。返回要唤醒的座位列表。 */
+/** 默认按"存活且持有该能力"唤醒；这里是例外（守鸦人是今夜死去的那一位）。返回要唤醒的座位列表。 */
 export const WAKE_SEATS = {
   imp: room => (room.night.impSeat !== -1 ? [room.night.impSeat] : []),
   ravenkeeper: room => room.night.deaths.filter(i => abilityOf(room.seats[i]) === 'ravenkeeper'),
   undertaker: (room, seats) => (room.lastExecutedSeat == null ? [] : seats)
 };
+
+/** 夜里被单独唤醒时的提示。 */
+export function tbWakePrompt(wake) {
+  if (wake.role === 'ravenkeeper') return '【守鸦人】你在今夜死亡，现被唤醒：请在倒计时结束前点击圆桌上的 1 名玩家，你会得知他的角色（可以选自己或已死的玩家）。';
+  return null;
+}
 
 /** AI 补位玩家的夜间目标。 */
 export function botTargets(room, i, role) {
@@ -65,7 +77,6 @@ export function botTargets(room, i, role) {
     const others = living.filter(idx => idx !== i);
     return [pick(others.length ? others : Array.from({ length: N }, (_, idx) => idx).filter(idx => idx !== i), miscRand)];
   }
-  if (role === 'ravenkeeper') return [pick(Array.from({ length: N }, (_, idx) => idx).filter(idx => idx !== i), miscRand) ?? 0];
   if (role === 'fortune') return shuffle(Array.from({ length: N }, (_, idx) => idx).filter(idx => idx !== i), miscRand).slice(0, 2);
   return null;
 }
@@ -79,7 +90,6 @@ export function actionNote(room, idx, role, targets) {
   if (role === 'monk' && room.day >= 2) return `${night}你祈祷庇护 ${tl}今晚免受恶魔侵害。`;
   if (role === 'imp' && room.day >= 2) return `${night}你选择在暗夜中袭击 ${tl}。`;
   if (role === 'butler') return `${night}你选择 ${tl}作为明天白天的主人（只有他举手时你才能举手）。`;
-  if (role === 'ravenkeeper' && room.day >= 2) return `${night}你已预设若今夜不幸遇害，将临终查验 ${tl}的身份。`;
   if (role === 'fortune') return `${night}你已提交占卜目标（${targets.map(x => `${x + 1}号`).join('、')}），天亮前将揭晓占卜结果。`;
   return null;
 }
@@ -102,7 +112,7 @@ export function checkScarletWomanTakeover(room, aliveBeforeDeath) {
   addLog(
     room,
     `💋 【红唇女郎继任】原小恶魔已死亡，且当时场上有 ${aliveBeforeDeath} 名玩家存活（≥5人），你已秘密化身为新的【小恶魔】！`,
-    { seat: scarlet.index }
+    { seat: scarlet.index, cue: 'scarlet' }
   );
   return true;
 }
@@ -121,7 +131,7 @@ export function markSaved(room, i) {
 export function becomeImpByStarpass(room, heir) {
   room.seats[heir].role = 'imp';
   room.ledger.push({ t: 'starpass', day: room.day, seat: heir });
-  nightPrivate(room, '♆ 【恶魔传位】原小恶魔在暗夜自杀传位，你已继任成为新的【小恶魔】！', heir);
+  nightPrivate(room, '♆ 【恶魔传位】原小恶魔在暗夜自杀传位，你已继任成为新的【小恶魔】！', heir, 'imp');
 }
 
 function impDecision(room, idx) {
@@ -201,7 +211,12 @@ export const NIGHT_STEPS = {
     return null;
   },
   imp: impDecision,
-  ravenkeeper: ravenkeeperDecision,
+  // 官方流程：守鸦人在夜里死亡后被唤醒，再选择一名玩家（见 rules/night.mjs 的唤醒）。
+  ravenkeeper(room, idx) {
+    const choice = room.night.wakeChoices?.[idx];
+    if (!choice) return { kind: 'wake', seat: idx, role: 'ravenkeeper', count: 1 };
+    return ravenkeeperDecision(room, idx, choice[0]);
+  },
   washerwoman: (room, idx) => pairInfoDecision(room, idx, 'washerwoman'),
   librarian: (room, idx) => pairInfoDecision(room, idx, 'librarian'),
   investigator: (room, idx) => pairInfoDecision(room, idx, 'investigator'),
@@ -217,7 +232,7 @@ export const NIGHT_STEPS = {
   spy(room, idx) {
     if (room.seats[idx].role !== 'spy') return null;
     const view = isHealthy(room, idx) ? grimoireView(room) : poisonedSpyView(room);
-    nightPrivate(room, `👁 【间谍第 ${room.day} 夜魔典密报】${grimoireText(room, view)}`, idx);
+    nightPrivate(room, `👁 【间谍第 ${room.day} 夜魔典密报】${grimoireText(room, view)}`, idx, 'spy');
     return null;
   }
 };

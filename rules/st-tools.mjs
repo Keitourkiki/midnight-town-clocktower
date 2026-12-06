@@ -70,7 +70,7 @@ export function storytellerToolState(room, { playerToken, tool, seat, text, role
     needSeat();
     const clean = String(text || '').trim().slice(0, 200);
     if (!clean) throw new Error('请输入要告知的信息');
-    addLog(room, `📖 【说书人信息】${clean}`, { seat: i });
+    addLog(room, `📖 【说书人信息】${clean}`, { seat: i, cue: 'check' });
     room.ledger.push({ t: 'info', day: room.day, seat: i, human: s.occupantType === 'human', role: getApparentRole(s), ev: null, truthful: null, custom: true, text: anonText(clean).slice(0, 200) });
     desc = `私下告知 ${i + 1}号：${clean}`;
   } else if (tool === 'kill' || tool === 'revive') {
@@ -103,7 +103,7 @@ export function storytellerToolState(room, { playerToken, tool, seat, text, role
     s.drunkAs = role === 'drunk' ? pick(scriptGroups(room).townsfolk.filter(r => !room.seats.some(x => x.role === r)), ruleRand) || 'soldier' : null;
     if (notify) {
       const r = roleDef(getApparentRole(s));
-      addLog(room, `📖 说书人告知：你的身份现在是【${r.name}】（${alignOf(room, i) === 'evil' ? '邪恶阵营' : '善良阵营'} · ${r.teamName}）。能力：${r.ability}`, { seat: i });
+      addLog(room, `📖 说书人告知：你的身份现在是【${r.name}】（${alignOf(room, i) === 'evil' ? '邪恶阵营' : '善良阵营'} · ${r.teamName}）。能力：${r.ability}`, { seat: i, cue: 'check' });
     }
     desc = `将 ${i + 1}号 身份改为 ${getTrueRoleDisplayName(s)}${notify ? '（已告知）' : ''}`;
   } else if (tool === 'skip_night') {

@@ -70,7 +70,8 @@ export function submitNightActionState(room, { playerToken, targets = [] }) {
   s.nightDone = true;
   const ed = editionOf(room);
   ed.onSubmit?.(room, idx, role, cleanTargets);
-  addLog(room, ed.actionNote?.(room, idx, role, cleanTargets) || `第 ${room.day} 夜：你已确认闭眼，静候黎明钟声。`, { seat: idx });
+  const note = ed.actionNote?.(room, idx, role, cleanTargets);
+  addLog(room, note || `第 ${room.day} 夜：你已确认闭眼，静候黎明钟声。`, { seat: idx, cue: note ? role : null });
 
   room.updatedAt = clockNow();
   checkNightComplete(room);
@@ -86,7 +87,10 @@ function beginNightResolution(room) {
   const ed = editionOf(room);
   const infoSteps = ed.infoRolesTonight?.(room) || [];
   const pendingInfo = room.seats.filter(s => s.alive && s.occupantType === 'human' && infoSteps.includes(abilityOf(s))).length;
+  // 最短夜晚：服务端配置的 nightMinMs（大模型代为裁定时），与剧本规定的 AI 说书人局节奏，取较长者。
   const minMs = Number(room.nightMinMs) || 0;
+  const pace = ed.nightPace;
+  const paced = pace && !room.storyteller && room.day >= pace.fromNight && pace.minMs >= minMs;
   room.night = {
     day: room.day,
     done: [],
@@ -98,7 +102,8 @@ function beginNightResolution(room) {
     outbox: [],
     pendingInfo,
     startedAt: clockNow(),
-    holdUntil: minMs ? clockNow() + minMs + Math.floor(miscRand() * Math.min(4000, minMs)) : 0,
+    holdUntil: paced ? clockNow() + pace.minMs + Math.floor(miscRand() * pace.jitterMs)
+      : minMs ? clockNow() + minMs + Math.floor(miscRand() * Math.min(4000, minMs)) : 0,
     awaitDawn: false
   };
   ed.onNightStart?.(room, room.night);
@@ -113,9 +118,9 @@ function beginNightResolution(room) {
 }
 
 // 夜里的私密信息先放进待发箱，黎明时统一送达。
-export function nightPrivate(room, text, seat) {
-  if (room.night) room.night.outbox.push({ text, seat });
-  else addLog(room, text, { seat });
+export function nightPrivate(room, text, seat, cue = null) {
+  if (room.night) room.night.outbox.push({ text, seat, cue });
+  else addLog(room, text, { seat, cue });
 }
 
 // 今夜按这一步唤醒的座位：默认是存活且持有该能力的玩家，剧本可以覆盖（例如死在今夜才唤醒的守鸦人）。
@@ -132,7 +137,12 @@ export function runNightQueue(room) {
     for (const idx of nightStepSeats(room, step)) {
       const key = `${step}:${idx}`;
       if (room.night.done.includes(key)) continue;
-      const decision = ed.steps[step](room, idx);
+      let decision = ed.steps[step](room, idx);
+      // 需要先唤醒玩家做选择（守鸦人）：AI 补位玩家当场选；真人则挂起，等他选或超时。
+      while (decision?.kind === 'wake') {
+        if (!wakePlayer(room, decision, key)) return;
+        decision = ed.steps[step](room, idx);
+      }
       if (decision && !settleDecision(room, { ...decision, stepKey: key })) return;
       room.night.done.push(key);
     }
@@ -143,6 +153,79 @@ export function runNightQueue(room) {
     return;
   }
   finishDawn(room);
+}
+
+// ───────────────────────── 夜里单独唤醒一名玩家 ─────────────────────────
+// 守鸦人在夜里死亡后被唤醒选人。真人限时 WAKE_MS，超时由 AI 代选；AI 补位玩家当场选。
+
+export const WAKE_MS = 30000;
+
+function recordWakeChoice(room, seat, role, targets) {
+  room.night.wakeChoices = { ...(room.night.wakeChoices || {}), [seat]: [...targets] };
+  room.ledger.push({ t: 'act', day: room.day, seat, role, targets: [...targets], wake: true });
+}
+
+function autoWakeTargets(room, w) {
+  return shuffle(room.seats.map(s => s.index).filter(i => i !== w.seat), miscRand).slice(0, w.count);
+}
+
+function wakePlayer(room, w, stepKey) {
+  if (room.seats[w.seat]?.occupantType !== 'human') {
+    recordWakeChoice(room, w.seat, w.role, autoWakeTargets(room, w));
+    return true;
+  }
+  room.night.wake = { seat: w.seat, role: w.role, count: w.count, stepKey, deadline: clockNow() + WAKE_MS };
+  room.updatedAt = clockNow();
+  return false;
+}
+
+/** 被唤醒的玩家提交选择。 */
+export function submitWakeChoiceState(room, { playerToken, targets = [] }) {
+  const w = room.night?.wake;
+  const idx = findSeatByToken(room, playerToken);
+  if (!w || idx === -1 || idx !== w.seat) throw new Error('现在没有需要你做的夜间选择');
+  const N = room.seats.length;
+  const clean = Array.isArray(targets) ? [...new Set(targets.map(Number).filter(n => Number.isInteger(n) && n >= 0 && n < N))] : [];
+  if (clean.length !== w.count) throw new Error(`请先在圆桌上选择 ${w.count} 名玩家`);
+  room.night.wake = null;
+  recordWakeChoice(room, idx, w.role, clean);
+  runNightQueue(room);
+  room.updatedAt = clockNow();
+}
+
+/** 被唤醒的玩家离开、改由 AI 托管时，当场代选。 */
+export function resolveBotWake(room) {
+  const w = room.night?.wake;
+  if (!w || room.seats[w.seat]?.occupantType === 'human') return false;
+  room.night.wake = null;
+  recordWakeChoice(room, w.seat, w.role, autoWakeTargets(room, w));
+  runNightQueue(room);
+  return true;
+}
+
+/** 下一个到点要处理的时刻（夜晚最短时长、唤醒超时）；没有时为 null。服务端与浏览器房主据此设定时器。 */
+export function nextTimerAt(room) {
+  const n = room.night;
+  if (!n) return null;
+  if (n.wake) return n.wake.deadline;
+  if (n.awaitDawn) return n.holdUntil || 0;
+  return null;
+}
+
+/** 处理到点的事项；状态有变化时返回 true。 */
+export function runTimers(room) {
+  const n = room.night;
+  if (!n) return false;
+  if (n.wake) {
+    if (clockNow() < n.wake.deadline) return false;
+    const w = n.wake;
+    n.wake = null;
+    recordWakeChoice(room, w.seat, w.role, autoWakeTargets(room, w));
+    runNightQueue(room);
+    room.updatedAt = clockNow();
+    return true;
+  }
+  return releaseDawn(room);
 }
 
 /** 服务端在 holdUntil 到点后调用，统一夜晚时长（防止从天亮快慢推断夜里是否触发了裁定）。 */
@@ -162,7 +245,7 @@ export function killAtNight(room, i) {
 
 function finishDawn(room) {
   const deaths = room.night?.deaths || [];
-  for (const m of room.night?.outbox || []) addLog(room, m.text, { seat: m.seat });
+  for (const m of room.night?.outbox || []) addLog(room, m.text, { seat: m.seat, cue: m.cue ?? null });
   room.night = null;
   room.stPending = null;
   room.lastExecutedSeat = null;

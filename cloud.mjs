@@ -11,7 +11,7 @@
 
 import { ROLES, poisonedSeat } from './core.mjs';
 import {
-  getApparentRole, getNightRequiredCount, buildNightPromptForRole, buildStorytellerView, publicLogFields, randomCode,
+  getApparentRole, getNightRequiredCount, buildNightPromptForRole, buildStorytellerView, publicLogFields, randomCode, isGamePrivateLog, wakePrompt,
   redHerringSeat, stPoisonSeat, protectedSeat, masterOf
 } from './engine.mjs';
 
@@ -228,11 +228,14 @@ export async function createCloudSnapshot(room) {
       masterSeat: masterOf(room, i),
       nightTargets: s.nightTargets || [],
       nightNeed: s.alive && appRole && !room.night ? getNightRequiredCount(appRole, room.day) : 0,
+      wake: room.night?.wake?.seat === i ? { role: room.night.wake.role, count: room.night.wake.count, deadline: room.night.wake.deadline } : null,
       nightDone: Boolean(s.nightDone),
       receivedInfo: revealAll ? (room.ledger || []).some(e => e.t === 'info' && e.seat === i) : null,
       history: room.playerHistory?.[s.profileId && s.occupantType === 'human' ? `pf_${s.profileId}` : tok] || null,
       logs: [
-        ...room.logs.filter(l => l.kind === 'private' && l.seat === i).slice(-40),
+        // 本局的私密信息整局都带上（v1 只带最近 40 条，大局后半程会丢掉身份消息）；旧局的私密信息最多 20 条。
+        ...room.logs.filter(l => l.kind === 'private' && l.seat === i && !isGamePrivateLog(room, l)).slice(-20),
+        ...room.logs.filter(l => l.seat === i && isGamePrivateLog(room, l)).slice(-200),
         ...room.logs.filter(l => l.kind === 'whisper' && (l.fromToken === tok || l.toToken === tok || l.fromSeat === i || l.toSeat === i)).slice(-30)
       ].map(logEntry)
     });
@@ -362,7 +365,7 @@ export async function decodeCloudSnapshotForViewer(snap, viewerToken, pin = '') 
   let myNightPrompt = '';
   if (snap.phase === 'night') {
     if (isStoryteller) myNightPrompt = buildNightPromptForRole(null, snap.day, true, false, true, Boolean(snap.resolving));
-    else if (mySeat !== -1) myNightPrompt = buildNightPromptForRole(mine?.role || null, snap.day, seats[mySeat].alive, seats[mySeat].nightDone, false, Boolean(snap.resolving));
+    else if (mySeat !== -1) myNightPrompt = mine?.wake ? wakePrompt({ edition: snap.edition }, mine.wake) : buildNightPromptForRole(mine?.role || null, snap.day, seats[mySeat].alive, seats[mySeat].nightDone, false, Boolean(snap.resolving));
   }
 
   return {
@@ -392,7 +395,7 @@ export async function decodeCloudSnapshotForViewer(snap, viewerToken, pin = '') 
     storytellerView: isStoryteller ? grimoire?.view || null : null,
     updatedAt: snap.updatedAt,
     viewer: {
-      seat: mySeat, isHost, isStoryteller, nightNeed: mine?.nightNeed || 0, nightPrompt: myNightPrompt,
+      seat: mySeat, isHost, isStoryteller, nightNeed: mine?.nightNeed || 0, nightPrompt: myNightPrompt, wake: mine?.wake || null,
       joinPending: Boolean(myFp && mySeat === -1 && (snap.pendingFps || []).includes(myFp)),
       nightPending: snap.nightPending || 0,
       receivedInfo: mine?.receivedInfo ?? null,

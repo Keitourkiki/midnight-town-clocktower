@@ -5,9 +5,9 @@
  "provenance": {
   "node": "v26.13.0",
   "v8": "14.6.202.34-node.40",
-  "commit": "eb1a2712680f5617cfea0f0ef147294e3a1298ab",
-  "dirty": true,
-  "recordedAt": "2026-12-06T04:31:48.131Z"
+  "commit": "5aa54d5655dd582972f5678ebe80cb343a2e4482",
+  "dirty": false,
+  "recordedAt": "2026-12-06T05:03:23.242Z"
  },
  "setupBaselines": {
   "5": {

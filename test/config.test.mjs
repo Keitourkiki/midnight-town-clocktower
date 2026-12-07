@@ -1,0 +1,93 @@
+// 部署配置的一致性：启动前的配置检查、.env.example 与代码读取的环境变量、Docker 镜像包含服务端需要的全部模块。
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { configFromEnv, validateConfig } from '../server.mjs';
+import { moduleOrder } from '../scripts/build.mjs';
+
+const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
+const read = p => fs.readFileSync(path.join(ROOT, p), 'utf8');
+
+test('配置检查：默认配置没有错误和警告；非法端口、示例占位口令拒绝启动；可疑设置给出警告', () => {
+  const check = env => validateConfig(configFromEnv(env), env);
+  assert.deepEqual(check({}), { errors: [], warnings: [] });
+  assert.equal(check({ PORT: 'abc' }).errors.length, 1);
+  assert.equal(check({ PORT: '70000' }).errors.length, 1);
+  assert.equal(check({ ADMIN_PASSWORD: '请换成一串足够长的随机字符' }).errors.length, 1);
+  assert.deepEqual(check({ ADMIN_PASSWORD: 'x'.repeat(32) }), { errors: [], warnings: [] });
+  assert.equal(check({ ADMIN_PASSWORD: 'short' }).warnings.length, 1);
+  assert.equal(check({ LLM_MODE: 'auto' }).warnings.length, 1);
+  assert.equal(check({ LLM_PROVIDER: 'nope', LLM_API_KEY: 'k' }).warnings.length, 2);
+  assert.deepEqual(check({ LLM_PROVIDER: 'deepseek', LLM_API_KEY: 'k', LLM_MODE: 'decide' }), { errors: [], warnings: [] });
+  assert.equal(check({ CLOUD_BRIDGE: '1' }).warnings.length, 1);
+  assert.deepEqual(check({ CLOUD_BRIDGE: '1', CLOUD_NAMESPACE: 'my-site' }), { errors: [], warnings: [] });
+});
+
+test('.env.example 列出了服务端读取的全部环境变量，且不含会被原样启用的占位口令', () => {
+  const example = read('.env.example');
+  const listed = new Set([...example.matchAll(/^#?\s*([A-Z][A-Z0-9_]+)=/gm)].map(m => m[1]));
+  const used = new Set();
+  for (const f of ['server.mjs', 'llm.mjs', 'records.mjs', 'cloud.mjs']) {
+    for (const m of read(f).matchAll(/\benv\.([A-Z][A-Z0-9_]+)/g)) used.add(m[1]);
+  }
+  used.delete('ADMIN_TOKEN'); // ADMIN_PASSWORD 的旧名，示例里只在注释中提到
+  const missing = [...used].filter(k => !listed.has(k));
+  assert.deepEqual(missing, [], `.env.example 缺少：${missing.join(', ')}`);
+  assert.match(example, /^ADMIN_PASSWORD=$/m);
+});
+
+// 从入口出发沿相对 import 收集服务端运行时需要的全部文件。
+function importClosure(entry) {
+  const seen = new Set();
+  const visit = file => {
+    if (seen.has(file)) return;
+    seen.add(file);
+    const src = read(file);
+    for (const m of src.matchAll(/^(?:import|export)\s[\s\S]*?from\s*'(\.{1,2}\/[^']+)'/gm)) {
+      visit(path.posix.normalize(path.posix.join(path.posix.dirname(file), m[1])));
+    }
+  };
+  visit(entry);
+  return [...seen];
+}
+
+test('Docker 镜像：COPY 列表覆盖 server.mjs 依赖的全部模块，且这些文件没有被 .dockerignore 排除', () => {
+  const docker = read('Dockerfile');
+  const sources = [];
+  for (const m of docker.matchAll(/^COPY\s+(.+)$/gm)) {
+    const parts = m[1].trim().split(/\s+/).filter(x => !x.startsWith('--'));
+    sources.push(...parts.slice(0, -1).map(s => s.replace(/\/$/, '')));
+  }
+  const ignored = read('.dockerignore').split('\n').map(s => s.trim()).filter(s => s && !s.startsWith('#'));
+  const isIgnored = f => ignored.some(p => (p.endsWith('/') ? f.startsWith(p) : p.startsWith('*.') ? f.endsWith(p.slice(1)) : f === p));
+  // 服务端自己 import 的模块 + 浏览器（服务端模式）按 ES 模块加载的前端依赖
+  const need = [...new Set([...importClosure('server.mjs'), ...moduleOrder(), 'dist/index.html', 'dist/style.css'])];
+  for (const f of need) {
+    assert.ok(sources.some(s => f === s || f.startsWith(s + '/')), `Dockerfile 没有复制 ${f}`);
+    assert.ok(!isIgnored(f), `.dockerignore 排除了 ${f}`);
+  }
+  assert.match(docker, /chown node:node \/data/, '数据卷目录要交给 node 用户，否则首次挂载命名卷后不可写');
+});
+
+test('请求体错误按客户端错误返回：JSON 格式错误 400、请求体过大 413；端口被占用时 createAppServer 拒绝而不是崩溃', async () => {
+  const { createAppServer } = await import('../server.mjs');
+  const os = await import('node:os');
+  const dataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'mt-config-'));
+  const app = await createAppServer({ port: 0, host: '127.0.0.1', dataDir, quiet: true, llm: { enabled: false } });
+  try {
+    const post = body => fetch(`http://127.0.0.1:${app.port}/api/rooms`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body });
+    const r1 = await post('{不是 JSON');
+    assert.equal(r1.status, 400);
+    assert.equal((await r1.json()).error, 'JSON 格式错误');
+    const r2 = await post('x'.repeat(70000)).catch(() => null); // 服务端可能在读完前就断开连接
+    if (r2) assert.equal(r2.status, 413);
+    await assert.rejects(
+      createAppServer({ port: app.port, host: '127.0.0.1', dataDir: fs.mkdtempSync(path.join(os.tmpdir(), 'mt-config-')), quiet: true, llm: { enabled: false } }),
+      e => e.code === 'EADDRINUSE'
+    );
+  } finally {
+    await app.close();
+  }
+});

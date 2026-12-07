@@ -14,7 +14,7 @@ import {
 import { clockNow } from './core.mjs';
 import { analyzeRoom } from './storyteller.mjs';
 import { createCloudSnapshot, MqttRoomBus, ensureCloudKeys, openCommand, cloudTopics } from './cloud.mjs';
-import { LlmClient, llmConfigFromEnv, publicLlmInfo, buildDecisionMessages, parseDecision, buildNarrationMessages, buildSummaryMessages } from './llm.mjs';
+import { LlmClient, LLM_PRESETS, llmConfigFromEnv, publicLlmInfo, buildDecisionMessages, parseDecision, buildNarrationMessages, buildSummaryMessages } from './llm.mjs';
 import { readRecordLines, joinRecords, summarizeGames } from './records.mjs';
 
 const ROOT = path.dirname(fileURLToPath(import.meta.url));
@@ -86,6 +86,30 @@ export function configFromEnv(env = process.env) {
     nightMinMs: int(env.NIGHT_MIN_MS, null),
     llm: llmConfigFromEnv(env)
   };
+}
+
+// .env.example 旧版本里的占位口令：原样照抄会让管理接口用一个公开的口令开启。
+const ADMIN_PLACEHOLDERS = ['请换成一串足够长的随机字符', '换成长随机串'];
+const LLM_MODES = ['advise', 'decide'];
+
+/**
+ * 启动前检查配置。errors 会让 `node server.mjs` 拒绝启动；warnings 只打印。
+ * 只在直接运行时调用，createAppServer() 本身不做这些检查（测试按需传入配置）。
+ */
+export function validateConfig(cfg, env = process.env) {
+  const errors = [];
+  const warnings = [];
+  if (!Number.isInteger(cfg.port) || cfg.port < 0 || cfg.port > 65535) errors.push(`PORT 不是合法端口：${env.PORT}`);
+  if (ADMIN_PLACEHOLDERS.includes(cfg.adminToken)) errors.push('ADMIN_PASSWORD 仍是示例里的占位文字，请换成随机串或留空（留空则关闭管理接口）');
+  else if (cfg.adminToken && cfg.adminToken.length < 16) warnings.push('ADMIN_PASSWORD 少于 16 个字符，建议换成 32 位以上的随机串');
+  if (env.LLM_MODE && !LLM_MODES.includes(env.LLM_MODE)) warnings.push(`LLM_MODE=${env.LLM_MODE} 无法识别，按 advise 处理（可选 ${LLM_MODES.join(' / ')}）`);
+  if (env.LLM_PROVIDER && !env.LLM_BASE_URL && !LLM_PRESETS[String(env.LLM_PROVIDER).toLowerCase()]) {
+    warnings.push(`LLM_PROVIDER=${env.LLM_PROVIDER} 不是内置预设（${Object.keys(LLM_PRESETS).join(' / ')}），请同时设置 LLM_BASE_URL 与 LLM_MODEL`);
+  }
+  if (env.LLM_API_KEY && !cfg.llm.enabled) warnings.push('设置了 LLM_API_KEY，但缺少接口地址或模型名，大模型未启用');
+  if (cfg.cloudBridge && !cloudTopics(cfg.cloudNamespace).ns) warnings.push('CLOUD_BRIDGE=1 但 CLOUD_NAMESPACE 不合法（4–32 位字母、数字、_ 或 -），云桥不会启动');
+  if (cfg.enablePresets) warnings.push('ENABLE_PRESETS=1：测试预设房间号会锁定身份，只应在开发演示时开启');
+  return { errors, warnings };
 }
 
 function rateLimiter(limit, windowMs) {
@@ -469,8 +493,10 @@ export async function createAppServer(options = {}) {
   };
   const readBody = req => new Promise((ok, fail) => {
     let s = '';
-    req.on('data', c => { s += c; if (s.length > 65536) { fail(new Error('请求体过大')); req.destroy(); } });
-    req.on('end', () => { try { ok(s ? JSON.parse(s) : {}); } catch { fail(new Error('JSON 格式错误')); } });
+    // 客户端的错误带 HTTP 状态码（413 / 400），由外层按状态码返回，不算作服务器内部错误。
+    const bad = (status, msg) => Object.assign(new Error(msg), { status });
+    req.on('data', c => { s += c; if (s.length > 65536) { fail(bad(413, '请求体过大')); req.destroy(); } });
+    req.on('end', () => { try { ok(s ? JSON.parse(s) : {}); } catch { fail(bad(400, 'JSON 格式错误')); } });
   });
   const clientIp = req => clientIpOf(req, cfg.trustProxy);
   // 管理口令只认 Authorization 头（不接受 URL 参数，避免落进访问日志）；同一 IP 连续输错 5 次锁 10 分钟。
@@ -582,11 +608,19 @@ export async function createAppServer(options = {}) {
       });
       fs.createReadStream(f).pipe(res);
     } catch (e) {
+      if (res.headersSent) return res.end(); // 流式响应写到一半出错：只能结束连接
+      if (e.status) return json(res, e.status, { ok: false, error: e.message });
+      // 其余错误仍按原样返回提示文字（开房时的校验错误也走这里），同时在服务端日志里留下堆栈便于排查。
+      log('  ⚠ 请求处理出错：', req.method, String(req.url || '').split('?')[0], e?.stack || e);
       json(res, 500, { ok: false, error: e.message });
     }
   });
 
-  await new Promise(r => server.listen(cfg.port, cfg.host, r));
+  // 端口被占用、地址不可用等监听错误交给调用方（直接运行时打印原因并退出），不再作为未处理事件崩溃。
+  await new Promise((resolve, reject) => {
+    server.once('error', reject);
+    server.listen(cfg.port, cfg.host, () => { server.off('error', reject); resolve(); });
+  });
   const port = server.address().port;
   return {
     server,
@@ -606,7 +640,23 @@ export async function createAppServer(options = {}) {
 }
 
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
-  const app = await createAppServer();
+  const { errors, warnings } = validateConfig(configFromEnv());
+  for (const w of warnings) console.warn(`  ⚠ ${w}`);
+  if (errors.length) {
+    for (const e of errors) console.error(`  ✖ ${e}`);
+    console.error('配置有误，服务端未启动（全部配置项见 .env.example）');
+    process.exit(1);
+  }
+  let app;
+  try {
+    app = await createAppServer();
+  } catch (e) {
+    const hint = e.code === 'EADDRINUSE' ? `端口已被占用，请换一个 PORT 或先停掉占用它的进程（${e.message}）`
+      : e.code === 'EACCES' ? `没有权限监听该端口（${e.message}）；1024 以下的端口需要管理员权限，建议用 3000 并由反向代理转发`
+      : e.message;
+    console.error(`  ✖ 启动失败：${hint}`);
+    process.exit(1);
+  }
   const c = app.config;
   console.log(`\n♜ 午夜镇 · 血染钟楼 联机服务端已启动\n  ➜ 本机: http://localhost:${app.port}`);
   if (c.host === '0.0.0.0') for (const n of Object.values(os.networkInterfaces()).flat()) if (n?.family === 'IPv4' && !n.internal) console.log(`  ➜ 内网: http://${n.address}:${app.port}`);

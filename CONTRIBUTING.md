@@ -1,0 +1,50 @@
+# 参与开发
+
+接手 v2 的工作先读 [docs/v2交接说明.md](docs/v2交接说明.md)（当前状态、下一步、已知问题），再读 [docs/v2演进方案.md](docs/v2演进方案.md)（各阶段的交付与闸门）。本文只写日常开发的约定。
+
+## 环境
+
+- Node.js 20+（`npm run e2e`、`npm run smoke` 与跨网云桥需要 22+）。
+- **零外部依赖**是产品边界：不要引入 npm 包，`package.json` 里没有 `dependencies`，也不需要 `npm install`。
+- 浏览器端到端需要本机 Chrome / Edge，找不到时用 `CHROME_PATH` 指定。
+
+## 提交前
+
+```bash
+npm run check        # 单文件版是否最新 + 全部测试（与 CI 的 test 任务相同）
+```
+
+按改动范围另跑：
+
+| 改了什么 | 还要跑 |
+|---|---|
+| 前端会加载的模块（`core/` `rules/` `ai/` `editions/`、根目录门面模块、`dist/`） | `npm run build`，提交生成的两份单文件版 |
+| `editions/*/guide.mjs` | `node scripts/guide.mjs`，提交生成的 `docs/玩法指南.md` |
+| 界面或流程 | `npm run e2e` |
+| AI 说书人的算法或参数 | `node scripts/baseline.mjs --compare docs/baseline/tb-v2.json`（暗流涌动不退化） |
+| `Dockerfile` / 新增服务端依赖的目录 | `test/config.test.mjs` 会检查镜像是否包含全部模块；CI 的 docker 任务会构建并检查 `/health` |
+| 新的环境变量 | 写进 `.env.example`（`test/config.test.mjs` 会检查） |
+
+## 约定与容易踩的坑
+
+- **单文件版要求顶层名字全局唯一**：所有模块拼进同一个作用域，私有函数、常量撞名时 `npm run build` 直接报错。新模块的私有名字一律带剧本前缀。只用相对路径的具名导入，不用 `as` 改名、不用默认导出。
+- **前端模块的 import 检查**：`test/modules.test.mjs` 检查每个前端模块用到的别的模块的顶层名字都已 import；单文件版里漏写不会报错，只会在服务端模式运行时报错。
+- **暗流涌动的视图必须逐字节不变**：给视图加字段时只在非暗流涌动剧本下发（`rules/view.mjs` 的 `isTb`），否则黄金对照会失败。有意改变暗流涌动的行为时，从干净提交重录（`node scripts/golden.mjs record --force`），并在提交说明里写明原因。
+- **AI 接口的兼容写法**：`itemLik` / `publicLik` / `consistent` 的 `type` 参数、`makeContext` 的 `facts` 参数与缓存语义见交接说明第 5 节，不要改暗流涌动证据定义的签名。
+- **模拟玩家的改动只对梦殒春宵生效**：`scripts/simulate.mjs` 里改模拟玩家要带 `room.edition === 'snv'` 条件，否则要重跑全部暗流涌动基线。
+- **随机数与时钟**：游戏逻辑只用 `core/random.mjs` 的分流随机源和 `core/clock.mjs` 的 `clockNow()`；令牌、档案号用 `secureCode` / `secureRand`（永远不可注入）。设置种子或假时钟的地方包在 `try/finally` 里。
+- **密钥不进仓库**：`.env`、`.data/`（含 `record-secret`、`cloud-keys.json`）已在 `.gitignore`。
+
+## `.data/` 与临时文件
+
+`.data/` 是服务端默认的数据目录（房间、档案、对局记录、密钥），也是开发时放临时脚本、校准缓存、命令输出的地方。它**不进仓库也不进 Docker 镜像**。值得保留的结果请整理后放进 `docs/baseline/`（基线报表）或写成 `scripts/` 下的正式脚本。
+
+## Windows / PowerShell
+
+- 在某些工具里直接跑 `npm test` 可能卡住；把输出重定向到文件（`npm test *> .data/npm-test.txt`）即可。
+- PowerShell 5 默认按系统代码页显示 UTF-8 文件：读文件用 `Get-Content -Encoding UTF8`，先设 `[Console]::OutputEncoding = [Text.Encoding]::UTF8`。
+- 仓库用 `.gitattributes` 统一换行：源文件在仓库里是 LF，`.bat` 检出为 CRLF。
+
+## 提交说明
+
+中文，一句话说清改了什么与为什么；改变暗流涌动行为或重录黄金对照时必须写明原因与录制来源提交。较长的说明先写进文件再 `git commit -F <文件>`。

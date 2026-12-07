@@ -4,15 +4,37 @@
   "private": true,
   "type": "module",
   "description": "午夜镇 · 血染钟楼 多人同房联机版（零外部依赖，支持国内免代理直连部署）",
+  "license": "MIT",
+  "author": "Keitourkiki",
+  "homepage": "https://github.com/Keitourkiki/midnight-town-clocktower#readme",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/Keitourkiki/midnight-town-clocktower.git"
+  },
+  "bugs": {
+    "url": "https://github.com/Keitourkiki/midnight-town-clocktower/issues"
+  },
+  "keywords": [
+    "blood-on-the-clocktower",
+    "social-deduction",
+    "storyteller",
+    "multiplayer",
+    "zero-dependency"
+  ],
+  "main": "server.mjs",
   "scripts": {
     "start": "node server.mjs",
     "test": "node --test test/*.test.mjs",
+    "check": "node scripts/build.mjs --check && node --test test/*.test.mjs",
     "build": "node scripts/build.mjs",
+    "build:check": "node scripts/build.mjs --check",
     "simulate": "node scripts/simulate.mjs --compare",
     "calibrate": "node scripts/calibrate.mjs",
     "golden": "node scripts/golden.mjs check",
+    "golden:bundle": "node scripts/golden.mjs check --bundle",
     "baseline": "node scripts/baseline.mjs",
     "e2e": "node scripts/e2e.mjs",
+    "smoke": "node scripts/smoke-prod.mjs",
     "coverage": "node --test --experimental-test-coverage --test-coverage-include=cloud.mjs --test-coverage-include=core/** --test-coverage-include=rules/** --test-coverage-include=ai/** --test-coverage-include=editions/** test/*.test.mjs"
   },
   "engines": {

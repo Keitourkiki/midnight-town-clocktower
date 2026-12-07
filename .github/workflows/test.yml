@@ -5,9 +5,13 @@ on:
   push:
   pull_request:
 
+permissions:
+  contents: read
+
 jobs:
   test:
     runs-on: ubuntu-latest
+    timeout-minutes: 20
     strategy:
       fail-fast: false
       matrix:
@@ -21,3 +25,34 @@ jobs:
         run: node scripts/build.mjs --check
       - name: 测试
         run: npm test
+
+  # 镜像能构建、能启动、健康检查通过（防止 Dockerfile 漏复制模块目录）
+  docker:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - name: 构建镜像
+        run: docker build -t midnight-town:ci .
+      - name: 启动并检查 /health
+        run: |
+          docker run -d --name mt -p 3000:3000 -v mt-data:/data midnight-town:ci
+          for i in $(seq 1 30); do
+            if curl -fsS http://127.0.0.1:3000/health; then echo; docker logs mt; exit 0; fi
+            sleep 1
+          done
+          docker logs mt
+          exit 1
+
+  # 浏览器端到端（runner 自带 Chrome）。首次接入 CI，稳定前不阻塞合并。
+  e2e:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    continue-on-error: true
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - name: 端到端
+        run: node scripts/e2e.mjs

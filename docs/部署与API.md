@@ -38,7 +38,11 @@ docker run -d --name midnight-town -p 3000:3000 \
   -v midnight-data:/data --env-file .env midnight-town
 ```
 
-镜像默认 `DATA_DIR=/data`、`CLOUD_BRIDGE=0`，并以非 root 用户运行。
+镜像默认 `DATA_DIR=/data`、`CLOUD_BRIDGE=0`，以非 root 用户（`node`，uid 1000）运行，并带 `HEALTHCHECK`（每 30 秒请求一次 `/health`）。
+
+- 用命名卷（如上 `midnight-data`）时无需额外操作：镜像里的 `/data` 已属于 `node` 用户。
+- 改用宿主机目录挂载（`-v /srv/midnight:/data`）时，先 `chown 1000:1000 /srv/midnight`，否则启动会报"DATA_DIR 不可写"。
+- `--env-file .env` 里不要设置 `DATA_DIR`（`.env.example` 里默认是注释掉的），否则会覆盖镜像的 `/data`。
 
 ### 部署建议
 
@@ -61,7 +65,8 @@ docker run -d --name midnight-town -p 3000:3000 \
 - **数据目录**：`DATA_DIR` 不可写时启动即失败，并报出当前进程 uid。
 - 房间总数上限 `MAX_ROOMS`（默认 2000），24 小时无活动的房间自动清理。
 - 数据文件先写临时文件再改名，进程中途被杀不会留下损坏的 JSON。
-- 静态文件只开放 `dist/` 与五个共享模块；`server.mjs`、`llm.mjs`、`records.mjs`、`.data/` 不对外。
+- 静态文件只开放 `dist/`、根目录的五个门面模块（`core.mjs` `knowledge.mjs` `storyteller.mjs` `engine.mjs` `cloud.mjs`）以及 `core/` `rules/` `ai/` `editions/` 下的 `.mjs`；`server.mjs`、`llm.mjs`、`records.mjs`、`scripts/`、`test/`、`.data/` 不对外。
+- 启动前检查配置：`PORT` 非法、`ADMIN_PASSWORD` 仍是示例里的占位文字时拒绝启动；口令过短、`LLM_MODE` / `LLM_PROVIDER` 无法识别、设置了密钥但大模型未启用等情况给出警告。
 - 页面带 CSP、`nosniff`、`no-referrer` 响应头。
 - 昵称清洗：去掉控制字符、「」与尖括号，避免伪造日志格式或注入提示词。
 

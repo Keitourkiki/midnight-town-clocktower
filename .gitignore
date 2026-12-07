@@ -1,7 +1,17 @@
-# 运行数据：房间、玩家档案、对局记录、匿名化密钥
+# 运行数据：房间、玩家档案、对局记录、匿名化密钥（也是开发时的临时脚本、校准缓存目录，见 CONTRIBUTING.md）
 .data/
 # 本地备份
 .backup/
-# 密钥与部署配置
+# 密钥与部署配置（.env.example 是模板，要提交）
 .env
+.env.*
+!.env.example
 node_modules/
+coverage/
+# 写入中途留下的临时文件（server.mjs 先写 *.tmp 再改名）
+*.tmp
+# 系统与编辑器
+.DS_Store
+Thumbs.db
+.vscode/
+.idea/

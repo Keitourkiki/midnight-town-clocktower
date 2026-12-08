@@ -137,6 +137,18 @@ export const KNOWLEDGE = {
     highLeverageExplore: 0.2,
     // 醉/毒玩家拿到真信息的最低概率，避免"信息怪 = 必中毒"。
     droisonedTruthFloor: 0.15,
+    // 真人说书人式的小修正（数值都很小：胜率仍主导，只在胜率接近时决定取舍）。
+    // 终局减少橡皮筋式纠偏，尊重玩家已经打出的优势。
+    endgameBalanceScale: 0.75,
+    // 静态局面下沿用同一条假答案（维持同一个虚构世界）略微加分；已经吃过假信息的人再次吃假信息略微扣分，偶尔给真信息"喘口气"略微加分。
+    falseContinuityBonus: 0.018,
+    falseFatiguePenalty: 0.018,
+    droisonedMercyBonus: 0.015,
+    // 醉/毒类裁定不堆在已经失常或反复被操纵的玩家身上。
+    redundantSickPenalty: 0.05,
+    manipulationSpreadPenalty: 0.012,
+    // 违反疯狂不能总是"胜率不合算就放过"，否则疯狂机制失去威慑。
+    ruleEnforcementBonus: 0.035,
     // 每局开始时给目标胜率加一个只有说书人可见的随机偏移，玩家无法确切知道本局 AI 往哪个方向调。
     targetJitter: 0.04
   },

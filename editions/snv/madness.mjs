@@ -78,7 +78,7 @@ export function snvMadAtDusk(room) {
       { key: 'exec', label: `处决 ${m.seat + 1}号（算作今天的处决）`, truthful: true, kills: room.seats[m.seat].alive ? [m.seat] : [] },
       { key: 'spare', label: '不处决', truthful: true }
     ];
-    const ranked = rankCandidates(room, cands, { highLeverage: true });
+    const ranked = rankCandidates(room, cands, { highLeverage: true, kind: 'madness', seat: m.seat });
     const cand = cands.find(c => c.key === ranked.recommended) || cands[1];
     pushStLog(room, { title, chosen: cand.label, recommended: cand.label, followed: true, by: 'AI', pBefore: ranked.pBefore, pAfter: cand.pGood, target: ranked.target, prob: cand.prob ?? null, options: 2, x: ranked.features });
     if (cand.key === 'exec') {

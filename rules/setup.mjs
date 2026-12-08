@@ -1,5 +1,6 @@
 // 开局：配板、说书人审阅配板、发身份、邪恶阵营互认。
 
+import { normalizeStConfig, targetWithJitter } from '../ai/config.mjs';
 import { describeSetup, evaluateSetup, planSetup, setupZ, washerwomanStranded } from '../ai/setup.mjs';
 import { clockNow } from '../core/clock.mjs';
 import { pick, setupRand, shuffle } from '../core/random.mjs';
@@ -67,7 +68,9 @@ export function startGameState(room, { playerToken, clientHistory }) {
 /** 按房间剧本出开局方案：暗流涌动用 ai/setup.mjs 的按局势配板，其他剧本用剧本自己的 planSetup。 */
 function planFor(room, locks) {
   const ed = editionOf(room);
-  return ed.planSetup ? ed.planSetup(room, { locks }) : planSetup({ seatInfo: seatInfoOf(room), locks, config: room.stConfig });
+  if (ed.planSetup) return ed.planSetup(room, { locks, seatInfo: seatInfoOf(room) });
+  const targetOverride = targetWithJitter(normalizeStConfig(room.stConfig), room.stTargetJitter);
+  return planSetup({ seatInfo: seatInfoOf(room), locks, config: room.stConfig, targetOverride });
 }
 
 function validateSetupDraft(room, d) {

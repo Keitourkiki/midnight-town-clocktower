@@ -43,7 +43,7 @@ export function settleDecision(room, d) {
     (room.decisionQueue = room.decisionQueue || []).push(d);
     return false;
   }
-  const ranked = rankCandidates(room, d.candidates, d.meta || { seat: d.infoSeat });
+  const ranked = rankCandidates(room, d.candidates, { ...(d.meta || { seat: d.infoSeat }), kind: d.kind, title: d.title });
   const kept = trimCandidates(ranked.sorted, ranked.recommended);
   const pending = {
     id: `${room.day}-${d.stepKey || d.kind}-${room.stLog.length}-${Math.floor(idRand() * 1e6)}`,

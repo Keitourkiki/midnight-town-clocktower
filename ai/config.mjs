@@ -42,6 +42,13 @@ export function targetOf(cfg) {
   return ST_MODES[cfg.mode].target;
 }
 
+/** 本局的实际目标：风格目标 + 开局抽出的隐藏偏移。配板与夜间裁定使用同一个目标，避免开局先按五五开、入夜又突然朝另一边纠偏。 */
+export function targetWithJitter(cfg, jitter = 0) {
+  const base = targetOf(cfg);
+  if (base == null) return null;
+  return Math.max(0.25, Math.min(0.75, base + (Number(jitter) || 0)));
+}
+
 // 强度越高越接近"总选最优"；保留随机性，避免玩家从信息好坏反推局势。
 export function temperatureOf(cfg) {
   return 0.004 + 0.06 * (1 - cfg.intensity);

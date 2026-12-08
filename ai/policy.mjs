@@ -2,7 +2,7 @@
 
 import { makeContext } from './belief.mjs';
 import { choose } from './choice.mjs';
-import { nearestKey, normalizeStConfig, targetOf } from './config.mjs';
+import { nearestKey, normalizeStConfig, targetWithJitter } from './config.mjs';
 import { evaluate } from './evaluate.mjs';
 import { consistent } from './evidence.mjs';
 import { round2 } from './math.mjs';
@@ -12,14 +12,12 @@ import { ruleRand } from '../core/random.mjs';
 import { KNOWLEDGE } from '../editions/tb/knowledge.mjs';
 import { roleName } from '../rules/registry.mjs';
 import { alignOf } from '../rules/seats.mjs';
+import { isHealthy } from '../rules/status.mjs';
+import { reminders, reminderActive } from '../rules/reminders.mjs';
 
 /** 本局实际使用的目标胜率：风格目标 + 开局时抽的隐藏偏移（只有说书人可见）。 */
 export function gameTarget(room) {
-  const cfg = normalizeStConfig(room.stConfig);
-  const base = targetOf(cfg);
-  if (base == null) return null;
-  const j = Number(room.stTargetJitter) || 0;
-  return Math.max(0.25, Math.min(0.75, base + j));
+  return targetWithJitter(normalizeStConfig(room.stConfig), room.stTargetJitter);
 }
 
 const ANALYSIS_CACHE = new WeakMap();
@@ -72,12 +70,84 @@ export function analyzeRoom(room) {
   return value;
 }
 
+const canon = x => (Array.isArray(x) ? x.map(canon) : x && typeof x === 'object' ? Object.fromEntries(Object.keys(x).sort().map(k => [k, canon(x[k])])) : x);
+const evKey = ev => (ev ? JSON.stringify(canon(ev)) : '');
+
+/** 这名玩家此前被说书人"操纵"过的程度：假信息、被心上人/亡骨魔等机制醉或毒。真人玩家连续被点名会很快觉得游戏在针对自己。 */
+function manipulationBurden(room, seat) {
+  if (seat == null) return 0;
+  let n = 0;
+  for (const e of room.ledger || []) {
+    if (e.t === 'info' && e.seat === seat && e.truthful === false) n++;
+    if ((e.t === 'poison' || e.t === 'drunk') && e.seat === seat) n++;
+  }
+  return n;
+}
+
+/** 这名信息位此前已经拿过几条假信息；完全相同的假答案有没有重复出现过。 */
+function falseInfoHistory(room, seat, ev) {
+  let count = 0;
+  let repeated = false;
+  const key = evKey(ev);
+  for (const e of room.ledger || []) {
+    if (e.t !== 'info' || e.seat !== seat || e.truthful !== false) continue;
+    count++;
+    if (key && evKey(e.ev) === key) repeated = true;
+  }
+  return { count, repeated };
+}
+
+/** 这个醉/毒候选是否基本没有新增效果。临时毒到期后永久醉仍有意义，所以不能只按"此刻不健康"判断。 */
+function redundantSickness(room, x, meta) {
+  const active = (key, pred = () => true) => reminders(room).some(r => r.key === key && r.seat === x && pred(r) && reminderActive(room, r));
+  if (meta.kind === 'snv_drunk') return room.seats[x]?.role === 'drunk' || active('drunk', r => r.while === 'always' || r.source === 'st');
+  if (meta.kind === 'snv_vigor') return active('poisoned', r => r.while === 'vigor');
+  return !isHealthy(room, x);
+}
+
+/**
+ * 真人说书人式的额外考量。胜率仍然主导，但这些小项决定"同样差 2 个百分点时，真人会选哪一个"：
+ * 不连续戏弄同一名玩家、让静态假信息前后一致、不把多余的醉/毒堆在已经失常的人身上、
+ * 违反疯狂要有威慑力；每一项都写进 c.parts，真人说书人能在控制台看到 AI 为什么这样推荐。
+ */
+function humanTerms(room, c, meta, st) {
+  const parts = {};
+  const add = (k, v) => { if (v) parts[k] = Math.round(v * 10000) / 10000; };
+
+  if (c.evidence && meta.seat != null) {
+    const h = falseInfoHistory(room, meta.seat, c.evidence);
+    if (c.truthful === false) {
+      // 静态局面下重复同一条假答案不是偷懒，而是维持同一个虚构世界；前后摇摆才会让玩家立刻看穿。
+      add('continuity', h.repeated ? st.falseContinuityBonus ?? 0 : 0);
+      add('fatigue', -(st.falseFatiguePenalty ?? 0) * Math.min(2, h.count));
+    } else if (c.truthful && meta.droisoned && h.count) {
+      add('mercy', (st.droisonedMercyBonus ?? 0) * Math.min(2, h.count));
+    }
+  }
+
+  if (c.sick?.length) {
+    let redundant = 0;
+    let spread = 0;
+    for (const x of c.sick) {
+      if (redundantSickness(room, x, meta)) redundant++;
+      spread += Math.min(2, manipulationBurden(room, x));
+    }
+    add('redundant', -(st.redundantSickPenalty ?? 0) * redundant);
+    add('spread', -(st.manipulationSpreadPenalty ?? 0) * spread);
+  }
+
+  if (meta.kind === 'madness' && c.key === 'exec') add('rule', st.ruleEnforcementBonus ?? 0);
+  return parts;
+}
+
+const partsTotal = parts => Object.values(parts || {}).reduce((a, b) => a + b, 0);
+
 /**
  * 给一个裁量点的所有合法候选打分并选出 AI 推荐。
  * 候选字段：key, label, evidence?(私密信息内容), publicEvidence?(全场可见的后果), kills?, roleChanges?,
  *          truthful(是否与魔典本体相符), cover(是否与掩护世界一致)。
- * meta：seat 私密信息接收者；role 接收者的表面角色；highLeverage 高杠杆裁定；droisoned 接收者醉/毒。
- * 返回按效用由高到低排序的候选（附 pGood、surprise、prob）与推荐 key。
+ * meta：seat 私密信息接收者；role 接收者的表面角色；highLeverage 高杠杆裁定；droisoned 接收者醉/毒；kind 裁量点类型。
+ * 返回按效用由高到低排序的候选（附 pGood、surprise、prob、parts）与推荐 key。
  */
 export function rankCandidates(room, candidates, meta = {}) {
   if (decisionCapture) decisionCapture({ room, candidates, meta });
@@ -122,11 +192,34 @@ export function rankCandidates(room, candidates, meta = {}) {
     if (c.truthful !== false || c.evidence?.k !== 'reveal') return 0;
     return (c.bluffMatch ? st.revealBluffBonus ?? 0 : 0) + (c.outOfPlay ? st.revealOutOfPlayBonus ?? 0 : 0) - (c.clash ? st.revealClashPenalty ?? 0 : 0);
   };
-  const util = c => (target == null ? 0
-    : -wBal * Math.abs(c.pGood - target) + (st.suspenseWeight ?? 0) * suspense(c)
-      - (st.falseInfoPlausibility ?? 0) * c.surprise + (c.cover ? st.coverWorldBonus ?? 0 : 0) + naturalness(c));
+  // 终局把"扳回目标"的权重放低：真人说书人会在中盘维护悬念，但很少在最后两名玩家面前强行橡皮筋式纠偏，
+  // 否则会抹掉玩家前几天凭推理与发言挣来的优势。胜率差很大时 wBal 仍然会升到 1，这项只是缩小平衡项的相对支配力。
+  const endgameScale = base.execLeft <= 2 || aliveNow <= 5 ? st.endgameBalanceScale ?? 0.75 : 1;
+  const utilityParts = c => {
+    const nat = naturalness(c);
+    const parts = {
+      balance: -wBal * endgameScale * Math.abs(c.pGood - target),
+      suspense: (st.suspenseWeight ?? 0) * suspense(c),
+      plausibility: -(st.falseInfoPlausibility ?? 0) * c.surprise,
+      cover: c.cover ? st.coverWorldBonus ?? 0 : 0,
+      natural: nat,
+      ...humanTerms(room, c, meta, st)
+    };
+    return Object.fromEntries(Object.entries(parts).filter(([, v]) => Math.abs(v) >= 0.00005).map(([k, v]) => [k, Math.round(v * 10000) / 10000]));
+  };
+  const partsof = new Map();
+  const util = c => {
+    if (target == null) return 0;
+    const p = utilityParts(c);
+    partsof.set(c, p);
+    return partsTotal(p);
+  };
   const utils = candidates.map(util);
-  candidates.forEach((c, i) => { c.util = Math.round(utils[i] * 10000) / 10000; });
+  candidates.forEach((c, i) => {
+    c.util = Math.round(utils[i] * 10000) / 10000;
+    const p = partsof.get(c);
+    if (p && Object.keys(p).length) c.parts = p;
+  });
   const explore = meta.highLeverage ? Math.max(st.highLeverageExplore ?? 0.2, nearestKey(st.explore, cfg.intensity) ?? 0.1) : null;
   let { probs } = choose(candidates, utils, target == null ? null : cfg, { explore });
   // 醉/毒玩家保留拿到真信息的最低概率，避免"信息怪 = 必中毒"。

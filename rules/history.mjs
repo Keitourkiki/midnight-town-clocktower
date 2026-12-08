@@ -2,7 +2,7 @@
 
 import { currentFeatures } from '../ai/evaluate.mjs';
 import { analyzeRoom } from '../ai/policy.mjs';
-import { WIN_FEATURES } from '../ai/winmodel.mjs';
+import { winFeaturesOf } from '../ai/winmodel.mjs';
 import { clockNow } from '../core/clock.mjs';
 import { KNOWLEDGE } from '../editions/tb/knowledge.mjs';
 import { editionOf, roleAlign, roleDef, roleTeam } from './registry.mjs';
@@ -107,13 +107,14 @@ export function buildGameRecord(room) {
   const roles = room.setupRoles || room.seats.map(s => s.role);
   return scrubNames({
     type: 'game',
-    v: 2,
+    v: 3,
     id: room.recordId,
+    edition: room.edition || 'tb',
     startedAt: room.startedAt ? new Date(room.startedAt).toISOString() : null,
     endedAt: new Date(clockNow()).toISOString(),
     durationMin: room.startedAt ? Math.round((clockNow() - room.startedAt) / 6000) / 10 : null,
     knowledge: KNOWLEDGE.version,
-    features: WIN_FEATURES,
+    features: winFeaturesOf(room),
     players: room.seats.length,
     humans: room.seats.filter(s => s.occupantType === 'human').length,
     config: room.stConfig,

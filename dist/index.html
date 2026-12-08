@@ -45,6 +45,17 @@
             <h2>房间与剧本</h2>
             <span class="tiny">01 / LOBBY &amp; SCRIPT</span>
           </div>
+          <div class="quick-start" aria-label="快速开始">
+            <button id="quickSoloBtn" class="quick-card primary-quick" type="button">
+              <b>⚡ 立即单人开局</b>
+              <span>1 秒建房 · AI 补齐 · 自动发牌</span>
+            </button>
+            <button id="quickMultiBtn" class="quick-card" type="button">
+              <b>👥 邀请好友同桌</b>
+              <span>创建房间后复制 6 位邀请码</span>
+            </button>
+          </div>
+          <p class="quick-note">新手推荐：7 人 · 暗流涌动 · 平衡局。其余高级选项只在需要时调整。</p>
           <div class="script-art">
             <div class="moon"></div>
             <div class="tower">♜</div>
@@ -101,6 +112,12 @@
               </div>
             </div>
 
+            <ol class="host-checklist" id="hostChecklist" aria-label="开局步骤">
+              <li data-step="invite"><b>1 邀请或补位</b><span>复制邀请码；空位可由 AI 补齐</span></li>
+              <li data-step="script"><b>2 确认剧本与风格</b><span>新手保持默认即可</span></li>
+              <li data-step="start"><b>3 开启故事</b><span>全员准备后由房主/说书人开局</span></li>
+            </ol>
+
             <div class="config">
               <span>对局人数</span>
               <select id="roomSeatCountSelect" class="mini-select" title="房主或说书人可在大厅自由切换 5–15 人">
@@ -137,7 +154,7 @@
               <span>剧本</span>
               <select id="editionSelect" class="mini-select" title="房主或说书人可在大厅或终局后切换剧本"></select>
             </div>
-            <p class="edition-note" id="editionNote" style="display:none">梦殒春宵为实验性剧本：AI 说书人目前只保证规则合法，尚未按局势平衡。</p>
+            <p class="edition-note" id="editionNote" style="display:none">梦殒春宵为实验性剧本：规则与局势平衡已接入 AI 说书人，但系数主要来自自对局，仍需真实对局校准。</p>
             <div class="config" id="stModeRow" style="display:none">
               <span>说书人风格</span>
               <select id="stModeSelect" class="mini-select" title="AI 说书人按人数、角色强度与实时局势发身份和信息时追求的目标"></select>
@@ -196,6 +213,25 @@
           </div>
         </div>
 
+        <div class="actionbox">
+          <div class="action-copy">
+            <span class="eyebrow" id="actionEyebrow">STORYTELLER</span>
+            <h3 id="actionTitle">欢迎来到午夜镇</h3>
+            <p id="actionText">在左侧创建多人房间，或输入朋友发来的 6 位房间号同桌开局。</p>
+          </div>
+          <div class="action-buttons">
+            <button class="outline" id="advance" disabled>等待开局</button>
+          </div>
+        </div>
+
+        <div id="choices" class="choices"></div>
+
+        <section id="snvPanel" class="room-notice snv-panel" style="display:none" aria-live="polite"></section>
+
+        <section id="roomNotice" class="room-notice" style="display:none" aria-live="polite"></section>
+
+        <section id="stConsole" class="st-console" style="display:none" aria-label="说书人控制台"></section>
+
         <div class="tabletop">
           <div class="orbit"></div>
           <div class="innerorbit"></div>
@@ -216,24 +252,9 @@
           <span>⚖ &nbsp; 处决门槛 <b id="thresholdCount">4</b></span>
         </div>
 
-        <div class="actionbox">
-          <div class="action-copy">
-            <span class="eyebrow" id="actionEyebrow">STORYTELLER</span>
-            <h3 id="actionTitle">欢迎来到午夜镇</h3>
-            <p id="actionText">在左侧创建多人房间，或输入朋友发来的 6 位房间号同桌开局。</p>
-          </div>
-          <div class="action-buttons">
-            <button class="outline" id="advance" disabled>等待开局</button>
-          </div>
-        </div>
 
-        <div id="choices" class="choices"></div>
 
-        <section id="snvPanel" class="room-notice snv-panel" style="display:none" aria-live="polite"></section>
 
-        <section id="roomNotice" class="room-notice" style="display:none" aria-live="polite"></section>
-
-        <section id="stConsole" class="st-console" style="display:none" aria-label="说书人控制台"></section>
       </section>
 
       <aside class="right">

@@ -1,17 +1,18 @@
 // 梦殒春宵的开局：配板（方古 +1 外来者、亡骨魔 −1 外来者）、镜像双子的对立双子、三个伪装身份，以及按风格选板。
 //
-// AI 配板：先均匀地选恶魔，再随机抽一批合法的角色袋（7 人以下不放方古与镜像双子，官方说明它们在小局里不公平），按开局强度估出善良胜率，
-// 在"离风格目标近"的方案里按温度抽一个（纯随机风格直接随机抽）。开局强度 = Σ 在场角色的贡献（editions/snv/knowledge.mjs），
+// AI 配板：随机抽一批合法的角色袋（7 人以下不放方古与镜像双子，官方说明它们在小局里不公平），按开局强度估出善良胜率，
+// 在"离风格目标近"的方案里按温度抽一个（纯随机风格直接随机抽）。有目标时保留一部分"先锁恶魔、再平衡其他角色"的局，
+// 避免某个恶魔因为系统性偏离目标而从表里消失。开局强度 = Σ 在场角色的贡献（editions/snv/knowledge.mjs），
 // 善良胜率 = logistic(人数偏置 + 开局强度)。开局强度相对同人数随机配板的 z 分记在 room.setupZ，作为实时胜率模型的一项特征。
 
 import { softPick } from '../../ai/choice.mjs';
-import { normalizeStConfig, targetOf, temperatureOf } from '../../ai/config.mjs';
+import { normalizeStConfig, targetWithJitter, temperatureOf } from '../../ai/config.mjs';
 import { logistic, round2 } from '../../ai/math.mjs';
 import { pick, setupRand, shuffle } from '../../core/random.mjs';
 import { getBaseSetup } from '../../rules/setup-counts.mjs';
 import { roleAlign, roleName, roleTeam } from '../../rules/registry.mjs';
 import { addReminder, clearReminders } from '../../rules/reminders.mjs';
-import { SNV_ROLE_STRENGTH, SNV_SETUP_BIAS } from './knowledge.mjs';
+import { SNV_ROLE_STRENGTH, SNV_ROLE_STRENGTH_BY_SIZE, SNV_SETUP_BIAS, SNV_DEMON_WEIGHT, SNV_DEMON_VARIETY_RATE, SNV_ROLE_ACTIVITY, snvSetupGroupOf } from './knowledge.mjs';
 import { SNV_GROUPS, SNV_OUTSIDER_MOD } from './roles.mjs';
 
 /** 某个恶魔下的标准配比。 */
@@ -36,8 +37,20 @@ function snvBluffsFor(roles) {
 /** 本人数可用的恶魔（7 人以下不放方古）。 */
 const snvDemonsFor = N => SNV_GROUPS.demon.filter(d => !(N < 7 && d === 'fanggu'));
 
-/** 随机抽一个合法的角色袋（rand 为随机源；demon 不给时随机选恶魔）。 */
-function snvSampleBag(N, rand, demon = pick(snvDemonsFor(N), rand)) {
+/** 按 SNV_DEMON_WEIGHT 抽恶魔；权重只控制出场率，不替代配板强度模型。 */
+function pickSnvDemon(N, rand, list = null) {
+  const ds = list || snvDemonsFor(N);
+  const ws = ds.map(d => Math.max(0.05, SNV_DEMON_WEIGHT[d] ?? 1));
+  let z = rand() * ws.reduce((a, b) => a + b, 0);
+  for (let i = 0; i < ds.length; i++) {
+    z -= ws[i];
+    if (z <= 0) return ds[i];
+  }
+  return ds[ds.length - 1];
+}
+
+/** 随机抽一个合法的角色袋（rand 为随机源；demon 不给时按出场权重选恶魔）。 */
+function snvSampleBag(N, rand, demon = pickSnvDemon(N, rand)) {
   const small = N < 7;
   const c = snvCounts(N, demon);
   const minions = shuffle(SNV_GROUPS.minion.filter(m => !(small && m === 'eviltwin')), rand).slice(0, c.minion);
@@ -46,8 +59,11 @@ function snvSampleBag(N, rand, demon = pick(snvDemonsFor(N), rand)) {
   return [demon, ...minions, ...outsiders, ...townsfolk];
 }
 
+/** 单个角色的开局强度：优先按人数分段，缺失时回落到全局校准值。 */
+export const snvRoleStrength = (role, n) => SNV_ROLE_STRENGTH_BY_SIZE[snvSetupGroupOf(n)]?.[role] ?? SNV_ROLE_STRENGTH[role] ?? 0;
+
 /** 开局强度（对数几率，正 = 偏善良）与估计的善良胜率。 */
-export const snvSetupScore = roles => roles.reduce((a, r) => a + (SNV_ROLE_STRENGTH[r] || 0), 0);
+export const snvSetupScore = roles => roles.reduce((a, r) => a + snvRoleStrength(r, roles.length), 0);
 export const snvSetupChance = roles => logistic((SNV_SETUP_BIAS[roles.length] ?? 0) + snvSetupScore(roles));
 
 // 同人数随机配板强度的均值与标准差：用固定种子的内部随机数抽 600 个角色袋，不消耗引擎的随机流。
@@ -70,15 +86,69 @@ export function snvSetupZ(roles) {
   return (snvSetupScore(roles) - mu) / sd;
 }
 
+/** 真人玩家的身份重复/阵营连庄惩罚；与暗流涌动同尺度，但不依赖暗流涌动的角色知识。 */
+function snvVarietyPenalty(roles, seatInfo, rotation = true) {
+  let pen = 0;
+  roles.forEach((r, i) => {
+    const s = seatInfo?.[i];
+    const h = s?.hist;
+    if (!s?.human || !h) return;
+    if (h.lastRole === r) pen += 1;
+    pen += 0.3 * (Number(h.roles?.[r]) || 0);
+    if (rotation && h.lastAlign && h.lastAlign === roleAlign(r)) pen += 0.35 * (Number(h.alignStreak) || 1);
+  });
+  return pen;
+}
+
+/** 有 AI 补位时，真人手里角色的平均“有事可做”程度；不参与胜率估算。 */
+function snvHumanActivity(roles, seatInfo) {
+  const xs = roles.filter((_, i) => seatInfo?.[i]?.human).map(r => SNV_ROLE_ACTIVITY[r] ?? 0.6);
+  return xs.length ? xs.reduce((a, b) => a + b, 0) / xs.length : 0;
+}
+
+/**
+ * 角色袋确定后的落座。官方随机落座仍可用 stConfig.seating='random' 切回；
+ * 默认像真人说书人一样照顾体验：AI 补位多的时候让真人拿更需要参与的身份，并避免同一玩家连续拿相同身份/阵营。
+ * 这里只影响“谁拿哪个身份”，不改角色袋的胜率校准值（否则会让实时胜率模型与自对局校准错位）。
+ */
+export function snvAssignRoles(bag, seatInfo = null, cfg = {}) {
+  const N = bag.length;
+  if (!seatInfo?.length || cfg.seating === 'random') return shuffle(bag, setupRand);
+  const humans = seatInfo.filter(s => s.human).length;
+  if (!humans) return shuffle(bag, setupRand);
+  // 全真人且还没有任何历史时，所有候选的体验分完全相同；直接随机落座，既不浪费随机流，也保持自对局基线可复现。
+  if (humans === N && !seatInfo.some(s => s.human && s.hist)) return shuffle(bag, setupRand);
+  const per = humans * 2 >= N ? 16 : 40;
+  const options = [];
+  for (let k = 0; k < per; k++) {
+    const roles = shuffle(bag, setupRand);
+    options.push({
+      roles,
+      variety: snvVarietyPenalty(roles, seatInfo, cfg.rotation !== false),
+      activity: snvHumanActivity(roles, seatInfo)
+    });
+  }
+  return softPick(options, o => -0.025 * o.variety + 0.05 * o.activity, 0.04).roles;
+}
+
 /** 按风格选板（ctx.locks 为预设锁定，本剧本不用）。 */
-export function snvPlanSetup(room) {
+export function snvPlanSetup(room, ctx = {}) {
   const N = room.seats.length;
   const cfg = normalizeStConfig(room.stConfig);
-  const target = targetOf(cfg);
-  // 先选两种恶魔（每种恶魔的玩法差别很大，不让"追目标"只选某一种），再在这两种恶魔下各抽一批爪牙、外来者与镇民的组合。
-  // 纯随机风格只用第一种：恶魔均匀分布。其他风格在两种之间按目标取舍：人多时善良占优，偏邪恶的恶魔会更常被选中。
-  const pool = shuffle(snvDemonsFor(N), setupRand);
-  const demons = target == null ? pool.slice(0, 1) : pool.slice(0, 2);
+  const target = targetWithJitter(cfg, room.stTargetJitter);
+  // 先把可用恶魔按出场权重洗成候选顺序，再在候选恶魔下各抽一批爪牙、外来者与镇民的组合。
+  // 纯随机风格只用第一种：恶魔按出场权重分布。其他风格通常在两种之间按目标取舍；多样性局先锁第一种，再由其余角色补偿强度。
+  const avail = snvDemonsFor(N);
+  const pool = [];
+  while (avail.length) {
+    const d = pickSnvDemon(N, setupRand, avail);
+    pool.push(d);
+    avail.splice(avail.indexOf(d), 1);
+  }
+  // 多样性探索：有目标时也有一部分局先锁定恶魔，再只在这个恶魔下优化其余角色。
+  // 否则只要某个恶魔系统性地离目标更远，它就会从平衡局里消失（校准前的亡骨魔就是这样）。
+  const varietyPick = target != null && setupRand() < SNV_DEMON_VARIETY_RATE;
+  const demons = target == null || varietyPick ? pool.slice(0, 1) : pool.slice(0, 2);
   const seen = new Set();
   const options = [];
   for (let t = 0; t < 80; t++) {
@@ -90,10 +160,14 @@ export function snvPlanSetup(room) {
   }
   // 纯随机风格：直接随机抽；其他风格：按与目标的距离加温度抽样（与暗流涌动的配板相同的温度）。
   const chosen = target == null ? pick(options, setupRand) : softPick(options, o => -Math.abs(o.p - target), temperatureOf(cfg));
-  const roles = shuffle(chosen.bag, setupRand);
-  const plan = { roles, drunkAs: null, redHerring: null, bluffKeys: snvBluffsFor(roles), good: null, evil: null, notes: [], target };
+  const roles = snvAssignRoles(chosen.bag, ctx.seatInfo, cfg);
+  const plan = { roles, drunkAs: null, redHerring: null, bluffKeys: snvBluffsFor(roles), good: null, evil: null, notes: [], target, demonVariety: varietyPick };
   plan.twin = roles.includes('eviltwin') ? pick(roles.map((r, i) => i).filter(i => roleAlign(roles[i]) === 'good'), setupRand) : null;
   Object.assign(plan, snvDescribeSetup(plan));
+  const seatInfo = ctx.seatInfo || [];
+  const humans = seatInfo.filter(s => s.human).length;
+  const seatOptimized = cfg.seating !== 'random' && humans > 0 && (humans < N || seatInfo.some(s => s.human && s.hist));
+  if (seatOptimized) plan.notes.push('落座已参考真人/AI 分布、玩家身份轮换与桌面参与度');
   return plan;
 }
 
@@ -102,6 +176,7 @@ function snvSetupNotes(plan) {
   const demon = roles.find(r => roleTeam(r) === 'demon');
   const c = snvCounts(roles.length, demon);
   const notes = [`配板：${c.townsfolk}镇民 · ${c.outsider}外来者 · ${c.minion}爪牙 · 1恶魔（${roleName(demon)}${SNV_OUTSIDER_MOD[demon] ? `，${SNV_OUTSIDER_MOD[demon] > 0 ? '+' : ''}${SNV_OUTSIDER_MOD[demon]} 外来者` : ''}）`];
+  if (plan.demonVariety) notes.push('恶魔多样性：本局先锁定恶魔，再只在该恶魔下优化其余角色');
   if (plan.twin != null) notes.push(`镜像双子的对立双子：${plan.twin + 1}号【${roleName(roles[plan.twin])}】`);
   notes.push(`开局强度 z = ${snvSetupZ(roles).toFixed(2)}（相对同人数的随机配板；系数来自自对局，真实对局积累后再校准）`);
   return notes;

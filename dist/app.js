@@ -591,6 +591,8 @@ function pickBlock(v, i) {
 }
 
 function render() {
+  document.body.classList.toggle('in-room', !!room);
+  document.body.classList.toggle('in-game', !!room && room.phase !== 'lobby');
   const N = room?.seats.length || clampSeatCount($('createSeatCountSelect').value);
   const seats = room?.seats || Array.from({ length: N }, (_, i) => ({ index: i, name: BOT_NAMES[i], occupantType: 'empty', alive: true }));
   const v = room?.viewer || {}, mySeat = v.seat ?? -1, me = seats[mySeat], st = !!v.isStoryteller, mgr = !!(v.isHost || st);
@@ -624,6 +626,22 @@ function render() {
   if (room) {
     txt('roomCodeDisplay', room.code);
     txt('roomSubHeader', `· 房间 ${room.code}（${N}人局）`);
+    show('hostChecklist', phase === 'lobby', 'grid');
+    if (phase === 'lobby') {
+      const humans = seats.filter(s => s.occupantType === 'human');
+      const ready = humans.filter(s => s.ready).length;
+      const checklist = {
+        invite: [humans.length > 1 || room.fillBots, humans.length > 1 ? `${humans.length} 名真人已入座` : room.fillBots ? '空位会由 AI 补齐' : '复制邀请码，或打开 AI 补位'],
+        script: [true, `${roomEdition().name} · ${ST_MODES[room.stConfig?.mode]?.label || '平衡局'}`],
+        start: [mgr && humans.every(s => s.ready), mgr ? (humans.every(s => s.ready) ? '可以开启故事' : `真人准备 ${ready}/${humans.length}`) : '等待房主或说书人开局']
+      };
+      $('hostChecklist')?.querySelectorAll('li').forEach(li => {
+        const [done, text] = checklist[li.dataset.step] || [false, ''];
+        li.classList.toggle('done', !!done);
+        const span = li.querySelector('span');
+        if (span) span.textContent = text;
+      });
+    }
     const rs = $('roomSeatCountSelect');
     rs.value = String(N);
     rs.disabled = !(phase === 'lobby' && mgr);
@@ -974,8 +992,8 @@ function renderAction({ N, seats, v, mySeat, me, st, mgr, phase, dist, need }) {
   if (phase === 'setup') {
     setStage(`发身份中 · ${room.code}（${N}人）`, `ROOM ${room.code} · SETUP`, '📖', st ? '请分配身份' : '说书人发身份中',
       st ? '在下方控制台确认 AI 方案或手动调整' : '说书人正在按人数与角色强度分配身份…',
-      st ? '你是本局说书人' : '请稍候', st ? (room.edition ? 'AI 已生成一个合法的随机方案（本剧本暂不按局势调整），可直接确认，也可逐个座位调整。' : 'AI 已按人数、角色强度、真人/AI 分布与玩家历史生成方案，可直接确认，也可逐个座位调整。') : '确认后每位玩家会收到自己的秘密身份。',
-      st ? '请在下方确认 ↓' : '等待发身份…', true);
+      st ? '你是本局说书人' : '请稍候', st ? (room.edition ? 'AI 已按人数、开局强度、本局隐藏目标与恶魔多样性生成方案；点右侧按钮直接确认，或在下方逐个座位调整。' : 'AI 已按人数、角色强度、真人/AI 分布与玩家历史生成方案；点右侧按钮直接确认，或在下方逐个座位调整。') : '确认后每位玩家会收到自己的秘密身份。',
+      st ? '✓ 确认发牌，开始首夜' : '等待发身份…', !st);
     id.innerHTML = st ? '<div class="seal">📖</div><h3>说书人魔典</h3><p>身份确认后在此查看全员真实身份。</p>' : '<div class="seal">?</div><h3>等待发牌</h3><p>说书人确认后你将收到秘密身份。</p>';
     return;
   }
@@ -992,8 +1010,8 @@ function renderAction({ N, seats, v, mySeat, me, st, mgr, phase, dist, need }) {
     const stPending = st && room.storytellerView?.pending;
     // 非暗流涌动剧本的夜间选择规格（选角色、可以不使用能力）；暗流涌动的视图里没有 nightChoice。
     const nc = room.edition && !wake && !waiting ? v.nightChoice : null, cc = nc?.characters?.count || 0;
-    let btn = stPending ? '请在下方裁定 ↓' : waiting ? '等待天亮…' : n ? `提交行动 (${selected.length}/${n})` : '确认闭眼 →';
-    let off = waiting || (n > 0 && selected.length !== n);
+    let btn = stPending ? '⭐ 采纳 AI 建议' : waiting ? '等待天亮…' : n ? `提交行动 (${selected.length}/${n})` : '确认闭眼 →';
+    let off = stPending ? false : waiting || (n > 0 && selected.length !== n);
     if (cc) {
       btn = `提交行动 (${n ? `玩家 ${selected.length}/${n} · ` : ''}角色 ${selectedChars.length}/${cc})`;
       off = selected.length !== n || selectedChars.length !== cc;
@@ -1052,7 +1070,9 @@ function renderAction({ N, seats, v, mySeat, me, st, mgr, phase, dist, need }) {
         .map(([k, x]) => `<div class="grimoire-item"><span>${k}</span><b>${esc(x)}</b></div>`).join('')}</div>`;
   } else if (me?.role && roleRow(me.role)) {
     const r = roleRow(me.role), al = v.align || r[4]; // 非暗流涌动剧本的阵营可能与角色默认阵营不同（舞蛇人、方古）
-    id.innerHTML = hidden ? '<div class="seal">?</div><h3>身份已隐藏</h3>' : `<div class="seal" data-cs-role="${me.role}" title="点击播放角色过场动画" style="cursor:pointer">${r[3]}</div><h3>${esc(me.roleName || r[0])}</h3><p><span class="gold">${al === 'evil' ? '邪恶' : '善良'}阵营 · ${r[1]}</span><br>${r[2]}</p>${room.edition ? identityExtraHtml(v) : ''}`;
+    const tip = roomEdition().guide?.tips?.[me.role];
+    const coach = tip ? `<p class="tip coach-tip">💡 <b>新手建议</b>：${esc(tip)}</p>` : '';
+    id.innerHTML = hidden ? '<div class="seal">?</div><h3>身份已隐藏</h3>' : `<div class="seal" data-cs-role="${me.role}" title="点击播放角色过场动画" style="cursor:pointer">${r[3]}</div><h3>${esc(me.roleName || r[0])}</h3><p><span class="gold">${al === 'evil' ? '邪恶' : '善良'}阵营 · ${r[1]}</span><br>${r[2]}</p>${coach}${room.edition ? identityExtraHtml(v) : ''}`;
   } else id.innerHTML = '<div class="seal">?</div><h3>旁观视角</h3><p>可入座说书人席或等待终局揭晓。</p>';
 }
 
@@ -1147,13 +1167,51 @@ function stAnalysisHtml(a) {
     <ul class="st-notes">${a.notes.map(n => `<li>${esc(n)}</li>`).join('')}</ul></div>`;
 }
 
+function stPartBadges(c, all) {
+  const bal = c.parts?.balance;
+  const bestBal = Math.max(...all.map(x => x.parts?.balance ?? -Infinity));
+  const out = [];
+  const add = (key, good, text, title) => {
+    const v = c.parts?.[key];
+    if (v != null && (good ? v > 0.0004 : v < -0.0004)) out.push(`<em class="st-tag ${good ? 'ok' : ''}" title="${esc(title)}：${v > 0 ? '+' : ''}${v}">${text}</em>`);
+  };
+  if (bal != null && bestBal > -Infinity) {
+    const worstBal = Math.min(...all.map(x => x.parts?.balance ?? Infinity));
+    const spread = worstBal < Infinity ? bestBal - worstBal : 0;
+    if (spread > 0.004 && bestBal - bal <= 0.004) out.push('<em class="st-tag ok" title="在所有合法选项里最贴近本局目标胜率">贴近目标</em>');
+    else if (bestBal - bal >= 0.02) out.push('<em class="st-tag" title="这项会让局面明显偏离目标胜率">偏离目标</em>');
+  }
+  // 悬念与牵强度都是“0 = 不额外扣分”的相对项；零值会被服务端精简掉，所以这里与所有合法候选比较，而不是要求服务端给出正数。
+  const relative = (key, goodText, goodTitle, badText, badTitle, goodOnly = false) => {
+    const vals = all.map(x => x.parts?.[key] ?? 0);
+    const best = Math.max(...vals);
+    const worst = Math.min(...vals);
+    const spread = best - worst;
+    const v = c.parts?.[key] ?? 0;
+    if (spread > 0.004 && best - v <= 0.004) out.push(`<em class="st-tag ok" title="${esc(goodTitle)}">${goodText}</em>`);
+    else if (!goodOnly && spread > 0.004 && best - v >= 0.02) out.push(`<em class="st-tag" title="${esc(badTitle)}">${badText}</em>`);
+  };
+  relative('suspense', '保留悬念', '在合法选项里最不容易让领先方锁死局面', '容易锁死', '相比其他合法选项，这项会让领先方更接近锁定胜局');
+  relative('plausibility', '说法可信', '在合法选项里与公开信息最相容', '略显牵强', '相比其他合法选项，与公开信息相容的世界较少，玩家可能察觉不对');
+  add('natural', true, '说法自然', '顺着恶魔伪装或避开撞车身份');
+  add('natural', false, '容易穿帮', '与别人自认的身份冲突');
+  add('continuity', true, '前后一致', '静态局面下沿用同一条假答案，维持同一个虚构世界');
+  add('fatigue', false, '连续被操纵', '这名玩家此前已经多次收到假信息，再发假信息会更像针对');
+  add('mercy', true, '让TA喘口气', '这名玩家此前已经多次收到假信息，这次给真信息更像真人尺度');
+  add('redundant', false, '醉毒重叠', '目标已经醉/毒，继续选他新增效果有限');
+  add('spread', false, '操纵堆同人', '这名玩家此前已被假信息或醉毒反复影响');
+  add('rule', true, '维护威慑', '违反疯狂若总是不受罚，机制会失去意义');
+  return out.join('');
+}
+
 function stPendingHtml(p, llm) {
   const adv = p.advice;
+  const allCands = [...(p.candidates || []), ...(p.more || [])];
   const cand = c => {
     const rec = c.key === p.recommended, byLlm = adv?.key === c.key;
     const prob = c.prob != null && c.prob >= 0.005 ? `<small class="muted" title="AI 不总是选效用最高的一项，而是按这个概率抽取，避免被老玩家摸清套路">抽中 ${pct(c.prob)}</small>` : '';
     return `<label class="st-cand ${rec ? 'rec' : ''}" data-cand-text="${esc(`${c.label} ${c.tag || ''}`.toLowerCase())}"><input type="radio" name="stc" value="${esc(c.key)}" ${rec ? 'checked' : ''}>
-      <span>${esc(c.label)}</span>${c.tag ? `<em class="st-tag ${c.truthful ? 'ok' : ''}">${esc(c.tag)}</em>` : ''}${c.cover ? '<em class="st-tag ok" title="与虚构的掩护世界一致，多晚假信息前后自洽">掩护一致</em>' : ''}
+      <span>${esc(c.label)}</span>${c.tag ? `<em class="st-tag ${c.truthful ? 'ok' : ''}">${esc(c.tag)}</em>` : ''}${c.cover ? '<em class="st-tag ok" title="与虚构的掩护世界一致，多晚假信息前后自洽">掩护一致</em>' : ''}${stPartBadges(c, allCands)}
       <b>${pct(c.pGood)}</b>${prob}${rec ? '<i>⭐ AI 推荐</i>' : ''}${byLlm ? '<i>🤖 大模型</i>' : ''}</label>`;
   };
   const cands = p.candidates.map(cand).join('');
@@ -1177,6 +1235,7 @@ function stPendingHtml(p, llm) {
       <button type="button" class="mini-btn" data-st-decide="ai">⭐ 采纳 AI 建议</button>
       ${adv?.key ? '<button type="button" class="mini-btn" data-st-decide="llm">🤖 采纳大模型建议</button>' : ''}
       <button type="button" class="mini-btn" data-st-decide="auto">⏩ 本夜剩余全部采纳 AI</button>
+      <small class="muted">快捷键：Enter = 采纳 AI 建议</small>
     </div></div>`;
 }
 
@@ -1412,7 +1471,12 @@ const joinRoom = code => {
 
 if ($('genCodeBtn')) $('genCodeBtn').onclick = () => { $('customCodeInput').value = randomCode(6); };
 $('createRoomBtn').onclick = () => enterRoom(createRoom(true), r => `房间 ${r.code}（${r.seats.length}人局）创建成功！`);
+$('quickMultiBtn').onclick = async () => {
+  const r = await enterRoom(createRoom(true), x => `房间 ${x.code} 已创建，邀请链接已复制`);
+  if (r) $('copyInviteBtn')?.click();
+};
 $('soloStartBtn').onclick = async () => { if (await enterRoom(createRoom(true))) run('start', {}, '单人演练开始！'); };
+$('quickSoloBtn').onclick = () => $('soloStartBtn').click();
 $('joinRoomBtn').onclick = () => joinRoom();
 $('roomCodeInput').onkeydown = e => e.key === 'Enter' && joinRoom();
 $('createSeatCountSelect').onchange = () => !room && render();
@@ -1461,7 +1525,13 @@ $('advance').onclick = () => {
   if (!room) return;
   const mgr = room.viewer?.isHost || room.viewer?.isStoryteller;
   if (room.phase === 'lobby') return run(mgr ? 'start' : 'ready');
+  if (room.phase === 'setup') {
+    if (room.viewer?.isStoryteller) return run('st_setup', { op: 'confirm' }, '身份已发放，首夜开始');
+    return;
+  }
   if (room.phase === 'night') {
+    const pending = room.viewer?.isStoryteller ? room.storytellerView?.pending : null;
+    if (pending) return run('st_decide', { pendingId: pending.id, key: pending.recommended }, '已采纳 AI 建议');
     if (room.viewer?.wake) return run('night_wake', { targets: selected });
     // 非暗流涌动剧本可能还要选角色（洗脑师、麻脸巫婆、哲学家）。
     return run('night_action', room.edition ? { targets: selected, characters: selectedChars } : { targets: selected });
@@ -1481,6 +1551,17 @@ $('chatForm').onsubmit = e => {
   say(t);
 };
 $('quickChat').onclick = e => { const b = e.target.closest('[data-msg]'); if (b) say(b.dataset.msg); };
+
+document.addEventListener('keydown', e => {
+  if (e.key !== 'Enter' || e.ctrlKey || e.metaKey || e.altKey || e.shiftKey) return;
+  const tag = document.activeElement?.tagName;
+  if (/^(INPUT|TEXTAREA|SELECT|BUTTON|A)$/.test(tag || '') || document.activeElement?.isContentEditable) return;
+  const btn = $('stConsole')?.querySelector('[data-st-decide="ai"]');
+  if (btn && $('stConsole').offsetParent) {
+    e.preventDefault();
+    btn.click();
+  }
+});
 
 document.addEventListener('click', e => {
   const stBtn = e.target.closest('[data-st-tool],[data-st-decide],[data-st-setup-op],[data-st-mad]');

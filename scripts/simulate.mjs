@@ -80,6 +80,20 @@ export function unseedGame() {
   agentRand = cryptoRand;
 }
 
+/** 邪恶玩家是否知道 target 是邪恶：7 人及以上邪恶方互认；5–6 人局官方规则下互不认识（只知道自己是邪恶）。 */
+export function evilKnows(room, viewer, target) {
+  const va = room.seats[viewer]?.align ?? roleAlign(room.seats[viewer]?.role);
+  if (va !== 'evil') return false;
+  if (viewer === target) return true;
+  const ta = room.seats[target]?.align ?? roleAlign(room.seats[target]?.role);
+  return room.seats.length >= 7 && ta === 'evil';
+}
+
+/** 邪恶玩家眼中"可能是善良"的存活座位：小局不知道队友，不能按真实阵营作弊。 */
+function goodAliveFor(room, i) {
+  return room.seats.filter(x => x.alive && x.index !== i && !evilKnows(room, i, x.index)).map(x => x.index);
+}
+
 function nightTargets(room, i, need) {
   if (!need) return [];
   const s = room.seats[i];
@@ -88,7 +102,7 @@ function nightTargets(room, i, need) {
   const alive = room.seats.filter(x => x.alive).map(x => x.index);
   const othersAlive = alive.filter(x => x !== i);
   const everyoneElse = Array.from({ length: N }, (_, x) => x).filter(x => x !== i);
-  const goodAlive = othersAlive.filter(x => roleAlign(room.seats[x].role) === 'good');
+  const goodAlive = goodAliveFor(room, i);
   if (role === 'imp' || role === 'poisoner') return [apick(goodAlive.length ? goodAlive : othersAlive)];
   // 梦殒春宵的恶魔：杀公开信念里最可信的善良玩家之一（被大家信任的信息位最先死）；女巫诅咒随机一名善良玩家。
   if (room.edition === 'snv' && roleTeam(role) === 'demon') return [trustedGood(room, i)];
@@ -133,10 +147,10 @@ function richNightChoice(room, i, c) {
   return { targets, characters };
 }
 
-/** 公开信念里最不像恶魔的三名存活善良玩家之一（邪恶玩家知道谁是自己人）。 */
+/** 公开信念里最不像恶魔的三名存活玩家之一；7 人及以上排除邪恶队友，小局按官方规则不排除。 */
 function trustedGood(room, i) {
   const bel = publicDemonBelief(room);
-  const goods = room.seats.filter(s => s.alive && s.index !== i && (s.align ?? roleAlign(s.role)) === 'good').map(s => s.index);
+  const goods = goodAliveFor(room, i);
   const pool = goods.length ? goods : room.seats.filter(s => s.alive && s.index !== i).map(s => s.index);
   return apick([...shuffle(pool, agentRand)].sort((a, b) => bel[a] - bel[b]).slice(0, 3));
 }

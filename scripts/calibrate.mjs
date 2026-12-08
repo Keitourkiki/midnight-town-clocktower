@@ -25,6 +25,7 @@ import { WIN_GROUPS, winGroupOf, winCoefFor } from '../ai/winmodel.mjs';
 import { modelVariant, setModelVariant } from '../ai/model.mjs';
 import { runPool } from './lib/sim-pool.mjs';
 import { SNV_WIN_FEATURES, SNV_WIN_SIGN, snvWinCoefFor } from '../editions/snv/winmodel.mjs';
+import { snvSetupGroupOf } from '../editions/snv/knowledge.mjs';
 
 const arg = (k, d = null) => {
   const i = process.argv.indexOf(`--${k}`);
@@ -249,8 +250,10 @@ setModelVariant(arg('model', 'v2'));
 const noFilter = process.argv.includes('--all');
 const minHumans = Number(arg('min-humans', 3));
 // 够格的真实对局：真人足够多（AI 补位多的局主要反映 AI 的水平）、没用测试预设。
-const realGames = noFilter ? allRecords : allRecords.filter(g => (g.humans ?? Infinity) >= minHumans && !g.presetLocks);
-if (allRecords.length) console.error(`网站记录 ${allRecords.length} 局，参与校准 ${realGames.length} 局${noFilter ? '' : `（真人 ≥ ${minHumans}、非预设局）`}`);
+const recordEdition = g => g.edition || 'tb';
+const editionRecords = allRecords.filter(g => recordEdition(g) === EDITION);
+const realGames = noFilter ? editionRecords : editionRecords.filter(g => (g.humans ?? Infinity) >= minHumans && !g.presetLocks);
+if (allRecords.length) console.error(`网站记录 ${allRecords.length} 局，其中 ${EDITION} ${editionRecords.length} 局，参与校准 ${realGames.length} 局${noFilter ? '' : `（真人 ≥ ${minHumans}、非预设局）`}`);
 const csv = arg('csv') ? csvGames(arg('csv')) : [];
 
 // ── 1. 实时局势系数 ──
@@ -300,7 +303,7 @@ if (simN) {
   try { cached = cacheFile && JSON.parse(fs.readFileSync(cacheFile, 'utf8')); } catch {}
   if (cached?.simN === simN && (cached.seed ?? null) === seed && (cached.agents ?? null) === (agents ?? null) && (cached.model ?? 'v2') === arg('model', 'v2') && (cached.modes ?? null) === (arg('modes') ?? null) && cached.codeVersion === codeVersion && JSON.stringify(cached.features) === JSON.stringify(FEATS)) {
     console.error(`读取自对局缓存 ${cacheFile}（${simN} 局）`);
-    cached.games.forEach(([xs, y, roles, mode], g) => { pushGame(xs, y, false, 100000 + g); if (roles && mode === 'random') simSetups.push({ roles, y }); });
+    cached.games.forEach(([xs, y, roles, mode], g) => { pushGame(xs, y, false, 100000 + g); if (roles && mode === 'random') simSetups.push({ roles, y, g: 100000 + g }); });
   } else {
     console.error(`自对局 ${simN} 局${seed != null ? `（种子 ${seed}）` : ''}…`);
     const games = [];
@@ -311,13 +314,13 @@ if (simN) {
       mode: calModes ? calModes[g % calModes.length] : g % 2 === 0 ? 'random' : ['balanced', 'balanced', 'newbie', 'hard'][Math.floor(g / 2) % 4],
       intensity: 0.7, gameSeed: `${base}:cal:${g}`, agents, edition: EDITION
     }));
-    const rows = await runPool(jobs, { kind: 'features', model: arg('model', 'v2') });
+    const rows = await runPool(jobs, { kind: 'features', model: arg('model', 'v2'), threads: arg('threads') ? Number(arg('threads')) : undefined });
     rows.forEach((res, g) => {
       if (!res) return;
       games.push([res.xs, res.y, res.roles, jobs[g].mode]);
       pushGame(res.xs, res.y, false, 100000 + g);
       // 开局强度只用纯随机风格的局：其他风格的说书人会同时"挑偏善良的板"和"在局中帮善良"，两者混在一起会高估角色强度。
-      if (res.roles && jobs[g].mode === 'random') simSetups.push({ roles: res.roles, y: res.y });
+      if (res.roles && jobs[g].mode === 'random') simSetups.push({ roles: res.roles, y: res.y, g: 100000 + g });
     });
     if (cacheFile) fs.writeFileSync(cacheFile, JSON.stringify({ simN, seed, agents, model: arg('model', 'v2'), modes: arg('modes') ?? null, codeVersion, features: FEATS, games }));
   }
@@ -328,7 +331,7 @@ if (stateRows.length) {
   const K = FEATS.length;
   const seatsIdx = FEATS.indexOf('seats');
   // 数据里没有变化的特征保持当前系数（例如自对局里没有 AI 补位玩家，aiGoodShare 恒为 0）。
-  const fixed = WIN_FEATURES.map((_, k) => {
+  const fixed = FEATS.map((_, k) => {
     if (k === 0) return false;
     const vals = rows.map(r => r.x[k]);
     return Math.max(...vals) - Math.min(...vals) < 1e-9;
@@ -460,25 +463,68 @@ if (setupGames.length) {
 }
 
 // ── 2'. 梦殒春宵的开局强度（自对局）──
-// logit P(善良胜) = 人数偏置 + Σ 在场角色的贡献；角色贡献以 editions/snv/knowledge.mjs 的社区先验为中心收缩（λ 越大越信先验）。
-// 自对局的模拟玩家不会伪装、不会利用心上人或理发师之类的角色，所以这里给的是"模拟里的强度"，再与先验折中。
+// logit P(善良胜) = 人数偏置 + Σ 在场角色的贡献；全局贡献以社区先验为中心收缩，
+// 人数分段（5–7 / 8–11 / 12–15）的偏离向全局值收缩。分段比全局多出来的数据需求由更宽的 λ 控制，
+// 避免把几百局模拟里的噪声当成"某人数下某角色特别强"。
 if (SNV && simSetups.length >= 200 && !process.argv.includes('--no-setup')) {
   const { SNV_ROLE_PRIOR } = await import('../editions/snv/knowledge.mjs');
   const keys = Object.keys(SNV_ROLE_PRIOR);
+  const groups = ['small', 'mid', 'big'];
   const sizes = [...new Set(simSetups.map(g => g.roles.length))].sort((a, b) => a - b);
-  const rows = simSetups.map(g => ({ x: [...sizes.map(n => (n === g.roles.length ? 1 : 0)), ...keys.map(r => (g.roles.includes(r) ? 1 : 0))], y: g.y }));
+  const baseX = g => [...sizes.map(n => (n === g.roles.length ? 1 : 0)), ...keys.map(r => (g.roles.includes(r) ? 1 : 0))];
+  const rows = simSetups.map(g => ({ ...g, x: baseX(g) }));
   const K = sizes.length + keys.length;
   const prior = [...sizes.map(() => 0), ...keys.map(r => SNV_ROLE_PRIOR[r])];
-  const lam = Number(arg('setup-lambda', 20));
-  const w = fit(rows, K, { prior, lambda: [...sizes.map(() => 1e-3), ...keys.map(() => lam)] });
-  console.log(`\n②' 梦殒春宵开局强度（自对局 ${simSetups.length} 局，向先验收缩 λ=${lam}，单位：善良胜率的对数几率）`);
+  const fitterFor = l => {
+    const lambda = [...sizes.map(() => 1e-3), ...keys.map(() => l)];
+    return train => fit(train, K, { prior, lambda });
+  };
+  // 收缩强度本身也用同一套按整局分组的交叉验证挑选；手抖指定的 λ 不再默默决定恶魔是否会从平衡局里消失。
+  const lamCandidates = arg('setup-lambda') != null ? [Number(arg('setup-lambda'))] : [5, 10, 20, 40];
+  const cvByLam = Object.fromEntries(lamCandidates.map(l => [l, groupedCvBrier(rows, fitterFor(l))]));
+  const lam = lamCandidates.reduce((a, b) => (cvByLam[b] < cvByLam[a] ? b : a));
+  const groupLam = Number(arg('setup-group-lambda', lam * 3));
+  const lambda = [...sizes.map(() => 1e-3), ...keys.map(() => lam)];
+  const fitFlat = fitterFor(lam);
+
+  const expand = r => {
+    const gi = groups.indexOf(snvSetupGroupOf(r.roles.length));
+    return { ...r, x: [...r.x, ...groups.flatMap((_, j) => keys.map(role => (j === gi && r.roles.includes(role) ? 1 : 0)))] };
+  };
+  const KE = K + keys.length * groups.length;
+  const fitGrouped = train => fit(train.map(expand), KE, {
+    prior: [...prior, ...new Array(keys.length * groups.length).fill(0)],
+    lambda: [...lambda, ...new Array(keys.length * groups.length).fill(groupLam)]
+  });
+
+  console.log(`\n②' 梦殒春宵开局强度（自对局 ${simSetups.length} 局，全局向先验收缩 λ=${lam}，分段偏离向全局收缩 λ=${groupLam}，单位：善良胜率的对数几率）`);
+  if (lamCandidates.length > 1) console.log(`  全局收缩强度交叉验证：${lamCandidates.map(l => `λ=${l} → ${cvByLam[l]?.toFixed(4)}`).join(' · ')}`);
+  const cvFlat = cvByLam[lam];
+  const cvGrouped = groupedCvBrier(rows, fitGrouped);
+  console.log(`  按整局分组的 5 折交叉验证 Brier：全局 ${cvFlat?.toFixed(4)} → 分段 ${cvGrouped?.toFixed(4)}${cvGrouped != null && cvGrouped >= cvFlat ? '（没有改善，建议先不采纳分段系数）' : ''}`);
+
+  const w = fitFlat(rows);
+  console.log('  全局拟合：');
   report(rows, w);
-  const strength = Object.fromEntries(keys.map((r, j) => [r, r2(w[sizes.length + j])]));
-  const bias = Object.fromEntries(sizes.map((n, j) => [n, r2(w[j])]));
-  keys.forEach((r, j) => console.log(`  ${r.padEnd(14)} 先验 ${SNV_ROLE_PRIOR[r].toFixed(2)} → ${w[sizes.length + j].toFixed(2)}（出场 ${simSetups.filter(g => g.roles.includes(r)).length} 局）`));
-  console.log(`  人数偏置：${JSON.stringify(bias)}`);
+  const wg = fitGrouped(rows);
+  // 分段只有在交叉验证真的更好时才采纳；否则强度与人数偏置取全局模型，避免把噪声当成"某人数下某角色特别强"。
+  const adoptGrouped = cvGrouped != null && cvGrouped < cvFlat;
+  const wc = adoptGrouped ? wg : w;
+  const strength = Object.fromEntries(keys.map((r, j) => [r, r2(wc[sizes.length + j])]));
+  const groupedBySize = Object.fromEntries(groups.map((name, gi) => [name, Object.fromEntries(keys.map((r, j) => {
+    const global = wg[sizes.length + j];
+    const dev = wg[K + gi * keys.length + j];
+    return [r, r2(global + dev)];
+  }))]));
+  const bySize = adoptGrouped ? groupedBySize : Object.fromEntries(groups.map(name => [name, {}]));
+  const bias = Object.fromEntries(sizes.map((n, j) => [n, r2(wc[j])]));
+  keys.forEach((r, j) => console.log(`  ${r.padEnd(14)} 先验 ${SNV_ROLE_PRIOR[r].toFixed(2)} → 全局 ${strength[r].toFixed(2)}｜分段 ${groups.map(gname => groupedBySize[gname][r].toFixed(2)).join(' / ')}（出场 ${simSetups.filter(g => g.roles.includes(r)).length} 局）`));
+  console.log(`  人数偏置：${JSON.stringify(bias)}${adoptGrouped ? '' : '（按交叉验证采用全局模型）'}`);
+  console.log('  export const SNV_ROLE_STRENGTH_BY_SIZE = ' + JSON.stringify(bySize, null, 2).replace(/"([^"]+)":/g, '$1:') + ';');
   suggestions.snvRoleStrength = strength;
+  suggestions.snvRoleStrengthBySize = bySize;
   suggestions.snvSetupBias = bias;
+  suggestions.snvSetupCv = { flat: cvFlat, grouped: cvGrouped, setupLambda: lam, setupGroupLambda: groupLam, adopted: adoptGrouped ? 'grouped' : 'flat' };
 }
 
 // ── 3. 真实对局统计与玩家评价 ──

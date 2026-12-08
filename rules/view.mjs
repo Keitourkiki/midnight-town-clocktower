@@ -118,7 +118,7 @@ export function buildStorytellerView(room) {
 export function buildNightPromptForRole(appRole, day, alive, nightDone, isStoryteller, resolving = false) {
   if (isStoryteller) {
     return resolving
-      ? '【说书人】请在下方控制台按夜晚顺序逐条裁定，AI 已给出建议（可一键采纳）。'
+      ? '【说书人】点右侧按钮可直接采纳 AI 建议；想改判时再展开下方控制台逐条调整。'
       : '【说书人魔典视角】等待所有真人完成夜间行动，之后按夜晚顺序逐条裁定信息与死亡。';
   }
   if (resolving) {

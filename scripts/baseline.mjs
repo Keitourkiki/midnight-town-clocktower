@@ -77,8 +77,11 @@ function summarizeCell(players, mode, rows) {
     branchingPerGame: r3(mean(fin.map(r => r.branching))),
     oracleChecked: fin.reduce((a, r) => a + r.checked, 0),
     oracleViolations: fin.reduce((a, r) => a + r.violations, 0),
-    // 梦殒春宵：按恶魔分开的善良胜率 { 恶魔: [善良胜, 局数] }。
-    ...(fin.some(r => r.demon) ? { byDemon: fin.reduce((m, r) => { const v = m[r.demon] || [0, 0]; v[0] += r.y; v[1]++; m[r.demon] = v; return m; }, {}) } : {}),
+    // 梦殒春宵：按恶魔分开的善良胜率 { 恶魔: [善良胜, 局数] }，以及恶魔占本格全部完局的比例。
+    ...(fin.some(r => r.demon) ? {
+      byDemon: fin.reduce((m, r) => { const v = m[r.demon] || [0, 0]; v[0] += r.y; v[1]++; m[r.demon] = v; return m; }, {}),
+      demonShare: Object.fromEntries(Object.entries(fin.reduce((m, r) => { m[r.demon] = (m[r.demon] || 0) + 1; return m; }, {})).map(([d, n]) => [d, r3(n / fin.length)]))
+    } : {}),
     // 逐局结果（列式存储）：配对比较用。
     perGame: {
       key: rows.map(r => `${r.seed}:${r.g}`),
@@ -289,9 +292,9 @@ md.push(`| 人数 | ${modes.join(' | ')} |`, `|---|${modes.map(() => '---').join
 for (const players of sizes) md.push(`| ${players} | ${modes.map(m => { const c = cells.find(x => x.players === players && x.mode === m); return `${pct(c.day1Forecast)} / ${pct(c.goodRate)}（${pp(c.day1Bias)}）`; }).join(' | ')} |`);
 if (cells.some(c => c.byDemon)) {
   const demons = [...new Set(cells.flatMap(c => Object.keys(c.byDemon || {})))].sort();
-  md.push('', '## 按恶魔的善良胜率（善良胜 / 局数）', '');
+  md.push('', '## 按恶魔的善良胜率与出现占比（占比 · 善良胜/局数）', '', '> 注意：有目标的风格会先锁定或挑选恶魔，再用其余角色向本局目标补偿；因此某一恶魔下的善良胜率是“配板选择后的结果”，不直接等于这个恶魔本身的强度。占比更适合用来检查多样性。', '');
   md.push(`| 人数 | 风格 | ${demons.join(' | ')} |`, `|---|---|${demons.map(() => '---').join('|')}|`);
-  for (const c of cells) md.push(`| ${c.players} | ${c.mode} | ${demons.map(d => { const v = c.byDemon?.[d]; return v ? `（${v[0]}/${v[1]}）` : '—'; }).join(' | ')} |`);
+  for (const c of cells) md.push(`| ${c.players} | ${c.mode} | ${demons.map(d => { const v = c.byDemon?.[d]; return v ? `${pct(c.demonShare?.[d])} · （${v[0]}/${v[1]}）` : '—'; }).join(' | ')} |`);
 }
 md.push('', '## 其他', '');
 md.push('| 人数 | 风格 | 打完 / 僵局 | 平均天数 | 开局估计 | 白天预测 Brier（每局等权） | 分歧裁定 / 局 | 独立合法性检查：违规 / 检查条数 |', '|---|---|---|---|---|---|---|---|');

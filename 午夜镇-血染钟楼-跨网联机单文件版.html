@@ -325,6 +325,43 @@ footer{flex-direction: column}}
 .snv-mad-row{align-items: center}
 .snv-mad-row.violated > span{color: var(--red)}
 .grimoire-item.off{opacity: .6}
+/* ── v3 可用性：快速开始、角色教练与移动端游戏优先布局 ── */
+.quick-start{display:grid;grid-template-columns:1fr;gap:8px;margin-bottom:10px}
+.quick-card{display:flex;flex-direction:column;align-items:flex-start;gap:2px;width:100%;padding:12px 14px;border-radius:7px;border:1px solid color-mix(in srgb,var(--gold) 42%,var(--bg));background:color-mix(in srgb,var(--text) 4%,var(--bg));text-align:left}
+.quick-card b{font-size:14px;color:var(--gold);letter-spacing:.4px}
+.quick-card span{font-size:10px;color:var(--muted)}
+.quick-card.primary-quick{background:linear-gradient(135deg,color-mix(in srgb,var(--gold) 90%,#fff),var(--gold));border-color:var(--gold);box-shadow:0 5px 18px color-mix(in srgb,var(--gold) 18%,transparent)}
+.quick-card.primary-quick b{color:color-mix(in srgb,var(--gold) 7%,var(--bg))}
+.quick-card.primary-quick span{color:color-mix(in srgb,var(--gold) 16%,var(--bg))}
+.quick-note{margin:0 0 12px;color:var(--muted);font-size:10px;line-height:1.5}
+.coach-tip{text-align:left;padding:7px 9px;border-left:2px solid var(--gold);border-radius:4px;background:color-mix(in srgb,var(--gold) 6%,var(--bg));color:color-mix(in srgb,var(--text) 78%,var(--bg))}
+body.in-room .quick-start,body.in-room .quick-note{display:none}
+body.in-game .script-art,body.in-game .scriptmeta,body.in-game .divider,body.in-game aside .smallpanel{display:none}
+body.in-game .workspace>aside:first-child .panel{padding:12px}
+body.in-game .actionbox{position:sticky;top:72px;z-index:30;min-height:0;padding:10px 14px;background:color-mix(in srgb,var(--bg) 88%,#000);box-shadow:0 8px 22px #0007}
+@media (max-width:760px){
+  body.in-game .tablepanel{order:1}
+  body.in-game .right{order:2}
+  body.in-game .workspace>aside:first-child{order:3}
+  .quick-card{padding:13px 14px;min-height:52px}
+  .quick-card b{font-size:15px}
+  .quick-card span{font-size:11px}
+  .actionbox{top:56px;bottom:auto;margin-left:-18px;margin-right:-18px;padding-left:18px;padding-right:18px;border-radius:0}
+  .actionbox button{min-height:42px}
+  .choices button{min-height:40px;padding:9px 13px}
+  .seat{width:82px}
+  .tabletop{height:360px}
+  .identity p{font-size:12px}
+  #logs{height:220px}
+}
+.host-checklist{display:grid;gap:6px;margin:0 0 12px;padding:0;list-style:none}
+.host-checklist li{position:relative;padding:7px 9px 7px 28px;border:1px solid var(--line);border-radius:5px;background:color-mix(in srgb,var(--text) 2%,var(--bg))}
+.host-checklist li:before{content:"";position:absolute;left:9px;top:10px;width:10px;height:10px;border-radius:50%;border:1px solid var(--gold)}
+.host-checklist li.done{border-color:color-mix(in srgb,var(--green) 55%,var(--bg))}
+.host-checklist li.done:before{background:var(--green);border-color:var(--green);box-shadow:0 0 8px color-mix(in srgb,var(--green) 45%,transparent)}
+.host-checklist b{display:block;font-size:11px;color:var(--gold)}
+.host-checklist span{display:block;font-size:10px;color:var(--muted);line-height:1.4}
+
   </style>
 </head>
 <body>
@@ -365,6 +402,17 @@ footer{flex-direction: column}}
             <h2>房间与剧本</h2>
             <span class="tiny">01 / LOBBY &amp; SCRIPT</span>
           </div>
+          <div class="quick-start" aria-label="快速开始">
+            <button id="quickSoloBtn" class="quick-card primary-quick" type="button">
+              <b>⚡ 立即单人开局</b>
+              <span>1 秒建房 · AI 补齐 · 自动发牌</span>
+            </button>
+            <button id="quickMultiBtn" class="quick-card" type="button">
+              <b>👥 邀请好友同桌</b>
+              <span>创建房间后复制 6 位邀请码</span>
+            </button>
+          </div>
+          <p class="quick-note">新手推荐：7 人 · 暗流涌动 · 平衡局。其余高级选项只在需要时调整。</p>
           <div class="script-art">
             <div class="moon"></div>
             <div class="tower">♜</div>
@@ -421,6 +469,12 @@ footer{flex-direction: column}}
               </div>
             </div>
 
+            <ol class="host-checklist" id="hostChecklist" aria-label="开局步骤">
+              <li data-step="invite"><b>1 邀请或补位</b><span>复制邀请码；空位可由 AI 补齐</span></li>
+              <li data-step="script"><b>2 确认剧本与风格</b><span>新手保持默认即可</span></li>
+              <li data-step="start"><b>3 开启故事</b><span>全员准备后由房主/说书人开局</span></li>
+            </ol>
+
             <div class="config">
               <span>对局人数</span>
               <select id="roomSeatCountSelect" class="mini-select" title="房主或说书人可在大厅自由切换 5–15 人">
@@ -457,7 +511,7 @@ footer{flex-direction: column}}
               <span>剧本</span>
               <select id="editionSelect" class="mini-select" title="房主或说书人可在大厅或终局后切换剧本"></select>
             </div>
-            <p class="edition-note" id="editionNote" style="display:none">梦殒春宵为实验性剧本：AI 说书人目前只保证规则合法，尚未按局势平衡。</p>
+            <p class="edition-note" id="editionNote" style="display:none">梦殒春宵为实验性剧本：规则与局势平衡已接入 AI 说书人，但系数主要来自自对局，仍需真实对局校准。</p>
             <div class="config" id="stModeRow" style="display:none">
               <span>说书人风格</span>
               <select id="stModeSelect" class="mini-select" title="AI 说书人按人数、角色强度与实时局势发身份和信息时追求的目标"></select>
@@ -516,6 +570,25 @@ footer{flex-direction: column}}
           </div>
         </div>
 
+        <div class="actionbox">
+          <div class="action-copy">
+            <span class="eyebrow" id="actionEyebrow">STORYTELLER</span>
+            <h3 id="actionTitle">欢迎来到午夜镇</h3>
+            <p id="actionText">在左侧创建多人房间，或输入朋友发来的 6 位房间号同桌开局。</p>
+          </div>
+          <div class="action-buttons">
+            <button class="outline" id="advance" disabled>等待开局</button>
+          </div>
+        </div>
+
+        <div id="choices" class="choices"></div>
+
+        <section id="snvPanel" class="room-notice snv-panel" style="display:none" aria-live="polite"></section>
+
+        <section id="roomNotice" class="room-notice" style="display:none" aria-live="polite"></section>
+
+        <section id="stConsole" class="st-console" style="display:none" aria-label="说书人控制台"></section>
+
         <div class="tabletop">
           <div class="orbit"></div>
           <div class="innerorbit"></div>
@@ -536,24 +609,9 @@ footer{flex-direction: column}}
           <span>⚖ &nbsp; 处决门槛 <b id="thresholdCount">4</b></span>
         </div>
 
-        <div class="actionbox">
-          <div class="action-copy">
-            <span class="eyebrow" id="actionEyebrow">STORYTELLER</span>
-            <h3 id="actionTitle">欢迎来到午夜镇</h3>
-            <p id="actionText">在左侧创建多人房间，或输入朋友发来的 6 位房间号同桌开局。</p>
-          </div>
-          <div class="action-buttons">
-            <button class="outline" id="advance" disabled>等待开局</button>
-          </div>
-        </div>
 
-        <div id="choices" class="choices"></div>
 
-        <section id="snvPanel" class="room-notice snv-panel" style="display:none" aria-live="polite"></section>
 
-        <section id="roomNotice" class="room-notice" style="display:none" aria-live="polite"></section>
-
-        <section id="stConsole" class="st-console" style="display:none" aria-label="说书人控制台"></section>
       </section>
 
       <aside class="right">
@@ -820,6 +878,13 @@ function targetOf(cfg) {
   return ST_MODES[cfg.mode].target;
 }
 
+/** 本局的实际目标：风格目标 + 开局抽出的隐藏偏移。配板与夜间裁定使用同一个目标，避免开局先按五五开、入夜又突然朝另一边纠偏。 */
+function targetWithJitter(cfg, jitter = 0) {
+  const base = targetOf(cfg);
+  if (base == null) return null;
+  return Math.max(0.25, Math.min(0.75, base + (Number(jitter) || 0)));
+}
+
 // 强度越高越接近"总选最优"；保留随机性，避免玩家从信息好坏反推局势。
 function temperatureOf(cfg) {
   return 0.004 + 0.06 * (1 - cfg.intensity);
@@ -971,6 +1036,18 @@ const KNOWLEDGE = {
     highLeverageExplore: 0.2,
     // 醉/毒玩家拿到真信息的最低概率，避免"信息怪 = 必中毒"。
     droisonedTruthFloor: 0.15,
+    // 真人说书人式的小修正（数值都很小：胜率仍主导，只在胜率接近时决定取舍）。
+    // 终局减少橡皮筋式纠偏，尊重玩家已经打出的优势。
+    endgameBalanceScale: 0.75,
+    // 静态局面下沿用同一条假答案（维持同一个虚构世界）略微加分；已经吃过假信息的人再次吃假信息略微扣分，偶尔给真信息"喘口气"略微加分。
+    falseContinuityBonus: 0.018,
+    falseFatiguePenalty: 0.018,
+    droisonedMercyBonus: 0.015,
+    // 醉/毒类裁定不堆在已经失常或反复被操纵的玩家身上。
+    redundantSickPenalty: 0.05,
+    manipulationSpreadPenalty: 0.012,
+    // 违反疯狂不能总是"胜率不合算就放过"，否则疯狂机制失去威慑。
+    ruleEnforcementBonus: 0.035,
     // 每局开始时给目标胜率加一个只有说书人可见的随机偏移，玩家无法确切知道本局 AI 往哪个方向调。
     targetJitter: 0.04
   },
@@ -1822,17 +1899,34 @@ function livingNeighbors(room, idx) {
 const seatLabel = (room, i) => `${i + 1} 号「${room.seats[i].name}」`;
 const othersOf = (room, idx) => room.seats.map((_, i) => i).filter(i => i !== idx);
 
+// ── rules/status.mjs ──
+// 座位状态：中毒、醉酒、健康（未醉未毒）。中毒与醉酒存放在提醒标记里（rules/reminders.mjs）；
+// 随座位变化的中毒（例如诺-达鲺的两名镇民邻座）由剧本的 extraPoisoned 钩子算出。
+
+
+/** 某座位此刻是否中毒：投毒者的毒（随投毒者失效）或说书人手动设置的毒（直到说书人清除）。 */
+function isPoisoned(room, i) {
+  return poisonedIn(room, i) || Boolean(editionOf(room).extraPoisoned?.(room, i));
+}
+
+/** 是否醉酒：酒鬼本人，或被心上人、哲学家等弄醉。 */
+function isDrunk(room, i) {
+  const s = room.seats[i];
+  return Boolean(s && (s.role === 'drunk' || drunkIn(room, i)));
+}
+
+function isHealthy(room, idx) {
+  const s = room.seats[idx];
+  return Boolean(s && !isDrunk(room, idx) && !isPoisoned(room, idx));
+}
+
 // ── ai/policy.mjs ──
 // 裁量点打分：每个候选的胜率影响、与目标胜率的距离、意外度，给出推荐与抽样概率。
 
 
 /** 本局实际使用的目标胜率：风格目标 + 开局时抽的隐藏偏移（只有说书人可见）。 */
 function gameTarget(room) {
-  const cfg = normalizeStConfig(room.stConfig);
-  const base = targetOf(cfg);
-  if (base == null) return null;
-  const j = Number(room.stTargetJitter) || 0;
-  return Math.max(0.25, Math.min(0.75, base + j));
+  return targetWithJitter(normalizeStConfig(room.stConfig), room.stTargetJitter);
 }
 
 const ANALYSIS_CACHE = new WeakMap();
@@ -1885,12 +1979,84 @@ function analyzeRoom(room) {
   return value;
 }
 
+const canon = x => (Array.isArray(x) ? x.map(canon) : x && typeof x === 'object' ? Object.fromEntries(Object.keys(x).sort().map(k => [k, canon(x[k])])) : x);
+const evKey = ev => (ev ? JSON.stringify(canon(ev)) : '');
+
+/** 这名玩家此前被说书人"操纵"过的程度：假信息、被心上人/亡骨魔等机制醉或毒。真人玩家连续被点名会很快觉得游戏在针对自己。 */
+function manipulationBurden(room, seat) {
+  if (seat == null) return 0;
+  let n = 0;
+  for (const e of room.ledger || []) {
+    if (e.t === 'info' && e.seat === seat && e.truthful === false) n++;
+    if ((e.t === 'poison' || e.t === 'drunk') && e.seat === seat) n++;
+  }
+  return n;
+}
+
+/** 这名信息位此前已经拿过几条假信息；完全相同的假答案有没有重复出现过。 */
+function falseInfoHistory(room, seat, ev) {
+  let count = 0;
+  let repeated = false;
+  const key = evKey(ev);
+  for (const e of room.ledger || []) {
+    if (e.t !== 'info' || e.seat !== seat || e.truthful !== false) continue;
+    count++;
+    if (key && evKey(e.ev) === key) repeated = true;
+  }
+  return { count, repeated };
+}
+
+/** 这个醉/毒候选是否基本没有新增效果。临时毒到期后永久醉仍有意义，所以不能只按"此刻不健康"判断。 */
+function redundantSickness(room, x, meta) {
+  const active = (key, pred = () => true) => reminders(room).some(r => r.key === key && r.seat === x && pred(r) && reminderActive(room, r));
+  if (meta.kind === 'snv_drunk') return room.seats[x]?.role === 'drunk' || active('drunk', r => r.while === 'always' || r.source === 'st');
+  if (meta.kind === 'snv_vigor') return active('poisoned', r => r.while === 'vigor');
+  return !isHealthy(room, x);
+}
+
+/**
+ * 真人说书人式的额外考量。胜率仍然主导，但这些小项决定"同样差 2 个百分点时，真人会选哪一个"：
+ * 不连续戏弄同一名玩家、让静态假信息前后一致、不把多余的醉/毒堆在已经失常的人身上、
+ * 违反疯狂要有威慑力；每一项都写进 c.parts，真人说书人能在控制台看到 AI 为什么这样推荐。
+ */
+function humanTerms(room, c, meta, st) {
+  const parts = {};
+  const add = (k, v) => { if (v) parts[k] = Math.round(v * 10000) / 10000; };
+
+  if (c.evidence && meta.seat != null) {
+    const h = falseInfoHistory(room, meta.seat, c.evidence);
+    if (c.truthful === false) {
+      // 静态局面下重复同一条假答案不是偷懒，而是维持同一个虚构世界；前后摇摆才会让玩家立刻看穿。
+      add('continuity', h.repeated ? st.falseContinuityBonus ?? 0 : 0);
+      add('fatigue', -(st.falseFatiguePenalty ?? 0) * Math.min(2, h.count));
+    } else if (c.truthful && meta.droisoned && h.count) {
+      add('mercy', (st.droisonedMercyBonus ?? 0) * Math.min(2, h.count));
+    }
+  }
+
+  if (c.sick?.length) {
+    let redundant = 0;
+    let spread = 0;
+    for (const x of c.sick) {
+      if (redundantSickness(room, x, meta)) redundant++;
+      spread += Math.min(2, manipulationBurden(room, x));
+    }
+    add('redundant', -(st.redundantSickPenalty ?? 0) * redundant);
+    add('spread', -(st.manipulationSpreadPenalty ?? 0) * spread);
+  }
+
+  if (meta.kind === 'madness' && c.key === 'exec') add('rule', st.ruleEnforcementBonus ?? 0);
+  return parts;
+}
+
+const partsTotal = parts => Object.values(parts || {}).reduce((a, b) => a + b, 0);
+
 /**
  * 给一个裁量点的所有合法候选打分并选出 AI 推荐。
  * 候选字段：key, label, evidence?(私密信息内容), publicEvidence?(全场可见的后果), kills?, roleChanges?,
  *          truthful(是否与魔典本体相符), cover(是否与掩护世界一致)。
- * meta：seat 私密信息接收者；role 接收者的表面角色；highLeverage 高杠杆裁定；droisoned 接收者醉/毒。
- * 返回按效用由高到低排序的候选（附 pGood、surprise、prob）与推荐 key。
+ * meta：seat 私密信息接收者；role 接收者的表面角色；highLeverage 高杠杆裁定；droisoned 接收者醉/毒；kind 裁量点类型。
+ * 返回按效用由高到低排序的候选（附 pGood、surprise、prob、parts）与推荐 key。
  */
 function rankCandidates(room, candidates, meta = {}) {
   if (decisionCapture) decisionCapture({ room, candidates, meta });
@@ -1935,11 +2101,34 @@ function rankCandidates(room, candidates, meta = {}) {
     if (c.truthful !== false || c.evidence?.k !== 'reveal') return 0;
     return (c.bluffMatch ? st.revealBluffBonus ?? 0 : 0) + (c.outOfPlay ? st.revealOutOfPlayBonus ?? 0 : 0) - (c.clash ? st.revealClashPenalty ?? 0 : 0);
   };
-  const util = c => (target == null ? 0
-    : -wBal * Math.abs(c.pGood - target) + (st.suspenseWeight ?? 0) * suspense(c)
-      - (st.falseInfoPlausibility ?? 0) * c.surprise + (c.cover ? st.coverWorldBonus ?? 0 : 0) + naturalness(c));
+  // 终局把"扳回目标"的权重放低：真人说书人会在中盘维护悬念，但很少在最后两名玩家面前强行橡皮筋式纠偏，
+  // 否则会抹掉玩家前几天凭推理与发言挣来的优势。胜率差很大时 wBal 仍然会升到 1，这项只是缩小平衡项的相对支配力。
+  const endgameScale = base.execLeft <= 2 || aliveNow <= 5 ? st.endgameBalanceScale ?? 0.75 : 1;
+  const utilityParts = c => {
+    const nat = naturalness(c);
+    const parts = {
+      balance: -wBal * endgameScale * Math.abs(c.pGood - target),
+      suspense: (st.suspenseWeight ?? 0) * suspense(c),
+      plausibility: -(st.falseInfoPlausibility ?? 0) * c.surprise,
+      cover: c.cover ? st.coverWorldBonus ?? 0 : 0,
+      natural: nat,
+      ...humanTerms(room, c, meta, st)
+    };
+    return Object.fromEntries(Object.entries(parts).filter(([, v]) => Math.abs(v) >= 0.00005).map(([k, v]) => [k, Math.round(v * 10000) / 10000]));
+  };
+  const partsof = new Map();
+  const util = c => {
+    if (target == null) return 0;
+    const p = utilityParts(c);
+    partsof.set(c, p);
+    return partsTotal(p);
+  };
   const utils = candidates.map(util);
-  candidates.forEach((c, i) => { c.util = Math.round(utils[i] * 10000) / 10000; });
+  candidates.forEach((c, i) => {
+    c.util = Math.round(utils[i] * 10000) / 10000;
+    const p = partsof.get(c);
+    if (p && Object.keys(p).length) c.parts = p;
+  });
   const explore = meta.highLeverage ? Math.max(st.highLeverageExplore ?? 0.2, nearestKey(st.explore, cfg.intensity) ?? 0.1) : null;
   let { probs } = choose(candidates, utils, target == null ? null : cfg, { explore });
   // 醉/毒玩家保留拿到真信息的最低概率，避免"信息怪 = 必中毒"。
@@ -1987,27 +2176,6 @@ function surprise(ctx, ev) {
     if (consistent(ev, W.demon[j], W.mask[j], N, alive, tm, W.type ? W.type[j] : 0)) z1 += w[j];
   }
   return z0 > 0 ? -Math.log((z1 + 0.01 * z0) / (1.01 * z0)) : 0;
-}
-
-// ── rules/status.mjs ──
-// 座位状态：中毒、醉酒、健康（未醉未毒）。中毒与醉酒存放在提醒标记里（rules/reminders.mjs）；
-// 随座位变化的中毒（例如诺-达鲺的两名镇民邻座）由剧本的 extraPoisoned 钩子算出。
-
-
-/** 某座位此刻是否中毒：投毒者的毒（随投毒者失效）或说书人手动设置的毒（直到说书人清除）。 */
-function isPoisoned(room, i) {
-  return poisonedIn(room, i) || Boolean(editionOf(room).extraPoisoned?.(room, i));
-}
-
-/** 是否醉酒：酒鬼本人，或被心上人、哲学家等弄醉。 */
-function isDrunk(room, i) {
-  const s = room.seats[i];
-  return Boolean(s && (s.role === 'drunk' || drunkIn(room, i)));
-}
-
-function isHealthy(room, idx) {
-  const s = room.seats[idx];
-  return Boolean(s && !isDrunk(room, idx) && !isPoisoned(room, idx));
 }
 
 // ── editions/tb/grimoire.mjs ──
@@ -2835,13 +3003,14 @@ function buildGameRecord(room) {
   const roles = room.setupRoles || room.seats.map(s => s.role);
   return scrubNames({
     type: 'game',
-    v: 2,
+    v: 3,
     id: room.recordId,
+    edition: room.edition || 'tb',
     startedAt: room.startedAt ? new Date(room.startedAt).toISOString() : null,
     endedAt: new Date(clockNow()).toISOString(),
     durationMin: room.startedAt ? Math.round((clockNow() - room.startedAt) / 6000) / 10 : null,
     knowledge: KNOWLEDGE.version,
-    features: WIN_FEATURES,
+    features: winFeaturesOf(room),
     players: room.seats.length,
     humans: room.seats.filter(s => s.occupantType === 'human').length,
     config: room.stConfig,
@@ -3152,10 +3321,10 @@ function describeSetup({ roles, seatInfo, drunkAs, redHerring, bluffKeys }) {
  * 生成开局方案：按人数与角色强度挑配板，再按真人/AI 分布、玩家水平与身份轮换决定谁拿哪个身份。
  * seatInfo: [{ human: boolean, hist: playerHistory 记录 }]；locks: { 座位号: 角色 }（预设房间号锁定）。
  */
-function planSetup({ seatInfo, locks = {}, config }) {
+function planSetup({ seatInfo, locks = {}, config, targetOverride }) {
   const N = seatInfo.length;
   const cfg = normalizeStConfig(config);
-  const target = targetOf(cfg);
+  const target = targetOverride !== undefined ? targetOverride : targetOf(cfg);
   const T = target == null ? null : temperatureOf(cfg);
   const lockedRoles = Object.values(locks);
 
@@ -3543,7 +3712,9 @@ function startGameState(room, { playerToken, clientHistory }) {
 /** 按房间剧本出开局方案：暗流涌动用 ai/setup.mjs 的按局势配板，其他剧本用剧本自己的 planSetup。 */
 function planFor(room, locks) {
   const ed = editionOf(room);
-  return ed.planSetup ? ed.planSetup(room, { locks }) : planSetup({ seatInfo: seatInfoOf(room), locks, config: room.stConfig });
+  if (ed.planSetup) return ed.planSetup(room, { locks, seatInfo: seatInfoOf(room) });
+  const targetOverride = targetWithJitter(normalizeStConfig(room.stConfig), room.stTargetJitter);
+  return planSetup({ seatInfo: seatInfoOf(room), locks, config: room.stConfig, targetOverride });
 }
 
 function validateSetupDraft(room, d) {
@@ -4630,7 +4801,7 @@ function settleDecision(room, d) {
     (room.decisionQueue = room.decisionQueue || []).push(d);
     return false;
   }
-  const ranked = rankCandidates(room, d.candidates, d.meta || { seat: d.infoSeat });
+  const ranked = rankCandidates(room, d.candidates, { ...(d.meta || { seat: d.infoSeat }), kind: d.kind, title: d.title });
   const kept = trimCandidates(ranked.sorted, ranked.recommended);
   const pending = {
     id: `${room.day}-${d.stepKey || d.kind}-${room.stLog.length}-${Math.floor(idRand() * 1e6)}`,
@@ -6271,7 +6442,7 @@ function snvMadAtDusk(room) {
       { key: 'exec', label: `处决 ${m.seat + 1}号（算作今天的处决）`, truthful: true, kills: room.seats[m.seat].alive ? [m.seat] : [] },
       { key: 'spare', label: '不处决', truthful: true }
     ];
-    const ranked = rankCandidates(room, cands, { highLeverage: true });
+    const ranked = rankCandidates(room, cands, { highLeverage: true, kind: 'madness', seat: m.seat });
     const cand = cands.find(c => c.key === ranked.recommended) || cands[1];
     pushStLog(room, { title, chosen: cand.label, recommended: cand.label, followed: true, by: 'AI', pBefore: ranked.pBefore, pAfter: cand.pGood, target: ranked.target, prob: cand.prob ?? null, options: 2, x: ranked.features });
     if (cand.key === 'exec') {
@@ -6340,11 +6511,12 @@ const SNV_WIN_SIGN = {
 /** 持续产出信息的能力（存活时每晚或每天都有新信息）。 */
 const SNV_ONGOING_INFO = new Set(['dreamer', 'mathematician', 'flowergirl', 'towncrier', 'oracle', 'savant', 'snakecharmer', 'juggler']);
 
-// 由 scripts/calibrate.mjs --edition snv --sim 4400 --seed snvcal4 拟合（分组 λ=2；按整局分组的 5 折交叉验证 Brier 0.2061，拟合前 0.2098）。
+// 由 scripts/calibrate.mjs --edition snv --sim 4400 --seed snvv3a 拟合（分组 λ=2；按整局分组的 5 折交叉验证 Brier 0.2076，拟合前 0.2102，配对差值 95% 区间 −0.00478 ~ −0.00059）。
+// 独立种子 snvv3a→snvv3b 的复验没有证明重拟合更稳（分组差值 95% 区间 −0.0023 ~ +0.00164），所以保留这组已验证系数，避免追逐单批噪声。
 const SNV_WIN_COEF = {
-  small: [0.1, 2.15, 0.22, -0.04, 0.16, 1.32, 0.65, -0.67, 0.04, 1.02, -0.7, 0.33, -0.11, 0.29, 0.17, -0.16, 0.28, -0.03, -0.06, -0.15, 0, -0.1, -0.16, 0.11, -0.08, -0.27, 0.27, -0.14],
-  mid: [-0.48, 2.13, -0.21, 0.22, 0.06, 0.32, 0.44, 0, -0.65, -0.13, -0.17, 0, -0.09, 0.19, -0.65, -0.52, 0, -0.37, -0.52, -0.03, 0.54, -0.47, -0.18, -0.24, -0.11, -0.61, 0.11, -0.13],
-  big: [-0.89, 2.67, -0.13, 0.03, -0.04, 0.19, 0.28, -0.04, -0.24, -0.1, -0.05, 0.01, 0, 0.08, 0.06, -0.39, 0.12, -0.14, 0.01, 0.29, 0.58, -0.09, -0.07, -0.56, 0.07, -0.29, 0.08, -0.41]
+  small: [-0.22, 1.84, 0.37, 0, 0.02, 0.97, 0.55, -0.51, -0.44, 0.49, -0.36, 0.07, -0.08, 0.33, -0.58, -0.08, 0.06, -0.35, -0.03, 0.04, 0, -0.41, 0.04, -0.35, -0.07, -0.37, 0.12, -0.05],
+  mid: [-0.09, 2.79, -0.1, 0.05, 0.02, 0.48, 0.47, -0.16, -0.86, -0.25, -0.28, 0.32, -0.1, 0.18, 0.12, 0.17, 0.42, -0.06, 0.07, 0.1, 0.06, 0.08, 0, -0.03, 0.1, -0.29, 0.18, 0.3],
+  big: [-0.14, 2.29, -0.2, 0.28, 0.03, -0.17, 0.06, -0.04, -0.31, -0.13, 0, 0.24, -0.01, 0.03, -0.27, -0.52, 0.02, -0.38, -0.32, -0.44, 0.49, 0.07, -0.17, -0.19, 0.14, -0.52, 0.03, -0.19]
 };
 
 const SNV_WIN_GROUPS = [['small', 5, 6], ['mid', 7, 9], ['big', 10, 15]];
@@ -6836,7 +7008,8 @@ function snvNightPrompt(room, i, choice) {
 // ── editions/snv/knowledge.mjs ──
 // 梦殒春宵的开局知识：每个角色在场时对善良胜率的影响（对数几率，正 = 偏善良）与各人数的胜率偏置。
 // SNV_ROLE_PRIOR 是按社区经验给的先验（信息强的镇民、舞蛇人偏善良；镜像双子、涡流、诺-达鲺偏邪恶）；
-// SNV_ROLE_STRENGTH / SNV_SETUP_BIAS 由 `node scripts/calibrate.mjs --edition snv --sim 4400 --seed snvcal4 --setup-lambda 40` 在纯随机风格的自对局上向先验收缩拟合。
+// SNV_ROLE_STRENGTH / SNV_SETUP_BIAS 用两个独立种子（snvv3a/snvv3b）的 4399 局纯随机自对局合并后向先验收缩拟合（λ=10，λ 本身也按交叉验证选择）。
+// 人数分段在两批数据上都没有改善交叉验证（第二批 Brier 0.2216 → 0.2218），所以先只采纳全局强度；分段结构保留给真实对局或更大的新种子样本。
 // 模拟玩家不会伪装、不会利用心上人或理发师之类的角色，真实对局积累后应再用 --records 校准（见 docs/v2演进方案.md）。
 
 const SNV_ROLE_PRIOR = {
@@ -6847,16 +7020,47 @@ const SNV_ROLE_PRIOR = {
   fanggu: 0.1, vigormortis: 0, nodashii: -0.15, vortox: -0.2
 };
 
-const SNV_ROLE_STRENGTH = { clockmaker: 0.18, dreamer: 0.31, snakecharmer: 0.01, mathematician: 0.06, flowergirl: 0.21, towncrier: 0.03, oracle: 0.1, savant: 0.13, seamstress: 0.11, philosopher: 0.16, artist: 0.13, juggler: 0.07, sage: 0.12, mutant: -0.08, sweetheart: -0.15, barber: -0.08, klutz: -0.36, eviltwin: -0.01, witch: -0.29, cerenovus: -0.2, pithag: -0.35, fanggu: 0.1, vigormortis: 0.16, nodashii: -0.05, vortox: -0.46 };
+// 全局开局强度（两份独立种子的 4399 局纯随机自对局合并校准，λ=10，单位：善良胜率的对数几率；和 TB 的角色强度不同）。λ 由交叉验证选出，过强的收缩会把恶魔差异抹平。它仍是各分段缺失时的回退值。
+const SNV_ROLE_STRENGTH = { clockmaker: 0.21, dreamer: 0.37, snakecharmer: -0.27, mathematician: -0.02, flowergirl: 0.41, towncrier: -0.06, oracle: 0.04, savant: 0.06, seamstress: 0.03, philosopher: 0.17, artist: 0.13, juggler: 0.08, sage: 0.27, mutant: -0.11, sweetheart: 0.06, barber: -0.15, klutz: -0.26, eviltwin: 0.23, witch: -0.35, cerenovus: -0.36, pithag: -0.37, fanggu: 0.01, vigormortis: 0.22, nodashii: -0.02, vortox: -0.46 };
+
+/** 配板强度的人数分段：角色信息密度、外来者代价与恶魔骚扰能力都随人数变化。 */
+const SNV_SETUP_GROUPS = [['small', 5, 7], ['mid', 8, 11], ['big', 12, 15]];
+const snvSetupGroupOf = n => (SNV_SETUP_GROUPS.find(([, lo, hi]) => n >= lo && n <= hi) || SNV_SETUP_GROUPS[SNV_SETUP_GROUPS.length - 1])[0];
+
+/** 分段强度；某段缺失时回退到 SNV_ROLE_STRENGTH。 */
+const SNV_ROLE_STRENGTH_BY_SIZE = {
+  small: {},
+  mid: {},
+  big: {}
+};
+
+/** 恶魔出场权重只影响候选顺序与多样性抽取；恶魔角色本身的强度仍在 SNV_ROLE_STRENGTH 中参与胜率估算。 */
+const SNV_DEMON_WEIGHT = { fanggu: 1, vigormortis: 1, nodashii: 1, vortox: 1 };
+
+/** 有目标的配板里，仍有一定比例先按出场权重选定恶魔、只在该恶魔下优化其余角色；真人说书人也会为新鲜感与叙事差异保留恶魔多样性。 */
+const SNV_DEMON_VARIETY_RATE = 0.3;
+
+/**
+ * 角色的桌面参与度（0–1）：只用于 AI 补位较多时把更需要发言、判断与主动使用的身份优先留给真人。
+ * 不参与胜率校准；邪恶身份通常比被动好人身份更“有事可做”。
+ */
+const SNV_ROLE_ACTIVITY = {
+  clockmaker: 0.55, dreamer: 0.8, snakecharmer: 0.95, mathematician: 0.75, flowergirl: 0.7, towncrier: 0.7, oracle: 0.65,
+  savant: 0.85, seamstress: 0.75, philosopher: 0.95, artist: 0.9, juggler: 0.85, sage: 0.55,
+  mutant: 0.75, sweetheart: 0.45, barber: 0.55, klutz: 0.65,
+  eviltwin: 1, witch: 0.9, cerenovus: 0.9, pithag: 0.9,
+  fanggu: 1, vigormortis: 1, nodashii: 1, vortox: 1
+};
 
 /** 各人数的胜率偏置（对数几率）。 */
-const SNV_SETUP_BIAS = { 5: -0.37, 6: -0.63, 7: -0.16, 8: 0.06, 9: 0.28, 10: 0.32, 11: 0.39, 12: 0.42, 13: 0.76, 14: 0.47, 15: 0.61 };
+const SNV_SETUP_BIAS = { 5: -0.11, 6: 0.17, 7: 0.12, 8: 0.12, 9: 0.46, 10: 0.26, 11: 0.59, 12: 0.52, 13: 0.58, 14: 0.59, 15: 0.74 };
 
 // ── editions/snv/setup.mjs ──
 // 梦殒春宵的开局：配板（方古 +1 外来者、亡骨魔 −1 外来者）、镜像双子的对立双子、三个伪装身份，以及按风格选板。
 //
-// AI 配板：先均匀地选恶魔，再随机抽一批合法的角色袋（7 人以下不放方古与镜像双子，官方说明它们在小局里不公平），按开局强度估出善良胜率，
-// 在"离风格目标近"的方案里按温度抽一个（纯随机风格直接随机抽）。开局强度 = Σ 在场角色的贡献（editions/snv/knowledge.mjs），
+// AI 配板：随机抽一批合法的角色袋（7 人以下不放方古与镜像双子，官方说明它们在小局里不公平），按开局强度估出善良胜率，
+// 在"离风格目标近"的方案里按温度抽一个（纯随机风格直接随机抽）。有目标时保留一部分"先锁恶魔、再平衡其他角色"的局，
+// 避免某个恶魔因为系统性偏离目标而从表里消失。开局强度 = Σ 在场角色的贡献（editions/snv/knowledge.mjs），
 // 善良胜率 = logistic(人数偏置 + 开局强度)。开局强度相对同人数随机配板的 z 分记在 room.setupZ，作为实时胜率模型的一项特征。
 
 
@@ -6882,8 +7086,20 @@ function snvBluffsFor(roles) {
 /** 本人数可用的恶魔（7 人以下不放方古）。 */
 const snvDemonsFor = N => SNV_GROUPS.demon.filter(d => !(N < 7 && d === 'fanggu'));
 
-/** 随机抽一个合法的角色袋（rand 为随机源；demon 不给时随机选恶魔）。 */
-function snvSampleBag(N, rand, demon = pick(snvDemonsFor(N), rand)) {
+/** 按 SNV_DEMON_WEIGHT 抽恶魔；权重只控制出场率，不替代配板强度模型。 */
+function pickSnvDemon(N, rand, list = null) {
+  const ds = list || snvDemonsFor(N);
+  const ws = ds.map(d => Math.max(0.05, SNV_DEMON_WEIGHT[d] ?? 1));
+  let z = rand() * ws.reduce((a, b) => a + b, 0);
+  for (let i = 0; i < ds.length; i++) {
+    z -= ws[i];
+    if (z <= 0) return ds[i];
+  }
+  return ds[ds.length - 1];
+}
+
+/** 随机抽一个合法的角色袋（rand 为随机源；demon 不给时按出场权重选恶魔）。 */
+function snvSampleBag(N, rand, demon = pickSnvDemon(N, rand)) {
   const small = N < 7;
   const c = snvCounts(N, demon);
   const minions = shuffle(SNV_GROUPS.minion.filter(m => !(small && m === 'eviltwin')), rand).slice(0, c.minion);
@@ -6892,8 +7108,11 @@ function snvSampleBag(N, rand, demon = pick(snvDemonsFor(N), rand)) {
   return [demon, ...minions, ...outsiders, ...townsfolk];
 }
 
+/** 单个角色的开局强度：优先按人数分段，缺失时回落到全局校准值。 */
+const snvRoleStrength = (role, n) => SNV_ROLE_STRENGTH_BY_SIZE[snvSetupGroupOf(n)]?.[role] ?? SNV_ROLE_STRENGTH[role] ?? 0;
+
 /** 开局强度（对数几率，正 = 偏善良）与估计的善良胜率。 */
-const snvSetupScore = roles => roles.reduce((a, r) => a + (SNV_ROLE_STRENGTH[r] || 0), 0);
+const snvSetupScore = roles => roles.reduce((a, r) => a + snvRoleStrength(r, roles.length), 0);
 const snvSetupChance = roles => logistic((SNV_SETUP_BIAS[roles.length] ?? 0) + snvSetupScore(roles));
 
 // 同人数随机配板强度的均值与标准差：用固定种子的内部随机数抽 600 个角色袋，不消耗引擎的随机流。
@@ -6916,15 +7135,69 @@ function snvSetupZ(roles) {
   return (snvSetupScore(roles) - mu) / sd;
 }
 
+/** 真人玩家的身份重复/阵营连庄惩罚；与暗流涌动同尺度，但不依赖暗流涌动的角色知识。 */
+function snvVarietyPenalty(roles, seatInfo, rotation = true) {
+  let pen = 0;
+  roles.forEach((r, i) => {
+    const s = seatInfo?.[i];
+    const h = s?.hist;
+    if (!s?.human || !h) return;
+    if (h.lastRole === r) pen += 1;
+    pen += 0.3 * (Number(h.roles?.[r]) || 0);
+    if (rotation && h.lastAlign && h.lastAlign === roleAlign(r)) pen += 0.35 * (Number(h.alignStreak) || 1);
+  });
+  return pen;
+}
+
+/** 有 AI 补位时，真人手里角色的平均“有事可做”程度；不参与胜率估算。 */
+function snvHumanActivity(roles, seatInfo) {
+  const xs = roles.filter((_, i) => seatInfo?.[i]?.human).map(r => SNV_ROLE_ACTIVITY[r] ?? 0.6);
+  return xs.length ? xs.reduce((a, b) => a + b, 0) / xs.length : 0;
+}
+
+/**
+ * 角色袋确定后的落座。官方随机落座仍可用 stConfig.seating='random' 切回；
+ * 默认像真人说书人一样照顾体验：AI 补位多的时候让真人拿更需要参与的身份，并避免同一玩家连续拿相同身份/阵营。
+ * 这里只影响“谁拿哪个身份”，不改角色袋的胜率校准值（否则会让实时胜率模型与自对局校准错位）。
+ */
+function snvAssignRoles(bag, seatInfo = null, cfg = {}) {
+  const N = bag.length;
+  if (!seatInfo?.length || cfg.seating === 'random') return shuffle(bag, setupRand);
+  const humans = seatInfo.filter(s => s.human).length;
+  if (!humans) return shuffle(bag, setupRand);
+  // 全真人且还没有任何历史时，所有候选的体验分完全相同；直接随机落座，既不浪费随机流，也保持自对局基线可复现。
+  if (humans === N && !seatInfo.some(s => s.human && s.hist)) return shuffle(bag, setupRand);
+  const per = humans * 2 >= N ? 16 : 40;
+  const options = [];
+  for (let k = 0; k < per; k++) {
+    const roles = shuffle(bag, setupRand);
+    options.push({
+      roles,
+      variety: snvVarietyPenalty(roles, seatInfo, cfg.rotation !== false),
+      activity: snvHumanActivity(roles, seatInfo)
+    });
+  }
+  return softPick(options, o => -0.025 * o.variety + 0.05 * o.activity, 0.04).roles;
+}
+
 /** 按风格选板（ctx.locks 为预设锁定，本剧本不用）。 */
-function snvPlanSetup(room) {
+function snvPlanSetup(room, ctx = {}) {
   const N = room.seats.length;
   const cfg = normalizeStConfig(room.stConfig);
-  const target = targetOf(cfg);
-  // 先选两种恶魔（每种恶魔的玩法差别很大，不让"追目标"只选某一种），再在这两种恶魔下各抽一批爪牙、外来者与镇民的组合。
-  // 纯随机风格只用第一种：恶魔均匀分布。其他风格在两种之间按目标取舍：人多时善良占优，偏邪恶的恶魔会更常被选中。
-  const pool = shuffle(snvDemonsFor(N), setupRand);
-  const demons = target == null ? pool.slice(0, 1) : pool.slice(0, 2);
+  const target = targetWithJitter(cfg, room.stTargetJitter);
+  // 先把可用恶魔按出场权重洗成候选顺序，再在候选恶魔下各抽一批爪牙、外来者与镇民的组合。
+  // 纯随机风格只用第一种：恶魔按出场权重分布。其他风格通常在两种之间按目标取舍；多样性局先锁第一种，再由其余角色补偿强度。
+  const avail = snvDemonsFor(N);
+  const pool = [];
+  while (avail.length) {
+    const d = pickSnvDemon(N, setupRand, avail);
+    pool.push(d);
+    avail.splice(avail.indexOf(d), 1);
+  }
+  // 多样性探索：有目标时也有一部分局先锁定恶魔，再只在这个恶魔下优化其余角色。
+  // 否则只要某个恶魔系统性地离目标更远，它就会从平衡局里消失（校准前的亡骨魔就是这样）。
+  const varietyPick = target != null && setupRand() < SNV_DEMON_VARIETY_RATE;
+  const demons = target == null || varietyPick ? pool.slice(0, 1) : pool.slice(0, 2);
   const seen = new Set();
   const options = [];
   for (let t = 0; t < 80; t++) {
@@ -6936,10 +7209,14 @@ function snvPlanSetup(room) {
   }
   // 纯随机风格：直接随机抽；其他风格：按与目标的距离加温度抽样（与暗流涌动的配板相同的温度）。
   const chosen = target == null ? pick(options, setupRand) : softPick(options, o => -Math.abs(o.p - target), temperatureOf(cfg));
-  const roles = shuffle(chosen.bag, setupRand);
-  const plan = { roles, drunkAs: null, redHerring: null, bluffKeys: snvBluffsFor(roles), good: null, evil: null, notes: [], target };
+  const roles = snvAssignRoles(chosen.bag, ctx.seatInfo, cfg);
+  const plan = { roles, drunkAs: null, redHerring: null, bluffKeys: snvBluffsFor(roles), good: null, evil: null, notes: [], target, demonVariety: varietyPick };
   plan.twin = roles.includes('eviltwin') ? pick(roles.map((r, i) => i).filter(i => roleAlign(roles[i]) === 'good'), setupRand) : null;
   Object.assign(plan, snvDescribeSetup(plan));
+  const seatInfo = ctx.seatInfo || [];
+  const humans = seatInfo.filter(s => s.human).length;
+  const seatOptimized = cfg.seating !== 'random' && humans > 0 && (humans < N || seatInfo.some(s => s.human && s.hist));
+  if (seatOptimized) plan.notes.push('落座已参考真人/AI 分布、玩家身份轮换与桌面参与度');
   return plan;
 }
 
@@ -6948,6 +7225,7 @@ function snvSetupNotes(plan) {
   const demon = roles.find(r => roleTeam(r) === 'demon');
   const c = snvCounts(roles.length, demon);
   const notes = [`配板：${c.townsfolk}镇民 · ${c.outsider}外来者 · ${c.minion}爪牙 · 1恶魔（${roleName(demon)}${SNV_OUTSIDER_MOD[demon] ? `，${SNV_OUTSIDER_MOD[demon] > 0 ? '+' : ''}${SNV_OUTSIDER_MOD[demon]} 外来者` : ''}）`];
+  if (plan.demonVariety) notes.push('恶魔多样性：本局先锁定恶魔，再只在该恶魔下优化其余角色');
   if (plan.twin != null) notes.push(`镜像双子的对立双子：${plan.twin + 1}号【${roleName(roles[plan.twin])}】`);
   notes.push(`开局强度 z = ${snvSetupZ(roles).toFixed(2)}（相对同人数的随机配板；系数来自自对局，真实对局积累后再校准）`);
   return notes;
@@ -7733,7 +8011,7 @@ function buildStorytellerView(room) {
 function buildNightPromptForRole(appRole, day, alive, nightDone, isStoryteller, resolving = false) {
   if (isStoryteller) {
     return resolving
-      ? '【说书人】请在下方控制台按夜晚顺序逐条裁定，AI 已给出建议（可一键采纳）。'
+      ? '【说书人】点右侧按钮可直接采纳 AI 建议；想改判时再展开下方控制台逐条调整。'
       : '【说书人魔典视角】等待所有真人完成夜间行动，之后按夜晚顺序逐条裁定信息与死亡。';
   }
   if (resolving) {
@@ -9163,6 +9441,8 @@ function pickBlock(v, i) {
 }
 
 function render() {
+  document.body.classList.toggle('in-room', !!room);
+  document.body.classList.toggle('in-game', !!room && room.phase !== 'lobby');
   const N = room?.seats.length || clampSeatCount($('createSeatCountSelect').value);
   const seats = room?.seats || Array.from({ length: N }, (_, i) => ({ index: i, name: BOT_NAMES[i], occupantType: 'empty', alive: true }));
   const v = room?.viewer || {}, mySeat = v.seat ?? -1, me = seats[mySeat], st = !!v.isStoryteller, mgr = !!(v.isHost || st);
@@ -9196,6 +9476,22 @@ function render() {
   if (room) {
     txt('roomCodeDisplay', room.code);
     txt('roomSubHeader', `· 房间 ${room.code}（${N}人局）`);
+    show('hostChecklist', phase === 'lobby', 'grid');
+    if (phase === 'lobby') {
+      const humans = seats.filter(s => s.occupantType === 'human');
+      const ready = humans.filter(s => s.ready).length;
+      const checklist = {
+        invite: [humans.length > 1 || room.fillBots, humans.length > 1 ? `${humans.length} 名真人已入座` : room.fillBots ? '空位会由 AI 补齐' : '复制邀请码，或打开 AI 补位'],
+        script: [true, `${roomEdition().name} · ${ST_MODES[room.stConfig?.mode]?.label || '平衡局'}`],
+        start: [mgr && humans.every(s => s.ready), mgr ? (humans.every(s => s.ready) ? '可以开启故事' : `真人准备 ${ready}/${humans.length}`) : '等待房主或说书人开局']
+      };
+      $('hostChecklist')?.querySelectorAll('li').forEach(li => {
+        const [done, text] = checklist[li.dataset.step] || [false, ''];
+        li.classList.toggle('done', !!done);
+        const span = li.querySelector('span');
+        if (span) span.textContent = text;
+      });
+    }
     const rs = $('roomSeatCountSelect');
     rs.value = String(N);
     rs.disabled = !(phase === 'lobby' && mgr);
@@ -9546,8 +9842,8 @@ function renderAction({ N, seats, v, mySeat, me, st, mgr, phase, dist, need }) {
   if (phase === 'setup') {
     setStage(`发身份中 · ${room.code}（${N}人）`, `ROOM ${room.code} · SETUP`, '📖', st ? '请分配身份' : '说书人发身份中',
       st ? '在下方控制台确认 AI 方案或手动调整' : '说书人正在按人数与角色强度分配身份…',
-      st ? '你是本局说书人' : '请稍候', st ? (room.edition ? 'AI 已生成一个合法的随机方案（本剧本暂不按局势调整），可直接确认，也可逐个座位调整。' : 'AI 已按人数、角色强度、真人/AI 分布与玩家历史生成方案，可直接确认，也可逐个座位调整。') : '确认后每位玩家会收到自己的秘密身份。',
-      st ? '请在下方确认 ↓' : '等待发身份…', true);
+      st ? '你是本局说书人' : '请稍候', st ? (room.edition ? 'AI 已按人数、开局强度、本局隐藏目标与恶魔多样性生成方案；点右侧按钮直接确认，或在下方逐个座位调整。' : 'AI 已按人数、角色强度、真人/AI 分布与玩家历史生成方案；点右侧按钮直接确认，或在下方逐个座位调整。') : '确认后每位玩家会收到自己的秘密身份。',
+      st ? '✓ 确认发牌，开始首夜' : '等待发身份…', !st);
     id.innerHTML = st ? '<div class="seal">📖</div><h3>说书人魔典</h3><p>身份确认后在此查看全员真实身份。</p>' : '<div class="seal">?</div><h3>等待发牌</h3><p>说书人确认后你将收到秘密身份。</p>';
     return;
   }
@@ -9564,8 +9860,8 @@ function renderAction({ N, seats, v, mySeat, me, st, mgr, phase, dist, need }) {
     const stPending = st && room.storytellerView?.pending;
     // 非暗流涌动剧本的夜间选择规格（选角色、可以不使用能力）；暗流涌动的视图里没有 nightChoice。
     const nc = room.edition && !wake && !waiting ? v.nightChoice : null, cc = nc?.characters?.count || 0;
-    let btn = stPending ? '请在下方裁定 ↓' : waiting ? '等待天亮…' : n ? `提交行动 (${selected.length}/${n})` : '确认闭眼 →';
-    let off = waiting || (n > 0 && selected.length !== n);
+    let btn = stPending ? '⭐ 采纳 AI 建议' : waiting ? '等待天亮…' : n ? `提交行动 (${selected.length}/${n})` : '确认闭眼 →';
+    let off = stPending ? false : waiting || (n > 0 && selected.length !== n);
     if (cc) {
       btn = `提交行动 (${n ? `玩家 ${selected.length}/${n} · ` : ''}角色 ${selectedChars.length}/${cc})`;
       off = selected.length !== n || selectedChars.length !== cc;
@@ -9624,7 +9920,9 @@ function renderAction({ N, seats, v, mySeat, me, st, mgr, phase, dist, need }) {
         .map(([k, x]) => `<div class="grimoire-item"><span>${k}</span><b>${esc(x)}</b></div>`).join('')}</div>`;
   } else if (me?.role && roleRow(me.role)) {
     const r = roleRow(me.role), al = v.align || r[4]; // 非暗流涌动剧本的阵营可能与角色默认阵营不同（舞蛇人、方古）
-    id.innerHTML = hidden ? '<div class="seal">?</div><h3>身份已隐藏</h3>' : `<div class="seal" data-cs-role="${me.role}" title="点击播放角色过场动画" style="cursor:pointer">${r[3]}</div><h3>${esc(me.roleName || r[0])}</h3><p><span class="gold">${al === 'evil' ? '邪恶' : '善良'}阵营 · ${r[1]}</span><br>${r[2]}</p>${room.edition ? identityExtraHtml(v) : ''}`;
+    const tip = roomEdition().guide?.tips?.[me.role];
+    const coach = tip ? `<p class="tip coach-tip">💡 <b>新手建议</b>：${esc(tip)}</p>` : '';
+    id.innerHTML = hidden ? '<div class="seal">?</div><h3>身份已隐藏</h3>' : `<div class="seal" data-cs-role="${me.role}" title="点击播放角色过场动画" style="cursor:pointer">${r[3]}</div><h3>${esc(me.roleName || r[0])}</h3><p><span class="gold">${al === 'evil' ? '邪恶' : '善良'}阵营 · ${r[1]}</span><br>${r[2]}</p>${coach}${room.edition ? identityExtraHtml(v) : ''}`;
   } else id.innerHTML = '<div class="seal">?</div><h3>旁观视角</h3><p>可入座说书人席或等待终局揭晓。</p>';
 }
 
@@ -9719,13 +10017,51 @@ function stAnalysisHtml(a) {
     <ul class="st-notes">${a.notes.map(n => `<li>${esc(n)}</li>`).join('')}</ul></div>`;
 }
 
+function stPartBadges(c, all) {
+  const bal = c.parts?.balance;
+  const bestBal = Math.max(...all.map(x => x.parts?.balance ?? -Infinity));
+  const out = [];
+  const add = (key, good, text, title) => {
+    const v = c.parts?.[key];
+    if (v != null && (good ? v > 0.0004 : v < -0.0004)) out.push(`<em class="st-tag ${good ? 'ok' : ''}" title="${esc(title)}：${v > 0 ? '+' : ''}${v}">${text}</em>`);
+  };
+  if (bal != null && bestBal > -Infinity) {
+    const worstBal = Math.min(...all.map(x => x.parts?.balance ?? Infinity));
+    const spread = worstBal < Infinity ? bestBal - worstBal : 0;
+    if (spread > 0.004 && bestBal - bal <= 0.004) out.push('<em class="st-tag ok" title="在所有合法选项里最贴近本局目标胜率">贴近目标</em>');
+    else if (bestBal - bal >= 0.02) out.push('<em class="st-tag" title="这项会让局面明显偏离目标胜率">偏离目标</em>');
+  }
+  // 悬念与牵强度都是“0 = 不额外扣分”的相对项；零值会被服务端精简掉，所以这里与所有合法候选比较，而不是要求服务端给出正数。
+  const relative = (key, goodText, goodTitle, badText, badTitle, goodOnly = false) => {
+    const vals = all.map(x => x.parts?.[key] ?? 0);
+    const best = Math.max(...vals);
+    const worst = Math.min(...vals);
+    const spread = best - worst;
+    const v = c.parts?.[key] ?? 0;
+    if (spread > 0.004 && best - v <= 0.004) out.push(`<em class="st-tag ok" title="${esc(goodTitle)}">${goodText}</em>`);
+    else if (!goodOnly && spread > 0.004 && best - v >= 0.02) out.push(`<em class="st-tag" title="${esc(badTitle)}">${badText}</em>`);
+  };
+  relative('suspense', '保留悬念', '在合法选项里最不容易让领先方锁死局面', '容易锁死', '相比其他合法选项，这项会让领先方更接近锁定胜局');
+  relative('plausibility', '说法可信', '在合法选项里与公开信息最相容', '略显牵强', '相比其他合法选项，与公开信息相容的世界较少，玩家可能察觉不对');
+  add('natural', true, '说法自然', '顺着恶魔伪装或避开撞车身份');
+  add('natural', false, '容易穿帮', '与别人自认的身份冲突');
+  add('continuity', true, '前后一致', '静态局面下沿用同一条假答案，维持同一个虚构世界');
+  add('fatigue', false, '连续被操纵', '这名玩家此前已经多次收到假信息，再发假信息会更像针对');
+  add('mercy', true, '让TA喘口气', '这名玩家此前已经多次收到假信息，这次给真信息更像真人尺度');
+  add('redundant', false, '醉毒重叠', '目标已经醉/毒，继续选他新增效果有限');
+  add('spread', false, '操纵堆同人', '这名玩家此前已被假信息或醉毒反复影响');
+  add('rule', true, '维护威慑', '违反疯狂若总是不受罚，机制会失去意义');
+  return out.join('');
+}
+
 function stPendingHtml(p, llm) {
   const adv = p.advice;
+  const allCands = [...(p.candidates || []), ...(p.more || [])];
   const cand = c => {
     const rec = c.key === p.recommended, byLlm = adv?.key === c.key;
     const prob = c.prob != null && c.prob >= 0.005 ? `<small class="muted" title="AI 不总是选效用最高的一项，而是按这个概率抽取，避免被老玩家摸清套路">抽中 ${pct(c.prob)}</small>` : '';
     return `<label class="st-cand ${rec ? 'rec' : ''}" data-cand-text="${esc(`${c.label} ${c.tag || ''}`.toLowerCase())}"><input type="radio" name="stc" value="${esc(c.key)}" ${rec ? 'checked' : ''}>
-      <span>${esc(c.label)}</span>${c.tag ? `<em class="st-tag ${c.truthful ? 'ok' : ''}">${esc(c.tag)}</em>` : ''}${c.cover ? '<em class="st-tag ok" title="与虚构的掩护世界一致，多晚假信息前后自洽">掩护一致</em>' : ''}
+      <span>${esc(c.label)}</span>${c.tag ? `<em class="st-tag ${c.truthful ? 'ok' : ''}">${esc(c.tag)}</em>` : ''}${c.cover ? '<em class="st-tag ok" title="与虚构的掩护世界一致，多晚假信息前后自洽">掩护一致</em>' : ''}${stPartBadges(c, allCands)}
       <b>${pct(c.pGood)}</b>${prob}${rec ? '<i>⭐ AI 推荐</i>' : ''}${byLlm ? '<i>🤖 大模型</i>' : ''}</label>`;
   };
   const cands = p.candidates.map(cand).join('');
@@ -9749,6 +10085,7 @@ function stPendingHtml(p, llm) {
       <button type="button" class="mini-btn" data-st-decide="ai">⭐ 采纳 AI 建议</button>
       ${adv?.key ? '<button type="button" class="mini-btn" data-st-decide="llm">🤖 采纳大模型建议</button>' : ''}
       <button type="button" class="mini-btn" data-st-decide="auto">⏩ 本夜剩余全部采纳 AI</button>
+      <small class="muted">快捷键：Enter = 采纳 AI 建议</small>
     </div></div>`;
 }
 
@@ -9984,7 +10321,12 @@ const joinRoom = code => {
 
 if ($('genCodeBtn')) $('genCodeBtn').onclick = () => { $('customCodeInput').value = randomCode(6); };
 $('createRoomBtn').onclick = () => enterRoom(createRoom(true), r => `房间 ${r.code}（${r.seats.length}人局）创建成功！`);
+$('quickMultiBtn').onclick = async () => {
+  const r = await enterRoom(createRoom(true), x => `房间 ${x.code} 已创建，邀请链接已复制`);
+  if (r) $('copyInviteBtn')?.click();
+};
 $('soloStartBtn').onclick = async () => { if (await enterRoom(createRoom(true))) run('start', {}, '单人演练开始！'); };
+$('quickSoloBtn').onclick = () => $('soloStartBtn').click();
 $('joinRoomBtn').onclick = () => joinRoom();
 $('roomCodeInput').onkeydown = e => e.key === 'Enter' && joinRoom();
 $('createSeatCountSelect').onchange = () => !room && render();
@@ -10033,7 +10375,13 @@ $('advance').onclick = () => {
   if (!room) return;
   const mgr = room.viewer?.isHost || room.viewer?.isStoryteller;
   if (room.phase === 'lobby') return run(mgr ? 'start' : 'ready');
+  if (room.phase === 'setup') {
+    if (room.viewer?.isStoryteller) return run('st_setup', { op: 'confirm' }, '身份已发放，首夜开始');
+    return;
+  }
   if (room.phase === 'night') {
+    const pending = room.viewer?.isStoryteller ? room.storytellerView?.pending : null;
+    if (pending) return run('st_decide', { pendingId: pending.id, key: pending.recommended }, '已采纳 AI 建议');
     if (room.viewer?.wake) return run('night_wake', { targets: selected });
     // 非暗流涌动剧本可能还要选角色（洗脑师、麻脸巫婆、哲学家）。
     return run('night_action', room.edition ? { targets: selected, characters: selectedChars } : { targets: selected });
@@ -10053,6 +10401,17 @@ $('chatForm').onsubmit = e => {
   say(t);
 };
 $('quickChat').onclick = e => { const b = e.target.closest('[data-msg]'); if (b) say(b.dataset.msg); };
+
+document.addEventListener('keydown', e => {
+  if (e.key !== 'Enter' || e.ctrlKey || e.metaKey || e.altKey || e.shiftKey) return;
+  const tag = document.activeElement?.tagName;
+  if (/^(INPUT|TEXTAREA|SELECT|BUTTON|A)$/.test(tag || '') || document.activeElement?.isContentEditable) return;
+  const btn = $('stConsole')?.querySelector('[data-st-decide="ai"]');
+  if (btn && $('stConsole').offsetParent) {
+    e.preventDefault();
+    btn.click();
+  }
+});
 
 document.addEventListener('click', e => {
   const stBtn = e.target.closest('[data-st-tool],[data-st-decide],[data-st-setup-op],[data-st-mad]');

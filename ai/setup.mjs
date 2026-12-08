@@ -251,10 +251,10 @@ export function describeSetup({ roles, seatInfo, drunkAs, redHerring, bluffKeys 
  * 生成开局方案：按人数与角色强度挑配板，再按真人/AI 分布、玩家水平与身份轮换决定谁拿哪个身份。
  * seatInfo: [{ human: boolean, hist: playerHistory 记录 }]；locks: { 座位号: 角色 }（预设房间号锁定）。
  */
-export function planSetup({ seatInfo, locks = {}, config }) {
+export function planSetup({ seatInfo, locks = {}, config, targetOverride }) {
   const N = seatInfo.length;
   const cfg = normalizeStConfig(config);
-  const target = targetOf(cfg);
+  const target = targetOverride !== undefined ? targetOverride : targetOf(cfg);
   const T = target == null ? null : temperatureOf(cfg);
   const lockedRoles = Object.values(locks);
 

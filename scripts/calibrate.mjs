@@ -293,15 +293,17 @@ if (simN) {
   const cacheFile = arg('cache');
   const seed = arg('seed');
   const agents = arg('agents'); // 模拟玩家档：缺省为简单档，v2 见 simulate.mjs
-  // --modes random：只用某些风格的自对局拟合（缺省一半纯随机、一半有目标的风格）。
-  const calModes = arg('modes') ? String(arg('modes')).split(',') : null;
+  // --modes random：只用某些风格的自对局拟合。暗流涌动缺省一半纯随机、一半有目标的风格；
+  // 梦殒春宵缺省只用纯随机风格：有目标的局里说书人之后还会持续纠偏，"偏邪恶的配板"会和"之后帮邪恶的裁定"一起出现，
+  // 模型会把纠偏的效果记到配板特征上（v3 的系数因此在 13 人平衡局里把善良低估了约 16 个百分点）。
+  const calModes = arg('modes') ? String(arg('modes')).split(',') : SNV ? ['random'] : null;
   // 缓存键带上代码版本：规则、推理、模拟玩家的源码任何一处变了，都不再复用旧的自对局样本。
   // 从 simulate.mjs 出发沿 import 收集（含 core/ rules/ ai/ editions/ 下的全部模块）。
   const codeVersion = crypto.createHash('sha256').update(moduleOrder('scripts/simulate.mjs')
     .map(f => fs.readFileSync(new URL(`../${f}`, import.meta.url), 'utf8')).join('\n')).digest('hex').slice(0, 16);
   let cached = null;
   try { cached = cacheFile && JSON.parse(fs.readFileSync(cacheFile, 'utf8')); } catch {}
-  if (cached?.simN === simN && (cached.seed ?? null) === seed && (cached.agents ?? null) === (agents ?? null) && (cached.model ?? 'v2') === arg('model', 'v2') && (cached.modes ?? null) === (arg('modes') ?? null) && cached.codeVersion === codeVersion && JSON.stringify(cached.features) === JSON.stringify(FEATS)) {
+  if (cached?.simN === simN && (cached.seed ?? null) === seed && (cached.agents ?? null) === (agents ?? null) && (cached.model ?? 'v2') === arg('model', 'v2') && (cached.modes ?? null) === (calModes?.join(',') ?? null) && cached.codeVersion === codeVersion && JSON.stringify(cached.features) === JSON.stringify(FEATS)) {
     console.error(`读取自对局缓存 ${cacheFile}（${simN} 局）`);
     cached.games.forEach(([xs, y, roles, mode], g) => { pushGame(xs, y, false, 100000 + g); if (roles && mode === 'random') simSetups.push({ roles, y, g: 100000 + g }); });
   } else {
@@ -322,7 +324,7 @@ if (simN) {
       // 开局强度只用纯随机风格的局：其他风格的说书人会同时"挑偏善良的板"和"在局中帮善良"，两者混在一起会高估角色强度。
       if (res.roles && jobs[g].mode === 'random') simSetups.push({ roles: res.roles, y: res.y, g: 100000 + g });
     });
-    if (cacheFile) fs.writeFileSync(cacheFile, JSON.stringify({ simN, seed, agents, model: arg('model', 'v2'), modes: arg('modes') ?? null, codeVersion, features: FEATS, games }));
+    if (cacheFile) fs.writeFileSync(cacheFile, JSON.stringify({ simN, seed, agents, model: arg('model', 'v2'), modes: calModes?.join(',') ?? null, codeVersion, features: FEATS, games }));
   }
 }
 if (stateRows.length) {
@@ -503,12 +505,32 @@ if (SNV && simSetups.length >= 200 && !process.argv.includes('--no-setup')) {
   const cvGrouped = groupedCvBrier(rows, fitGrouped);
   console.log(`  按整局分组的 5 折交叉验证 Brier：全局 ${cvFlat?.toFixed(4)} → 分段 ${cvGrouped?.toFixed(4)}${cvGrouped != null && cvGrouped >= cvFlat ? '（没有改善，建议先不采纳分段系数）' : ''}`);
 
+  // 人数段的整体缩放：logit = 人数偏置 + κ(人数段) × Σ 角色强度。只多 3 个参数（κ 向 1 收缩），
+  // 表达"人越多、单个角色对胜负的影响越小"，比"每段每个角色一个偏离"需要的数据少得多。两步拟合：先全局强度，再固定强度拟合偏置与 κ。
+  const scaleLam = Number(arg('setup-scale-lambda', 20));
+  const scoreWith = (wv, r) => keys.reduce((a, role, j) => a + (r.roles.includes(role) ? wv[sizes.length + j] : 0), 0);
+  const scaledRows = (wv, list) => list.map(r => ({ ...r, x: [...sizes.map(n => (n === r.roles.length ? 1 : 0)), ...groups.map(name => (snvSetupGroupOf(r.roles.length) === name ? scoreWith(wv, r) : 0))] }));
+  const fitScale = (wv, train) => fit(scaledRows(wv, train), sizes.length + groups.length, {
+    prior: [...sizes.map(() => 0), ...groups.map(() => 1)],
+    lambda: [...sizes.map(() => 1e-3), ...groups.map(() => scaleLam)]
+  });
+  const cvScaled = groupedCvBrier(rows, train => {
+    const wf = fitFlat(train);
+    const ws = fitScale(wf, train);
+    return r => predict(scaledRows(wf, [r])[0], ws);
+  });
+  console.log(`  人数段整体缩放（κ 向 1 收缩 λ=${scaleLam}）：交叉验证 Brier ${cvScaled?.toFixed(4)}${cvScaled != null && cvScaled >= cvFlat ? '（没有改善）' : ''}`);
+
   const w = fitFlat(rows);
   console.log('  全局拟合：');
   report(rows, w);
   const wg = fitGrouped(rows);
+  const wsAll = fitScale(w, rows);
+  const scale = Object.fromEntries(groups.map((name, gi) => [name, r2(wsAll[sizes.length + gi])]));
   // 分段只有在交叉验证真的更好时才采纳；否则强度与人数偏置取全局模型，避免把噪声当成"某人数下某角色特别强"。
-  const adoptGrouped = cvGrouped != null && cvGrouped < cvFlat;
+  const best = Math.min(cvFlat ?? Infinity, cvGrouped ?? Infinity, cvScaled ?? Infinity);
+  const adoptGrouped = cvGrouped != null && cvGrouped === best && cvGrouped < cvFlat;
+  const adoptScaled = !adoptGrouped && cvScaled != null && cvScaled === best && cvScaled < cvFlat;
   const wc = adoptGrouped ? wg : w;
   const strength = Object.fromEntries(keys.map((r, j) => [r, r2(wc[sizes.length + j])]));
   const groupedBySize = Object.fromEntries(groups.map((name, gi) => [name, Object.fromEntries(keys.map((r, j) => {
@@ -517,14 +539,17 @@ if (SNV && simSetups.length >= 200 && !process.argv.includes('--no-setup')) {
     return [r, r2(global + dev)];
   }))]));
   const bySize = adoptGrouped ? groupedBySize : Object.fromEntries(groups.map(name => [name, {}]));
-  const bias = Object.fromEntries(sizes.map((n, j) => [n, r2(wc[j])]));
+  const bias = Object.fromEntries(sizes.map((n, j) => [n, r2(adoptScaled ? wsAll[j] : wc[j])]));
   keys.forEach((r, j) => console.log(`  ${r.padEnd(14)} 先验 ${SNV_ROLE_PRIOR[r].toFixed(2)} → 全局 ${strength[r].toFixed(2)}｜分段 ${groups.map(gname => groupedBySize[gname][r].toFixed(2)).join(' / ')}（出场 ${simSetups.filter(g => g.roles.includes(r)).length} 局）`));
-  console.log(`  人数偏置：${JSON.stringify(bias)}${adoptGrouped ? '' : '（按交叉验证采用全局模型）'}`);
+  console.log(`  人数段缩放 κ：${JSON.stringify(scale)}${adoptScaled ? '（按交叉验证采用）' : '（未采纳）'}`);
+  console.log(`  人数偏置：${JSON.stringify(bias)}${adoptGrouped ? '（分段模型）' : adoptScaled ? '（缩放模型）' : '（按交叉验证采用全局模型）'}`);
   console.log('  export const SNV_ROLE_STRENGTH_BY_SIZE = ' + JSON.stringify(bySize, null, 2).replace(/"([^"]+)":/g, '$1:') + ';');
+  console.log(`  export const SNV_SETUP_SCALE = ${JSON.stringify(adoptScaled ? scale : Object.fromEntries(groups.map(name => [name, 1])))};`);
   suggestions.snvRoleStrength = strength;
   suggestions.snvRoleStrengthBySize = bySize;
   suggestions.snvSetupBias = bias;
-  suggestions.snvSetupCv = { flat: cvFlat, grouped: cvGrouped, setupLambda: lam, setupGroupLambda: groupLam, adopted: adoptGrouped ? 'grouped' : 'flat' };
+  suggestions.snvSetupScale = adoptScaled ? scale : Object.fromEntries(groups.map(name => [name, 1]));
+  suggestions.snvSetupCv = { flat: cvFlat, grouped: cvGrouped, scaled: cvScaled, scale, setupLambda: lam, setupGroupLambda: groupLam, setupScaleLambda: scaleLam, adopted: adoptGrouped ? 'grouped' : adoptScaled ? 'scaled' : 'flat' };
 }
 
 // ── 3. 真实对局统计与玩家评价 ──

@@ -5,8 +5,9 @@
 //   node scripts/golden.mjs record [--force]                # 录制全部场景；已有录制时必须加 --force 才覆盖
 //   node scripts/golden.mjs diff <场景> [--base 提交]        # 在 git worktree 里取出基准版本，打印第一个分歧步骤的字段差异
 //   node scripts/golden.mjs trace <场景> [--from n] [--to n] [--viewer token] [--out 目录]
+//   以上命令加 --edition snv：梦殒春宵的场景（scripts/lib/golden-snv.mjs）与录制文件 test/golden/snv-v1.json
 //
-// 场景与驱动在 scripts/lib/golden-driver.mjs；check / record 按 CPU 核数开 worker 并行。
+// 场景与驱动在 scripts/lib/golden-driver.mjs（暗流涌动）与 scripts/lib/golden-snv.mjs（梦殒春宵）；check / record 按 CPU 核数开 worker 并行。
 
 import fs from 'node:fs';
 import os from 'node:os';
@@ -15,10 +16,16 @@ import { execFileSync } from 'node:child_process';
 import { Worker } from 'node:worker_threads';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { SCENARIOS, runScenario, computeBaselines, esmApi, makeCanon } from './lib/golden-driver.mjs';
+import { SNV_SCENARIOS, runSnvScenario } from './lib/golden-snv.mjs';
 import { staleOutputs } from './build.mjs';
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 export const GOLDEN_FILE = path.join(ROOT, 'test', 'golden', 'tb-v1.json');
+/** 梦殒春宵的录制（scripts/lib/golden-snv.mjs 的场景）：node scripts/golden.mjs <命令> --edition snv。 */
+export const SNV_GOLDEN_FILE = path.join(ROOT, 'test', 'golden', 'snv-v1.json');
+const ALL_SCENARIOS = [...SCENARIOS, ...SNV_SCENARIOS];
+const scenarioById = id => ALL_SCENARIOS.find(s => s.id === id);
+const runnerOf = sc => (sc.edition === 'snv' ? runSnvScenario : runScenario);
 const HTML = path.join(ROOT, 'index.html');
 
 export function loadGolden(file = GOLDEN_FILE) {
@@ -64,7 +71,7 @@ export async function checkAll({ only = null, mode = 'esm', file = GOLDEN_FILE }
   const recs = golden.scenarios.filter(s => !only || only.includes(s.id));
   if (only) for (const id of only) if (!recs.some(r => r.id === id)) throw new Error(`录制文件里没有场景 ${id}`);
   const t0 = Date.now();
-  const runs = await runMany(recs.map(r => r.id).filter(id => SCENARIOS.some(s => s.id === id)), { baselines: golden.setupBaselines, mode });
+  const runs = await runMany(recs.map(r => r.id).filter(id => scenarioById(id)), { baselines: golden.setupBaselines, mode });
   const results = recs.map(rec => {
     const run = runs.get(rec.id);
     if (!run) return { id: rec.id, diff: { kind: 'missing', error: '场景定义已不存在' }, problems: [] };
@@ -84,10 +91,10 @@ function gitInfo() {
 }
 
 /** 录制文件：头部一行，之后每个场景一行，重录时 diff 能看出哪些场景变了。 */
-function writeGolden(file, { baselines, coverage, scenarios }) {
+function writeGolden(file, { edition = 'tb', baselines, coverage, scenarios }) {
   const head = {
     version: 2,
-    edition: 'tb',
+    edition,
     note: '由 scripts/golden.mjs record 生成，请勿手改。每个场景的 digests 是逐步摘要；编号已换成序号，time 字段不计。',
     provenance: { node: process.version, v8: process.versions.v8, ...gitInfo(), recordedAt: new Date().toISOString() },
     setupBaselines: baselines,
@@ -124,6 +131,9 @@ async function main() {
     return i === -1 ? d : rest[i + 1];
   };
   const flag = k => rest.includes(`--${k}`);
+  const edition = arg('edition', 'tb');
+  const LIST = edition === 'snv' ? SNV_SCENARIOS : SCENARIOS;
+  const FILE = edition === 'snv' ? SNV_GOLDEN_FILE : GOLDEN_FILE;
 
   if (cmd === 'check') {
     const mode = flag('bundle') ? 'bundle' : 'esm';
@@ -132,7 +142,7 @@ async function main() {
       if (stale.length) throw new Error(`单文件版与源文件不一致（${stale.join('、')}），请先 npm run build`);
     }
     const only = arg('only') ? arg('only').split(',') : null;
-    const { results, ms } = await checkAll({ only, mode, file: arg('file', GOLDEN_FILE) });
+    const { results, ms } = await checkAll({ only, mode, file: arg('file', FILE) });
     let bad = 0;
     for (const r of results) {
       const fail = r.diff || r.problems.length;
@@ -143,15 +153,16 @@ async function main() {
     if (bad) console.log('定位：node scripts/golden.mjs diff <场景>（与录制时的提交对比第一个分歧步骤）');
     process.exitCode = bad ? 1 : 0;
   } else if (cmd === 'record') {
-    const file = arg('out', GOLDEN_FILE);
+    const file = arg('out', FILE);
     const old = fs.existsSync(file) ? loadGolden(file) : null;
-    const baselines = computeBaselines(esmApi);
+    // 梦殒春宵的开局强度基线由剧本内部的固定种子算出，不需要钉在录制文件里。
+    const baselines = edition === 'snv' ? {} : computeBaselines(esmApi);
     const t0 = Date.now();
-    const runs = await runMany(SCENARIOS.map(s => s.id), { baselines });
+    const runs = await runMany(LIST.map(s => s.id), { baselines });
     const coverage = {};
     const scenarios = [];
     const problems = [];
-    for (const sc of SCENARIOS) {
+    for (const sc of LIST) {
       const run = runs.get(sc.id);
       if (run.error) throw new Error(`${sc.id} 运行出错：${run.error}`);
       problems.push(...runProblems(run).map(p => `${sc.id} ${p}`));
@@ -172,26 +183,30 @@ async function main() {
       process.exitCode = changed.length ? 1 : 0;
       return;
     }
-    writeGolden(file, { baselines, coverage: sorted, scenarios });
+    writeGolden(file, { edition, baselines, coverage: sorted, scenarios });
     console.log('覆盖（全部场景合计）：');
     for (const [k, n] of Object.entries(sorted)) console.log(`  ${k.padEnd(28)} ${n}`);
     console.log(`已录制 ${scenarios.length} 个场景（${scenarios.reduce((a, s) => a + s.digests.length, 0)} 步），用时 ${((Date.now() - t0) / 1000).toFixed(1)} 秒 → ${path.relative(ROOT, file)}`);
   } else if (cmd === 'diff') {
     const id = rest[0];
-    const golden = loadGolden();
+    const golden = loadGolden(FILE);
     const base = arg('base', golden.provenance?.commit);
     if (!base) throw new Error('录制文件里没有提交号，请用 --base 指定');
-    const sc = SCENARIOS.find(s => s.id === id);
+    const sc = LIST.find(s => s.id === id);
     if (!sc) throw new Error(`没有场景 ${id}`);
     const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'mt-golden-base-'));
     execFileSync('git', ['worktree', 'add', '--detach', tmp, base], { cwd: ROOT, stdio: 'ignore' });
     try {
-      const baseDriver = await import(pathToFileURL(path.join(tmp, 'scripts', 'lib', 'golden-driver.mjs')).href);
+      const tbDriver = await import(pathToFileURL(path.join(tmp, 'scripts', 'lib', 'golden-driver.mjs')).href);
+      const baseDriver = edition === 'snv'
+        ? { ...(await import(pathToFileURL(path.join(tmp, 'scripts', 'lib', 'golden-snv.mjs')).href)), esmApi: tbDriver.esmApi }
+        : tbDriver;
+      if (edition === 'snv') { baseDriver.SCENARIOS = baseDriver.SNV_SCENARIOS; baseDriver.runScenario = baseDriver.runSnvScenario; }
       const baseSc = baseDriver.SCENARIOS.find(s => s.id === id);
       if (!baseSc) throw new Error(`基准版本里没有场景 ${id}`);
       const baselines = golden.setupBaselines;
       const a = await baseDriver.runScenario(baseSc, { api: baseDriver.esmApi, baselines });
-      const b = await runScenario(sc, { api: esmApi, baselines });
+      const b = await runnerOf(sc)(sc, { api: esmApi, baselines });
       const k = a.digests.findIndex((d, i) => d !== b.digests[i]);
       if (k === -1 && a.digests.length === b.digests.length) {
         console.log(`${id}：与 ${base.slice(0, 8)} 逐步一致`);
@@ -204,7 +219,7 @@ async function main() {
         return got;
       };
       const va = await grab(baseDriver, baseSc);
-      const vb = await grab({ runScenario, esmApi }, sc);
+      const vb = await grab({ runScenario: runnerOf(sc), esmApi }, sc);
       console.log(`${id}：第 ${at} 步开始不同（基准 ${base.slice(0, 8)} → 当前工作区）`);
       console.log(`  基准：${JSON.stringify(va?.label)} ${va?.ok ? 'ok' : `✗ ${va?.err}`}`);
       console.log(`  当前：${JSON.stringify(vb?.label)} ${vb?.ok ? 'ok' : `✗ ${vb?.err}`}`);
@@ -214,7 +229,7 @@ async function main() {
     }
   } else if (cmd === 'trace') {
     const id = rest[0];
-    const sc = SCENARIOS.find(s => s.id === id);
+    const sc = LIST.find(s => s.id === id);
     if (!sc) throw new Error(`没有场景 ${id}`);
     const from = Number(arg('from', 0));
     const to = Number(arg('to', Infinity));
@@ -224,8 +239,8 @@ async function main() {
     const file = path.join(dir, `${id}.jsonl`);
     const canon = makeCanon();
     const lines = [];
-    await runScenario(sc, {
-      baselines: loadGolden().setupBaselines,
+    await runnerOf(sc)(sc, {
+      baselines: loadGolden(FILE).setupBaselines,
       onStep: ({ index, label, ok, err, views }) => {
         if (index < from || index > to) return;
         const v = viewer ? { [viewer]: views.get(viewer) } : Object.fromEntries(views);

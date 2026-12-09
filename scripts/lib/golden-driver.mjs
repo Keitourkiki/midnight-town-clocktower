@@ -46,7 +46,7 @@ export function makeCanon(ignore = IGNORED_PATHS) {
 // ───────────────────────── 两种被测对象：源模块 / 打包后的单文件脚本 ─────────────────────────
 
 const API_NAMES = [
-  'createRoomState', 'applyAction', 'sanitizeRoomForViewer', 'buildGameRecord', 'applyAdvisorResult', 'releaseDawn', 'runTimers', 'nextTimerAt', 'ensureRoomFields',
+  'createRoomState', 'applyAction', 'sanitizeRoomForViewer', 'buildGameRecord', 'applyAdvisorResult', 'applyLlmTaskResult', 'hasAbility', 'releaseDawn', 'runTimers', 'nextTimerAt', 'ensureRoomFields',
   'publicDemonBelief', 'setupScale', 'getSetupBaselines', 'pinSetupBaselines', 'ROLES', 'ROLE_GROUPS', 'roleAlign',
   'setRandomStreams', 'setRandomSource', 'setClock', 'seededRandom',
   'ensureCloudKeys', 'createCloudSnapshot', 'decodeCloudSnapshotForViewer'

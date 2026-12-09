@@ -3,11 +3,11 @@
  "edition": "tb",
  "note": "由 scripts/golden.mjs record 生成，请勿手改。每个场景的 digests 是逐步摘要；编号已换成序号，time 字段不计。",
  "provenance": {
-  "node": "v24.22.3",
-  "v8": "13.6.233.17-node.63",
-  "commit": "1a7406219b161590b71646fa80c204887be6ae91",
-  "dirty": true,
-  "recordedAt": "2026-12-08T10:33:31.719Z"
+  "node": "v26.13.0",
+  "v8": "14.6.202.34-node.40",
+  "commit": "09d7afbbec3b27a73fc9f41f984bf8666a0433e6",
+  "dirty": false,
+  "recordedAt": "2026-12-09T14:48:29.539Z"
  },
  "setupBaselines": {
   "5": {

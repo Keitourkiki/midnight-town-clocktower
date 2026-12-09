@@ -18,7 +18,7 @@ export { historyKey, scrubNames, buildGameRecord, submitFeedbackState } from './
 export { buildGameReview } from './rules/review.mjs';
 export { startGameState, storytellerSetupState } from './rules/setup.mjs';
 export { submitNightActionState, submitWakeChoiceState, releaseDawn, nextTimerAt, runTimers, WAKE_MS, nightChoiceFor, isRichChoice } from './rules/night.mjs';
-export { applyAdvisorResult } from './rules/decision.mjs';
+export { applyAdvisorResult, applyLlmTaskResult, llmTasksOf } from './rules/decision.mjs';
 export {
   setStorytellerConfigState, storytellerDecideState, storytellerAutoState, storytellerToolState
 } from './rules/st-tools.mjs';

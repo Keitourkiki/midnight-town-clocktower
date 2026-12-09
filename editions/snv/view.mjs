@@ -13,7 +13,9 @@ export function snvDayAbilitiesFor(room, i) {
   const out = [];
   if (role === 'savant' && s.savantDay !== room.day) out.push({ key: 'savant', label: '📜 拜访说书人（博学者：一真一假两条信息）' });
   if (role === 'artist' && !abilityUsed(room, i, 'artist')) {
-    out.push({ key: 'artist', label: '🎨 向说书人提问（艺术家：每局一次）', kinds: Object.keys(STATEMENT_KINDS), free: Boolean(room.storyteller || room.advisor) });
+    // free：自由提问由谁理解（storyteller 真人说书人判断；llm 大模型先翻译成结构化问题，翻译不了不消耗能力）。
+    const waiting = (room.llmTasks || []).some(t => t.seat === i && t.kind === 'artist');
+    out.push({ key: 'artist', label: '🎨 向说书人提问（艺术家：每局一次）', kinds: Object.keys(STATEMENT_KINDS), free: room.storyteller ? 'storyteller' : room.advisor ? 'llm' : false, ...(waiting ? { waiting: true } : {}) });
   }
   if (role === 'juggler' && (s.abilityFrom || 1) === room.day && !s.juggle) out.push({ key: 'juggler', label: '🤹 公开猜测角色（杂耍艺人：最多 5 个）', max: 5 });
   return out;

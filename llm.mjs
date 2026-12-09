@@ -9,7 +9,8 @@
 
 import { roleName, isPoisoned } from './core.mjs';
 import { KNOWLEDGE } from './knowledge.mjs';
-import { getTrueRoleDisplayName, scrubNames, redHerringSeat } from './engine.mjs';
+import { getTrueRoleDisplayName, scrubNames, redHerringSeat, alignOf, isHealthy, scriptRoles } from './engine.mjs';
+import { normalizeStatement, statementText } from './rules/statements.mjs';
 
 export const LLM_PRESETS = {
   deepseek: { baseUrl: 'https://api.deepseek.com/v1', model: 'deepseek-chat' },
@@ -136,6 +137,7 @@ function stripNames(text, room) {
 }
 
 function grimoireText(room) {
+  if (room.edition === 'snv') return snvGrimoireText(room);
   const seats = room.seats.map((s, i) => {
     const flags = [s.occupantType === 'human' ? '真人' : 'AI', s.alive ? '存活' : '死亡'];
     if (isPoisoned(room, i)) flags.push('中毒');
@@ -189,7 +191,7 @@ export function buildDecisionMessages(room, pending, { decide = false, analysis 
     odds && c.key === pending.recommended ? '统计模型推荐' : ''
   ].filter(Boolean).join(' | ')).join('\n');
   const system = [
-    '你是桌游《血染钟楼·暗流涌动》的资深说书人顾问，熟悉官方规则与社区说书技巧。',
+    `你是桌游《血染钟楼·${room.edition === 'snv' ? '梦殒春宵' : '暗流涌动'}》的资深说书人顾问，熟悉官方规则与社区说书技巧。`,
     '你只能从给出的候选里选一个，并用 JSON 回答：{"key": "候选的 key", "reason": "不超过 60 字的中文理由"}。不要输出其他内容。',
     ...(KNOWLEDGE.llmGuidelines || []).map((g, i) => `${i + 1}. ${g}`)
   ].join('\n');
@@ -246,4 +248,96 @@ export function buildSummaryMessages(room) {
     { role: 'system', content: '你是《血染钟楼》的说书人。对局刚刚结束，所有身份已经公开。请用不超过 300 字的中文，像讲故事一样复盘这局的关键转折与高光，用"几号"称呼玩家，结尾一句点评双方。只输出正文。' },
     { role: 'user', content: stripNames(`结果：${room.winner}\n## 全员身份\n${roster}\n## 时间线\n${timeline}`, room) }
   ];
+}
+
+// ───────────────────────── 梦殒春宵：白天私下请求的大模型任务 ─────────────────────────
+// 艺术家的自由提问 → 翻译成一条结构化陈述（只翻译，不回答；真假由规则引擎按魔典求值）。
+// 博学者 → 提几条候选陈述（真假都要有）；规则引擎校验、组合成"一真一假"，统计模型照常打分。
+// 两者的输出都按 rules/statements.mjs 校验，不合法、超时或预算用尽时由引擎退回模板。
+
+function snvGrimoireText(room) {
+  const seats = room.seats.map((s, i) => {
+    const flags = [s.occupantType === 'human' ? '真人' : 'AI', s.alive ? '存活' : '死亡', alignOf(room, i) === 'evil' ? '邪恶' : '善良'];
+    if (!isHealthy(room, i)) flags.push('醉/毒');
+    return `${i + 1}号 ${roleName(s.role)}（${flags.join('·')}）`;
+  });
+  return [`${room.seats.length} 人局，第 ${room.day} ${room.phase === 'night' ? '夜' : '天'}。`, ...seats].join('\n');
+}
+
+/** 玩家原话里的昵称换成座位号（艺术家可能直接写"小明是恶魔吗"），说书人的昵称换成"说书人"。 */
+function seatifyNames(text, room) {
+  let t = String(text);
+  const names = room.seats.map((s, i) => [s.name, `${i + 1}号`]).filter(([n]) => n && n.length >= 2);
+  for (const [n, seat] of names.sort((a, b) => b[0].length - a[0].length)) t = t.split(n).join(seat);
+  const st = room.storyteller?.name;
+  if (st && st.length >= 2) t = t.split(st).join('说书人');
+  return t;
+}
+
+const STATEMENT_GUIDE = [
+  '陈述的写法（JSON；"k" 是种类；座位号从 1 开始；角色写中文名）：',
+  '{"k":"role_is","seat":3,"role":"女巫"}  3号的角色是女巫',
+  '{"k":"align_is","seat":3,"align":"evil"}  3号是邪恶阵营（align：good 善良 / evil 邪恶）',
+  '{"k":"team_is","seat":3,"team":"minion"}  3号是爪牙（team：townsfolk 镇民 / outsider 外来者 / minion 爪牙 / demon 恶魔）',
+  '{"k":"same_align","a":2,"b":5}  2号与5号是同一阵营',
+  '{"k":"role_in_play","role":"女巫"}  女巫在场',
+  '{"k":"demon_is_role","role":"涡流"}  恶魔是涡流',
+  '{"k":"demon_among","seats":[1,4,6]}  恶魔在 1号、4号、6号之中',
+  '{"k":"evil_count_among","seats":[1,4,6],"n":1}  1号、4号、6号之中恰有 1 名邪恶玩家',
+  '{"k":"outsider_count","n":2}  场上恰有 2 名外来者',
+  '{"k":"evil_neighbors","seat":3,"n":1}  3号的存活邻座里恰有 1 名邪恶玩家',
+  '{"k":"dead_evil_count","n":0}  死亡的玩家里恰有 0 名邪恶玩家',
+  '{"k":"minion_next_to_demon"}  有爪牙与恶魔相邻而坐'
+].join('\n');
+
+const scriptRoleNames = room => Object.keys(scriptRoles(room)).map(roleName).join('、');
+
+/** 大模型任务的提示词（只发座位号，不发昵称）。 */
+export function buildLlmTaskMessages(room, task) {
+  const N = room.seats.length;
+  if (task.kind === 'artist') {
+    const system = [
+      '你是桌游《血染钟楼·梦殒春宵》的说书人助手。艺术家私下问了说书人一个是非问题。',
+      '你只负责把问题翻译成一条等价的结构化陈述（问题 = "这条陈述为真吗？"），不要回答问题，也不要考虑它是真是假。',
+      '问题不是是非问题、问的是将来或别人的想法、需要多条陈述组合、或者没有完全等价的陈述时，返回 {"statement": null}，不要勉强近似。',
+      '只输出 JSON：{"statement": 陈述或 null}。',
+      STATEMENT_GUIDE
+    ].join('\n');
+    const user = [`本局 ${N} 人（座位 1–${N} 号）。剧本角色：${scriptRoleNames(room)}。`, `提问者：${task.seat + 1}号。`, `问题：${seatifyNames(task.text, room)}`].join('\n');
+    return [{ role: 'system', content: system }, { role: 'user', content: stripNames(user, room) }];
+  }
+  const shown = (task.decision?.candidates || []).slice(0, 4).map(c => `- ${c.label}`).join('\n');
+  const system = [
+    '你是桌游《血染钟楼·梦殒春宵》的资深说书人。博学者今天来拜访你，说书人要给他两条信息（健康时一真一假）。',
+    '请提出 4–6 条候选陈述，真陈述和假陈述大约各一半；要求玩家能理解、能拿去和别人的信息核对、与当前局面有关、有讨论价值。',
+    '组合成两条、判断真假与是否合法由规则引擎完成，你只需提出陈述。只输出 JSON：{"statements": [陈述, ...]}。',
+    STATEMENT_GUIDE
+  ].join('\n');
+  const user = [
+    '## 魔典（只有你和说书人知道）',
+    snvGrimoireText(room),
+    `剧本角色：${scriptRoleNames(room)}`,
+    '## 已发出的信息与公开事件',
+    ledgerText(room),
+    `## 本次：${task.seat + 1}号博学者`,
+    shown ? `规则引擎已经随机组合的几组（可参考，不必重复）：\n${shown}` : ''
+  ].filter(Boolean).join('\n');
+  return [{ role: 'system', content: system }, { role: 'user', content: stripNames(user, room) }];
+}
+
+/** 解析并校验大模型任务的回复；不合法时抛错（由引擎退回模板）。 */
+export function parseLlmTask(text, room, task) {
+  const m = String(text || '').match(/\{[\s\S]*\}/);
+  if (!m) throw new Error('大模型没有返回 JSON');
+  const obj = JSON.parse(m[0]);
+  if (task.kind === 'artist') {
+    if (obj.statement == null) throw new Error('大模型认为这个问题没有等价的结构化陈述');
+    const statement = normalizeStatement(room, obj.statement, { oneBased: true });
+    if (!statement) throw new Error(`大模型返回的陈述不合法：${JSON.stringify(obj.statement).slice(0, 120)}`);
+    return { result: { statement }, note: statementText(statement) };
+  }
+  const list = Array.isArray(obj.statements) ? obj.statements.slice(0, 10) : [];
+  const statements = list.map(x => normalizeStatement(room, x, { oneBased: true })).filter(Boolean).slice(0, 6);
+  if (!statements.length) throw new Error('大模型提议的陈述都不合法');
+  return { result: { statements } };
 }

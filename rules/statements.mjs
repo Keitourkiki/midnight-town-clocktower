@@ -4,7 +4,7 @@
 //
 // 求值用的是"魔典真相"：角色、阵营、生死都按当前状态；"恶魔"指当前存活的恶魔（可能有多个）。
 
-import { roleName, roleTeam } from './registry.mjs';
+import { roleName, roleTeam, scriptRoles } from './registry.mjs';
 import { alignOf, livingNeighbors } from './seats.mjs';
 
 const TEAM_NAME = { townsfolk: '镇民', outsider: '外来者', minion: '爪牙', demon: '恶魔' };
@@ -69,6 +69,82 @@ export const STATEMENT_KINDS = {
 export function statementText(s) {
   const k = STATEMENT_KINDS[s?.k];
   return k ? k.text(s) : String(s?.text || '（无法识别的陈述）');
+}
+
+/**
+ * 校验并规范化一条来自外部（大模型、客户端）的陈述：种类已知、座位在范围内、角色属于本剧本、数字在合理范围。
+ * oneBased：座位号按 1 开始（大模型的写法）；角色可以写键名或中文名，阵营、类别也接受中文。不合法时返回 null。
+ */
+export function normalizeStatement(room, raw, { oneBased = false } = {}) {
+  if (!raw || typeof raw !== 'object' || !STATEMENT_KINDS[raw.k]) return null;
+  const N = room.seats.length;
+  const script = scriptRoles(room);
+  const intIn = (v, lo, hi) => {
+    const n = typeof v === 'string' && v.trim() !== '' ? Number(v) : v;
+    return Number.isInteger(n) && n >= lo && n <= hi ? n : null;
+  };
+  const seatOf = v => {
+    const n = intIn(v, oneBased ? 1 : 0, oneBased ? N : N - 1);
+    return n == null ? null : n - (oneBased ? 1 : 0);
+  };
+  const roleOf = v => {
+    const s = String(v ?? '').trim().replace(/[【】]/g, '');
+    if (script[s]) return s;
+    return Object.keys(script).find(r => roleName(r) === s) ?? null;
+  };
+  const alignOfText = v => ({ good: 'good', evil: 'evil', 善良: 'good', 邪恶: 'evil' })[String(v ?? '').trim()] ?? null;
+  const teamOf = v => {
+    const s = String(v ?? '').trim();
+    return TEAM_NAME[s] ? s : Object.keys(TEAM_NAME).find(t => TEAM_NAME[t] === s) ?? null;
+  };
+  const seatList = v => {
+    if (!Array.isArray(v) || !v.length || v.length > N) return null;
+    const xs = v.map(seatOf);
+    return xs.some(x => x == null) || new Set(xs).size !== xs.length ? null : xs.sort((a, b) => a - b);
+  };
+  const k = raw.k;
+  if (k === 'role_is') {
+    const seat = seatOf(raw.seat), role = roleOf(raw.role);
+    return seat == null || !role ? null : { k, seat, role };
+  }
+  if (k === 'align_is') {
+    const seat = seatOf(raw.seat), align = alignOfText(raw.align);
+    return seat == null || !align ? null : { k, seat, align };
+  }
+  if (k === 'team_is') {
+    const seat = seatOf(raw.seat), team = teamOf(raw.team);
+    return seat == null || !team ? null : { k, seat, team };
+  }
+  if (k === 'same_align') {
+    const a = seatOf(raw.a), b = seatOf(raw.b);
+    return a == null || b == null || a === b ? null : { k, a: Math.min(a, b), b: Math.max(a, b) };
+  }
+  if (k === 'role_in_play') {
+    const role = roleOf(raw.role);
+    return role ? { k, role } : null;
+  }
+  if (k === 'demon_is_role') {
+    const role = roleOf(raw.role);
+    return role && roleTeam(role) === 'demon' ? { k, role } : null;
+  }
+  if (k === 'demon_among') {
+    const seats = seatList(raw.seats);
+    return seats ? { k, seats } : null;
+  }
+  if (k === 'evil_count_among') {
+    const seats = seatList(raw.seats);
+    const n = seats ? intIn(raw.n, 0, seats.length) : null;
+    return seats && n != null ? { k, seats, n } : null;
+  }
+  if (k === 'outsider_count' || k === 'dead_evil_count') {
+    const n = intIn(raw.n, 0, N);
+    return n == null ? null : { k, n };
+  }
+  if (k === 'evil_neighbors') {
+    const seat = seatOf(raw.seat), n = intIn(raw.n, 0, 2);
+    return seat == null || n == null ? null : { k, seat, n };
+  }
+  return { k };
 }
 
 /** 陈述在当前魔典上是否为真；无法识别时返回 null。 */

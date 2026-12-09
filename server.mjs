@@ -9,12 +9,12 @@ import os from 'node:os';
 import crypto from 'node:crypto';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import {
-  randomCode, secureCode, createRoomState, applyAction, sanitizeRoomForViewer, buildGameRecord, applyAdvisorResult, ensureRoomFields, nextTimerAt, runTimers, addLog
+  randomCode, secureCode, createRoomState, applyAction, sanitizeRoomForViewer, buildGameRecord, applyAdvisorResult, applyLlmTaskResult, llmTasksOf, ensureRoomFields, nextTimerAt, runTimers, addLog
 } from './engine.mjs';
 import { clockNow } from './core.mjs';
 import { analyzeRoom } from './storyteller.mjs';
 import { createCloudSnapshot, MqttRoomBus, ensureCloudKeys, openCommand, cloudTopics } from './cloud.mjs';
-import { LlmClient, LLM_PRESETS, llmConfigFromEnv, publicLlmInfo, buildDecisionMessages, parseDecision, buildNarrationMessages, buildSummaryMessages } from './llm.mjs';
+import { LlmClient, LLM_PRESETS, llmConfigFromEnv, publicLlmInfo, buildDecisionMessages, parseDecision, buildNarrationMessages, buildSummaryMessages, buildLlmTaskMessages, parseLlmTask } from './llm.mjs';
 import { readRecordLines, joinRecords, summarizeGames } from './records.mjs';
 
 const ROOT = path.dirname(fileURLToPath(import.meta.url));
@@ -388,7 +388,33 @@ export async function createAppServer(options = {}) {
   }
 
   // ── 大模型 ──
+  // 梦殒春宵白天私下请求的大模型任务（艺术家翻译、博学者提议）：时限是任务的 deadline，超时、出错、预算用尽都退回模板。
+  function llmTaskTick(room) {
+    for (const task of llmTasksOf(room)) {
+      if (inflight.has(task.id)) continue;
+      const left = task.deadline - Date.now();
+      if (left <= 200) continue; // 引擎的定时器会在 deadline 退回模板
+      if (room.advisor !== 'llm' || !llmAllowed(room)) {
+        const before = { phase: room.phase, day: room.day };
+        if (applyLlmTaskResult(room, { id: task.id, error: '大模型当前不可用' })) afterChange(room, before);
+        continue;
+      }
+      inflight.add(task.id);
+      Promise.resolve()
+        .then(() => llmCall(buildLlmTaskMessages(room, task), { json: true, maxTokens: 400, temperature: 0.2, timeoutMs: Math.min(cfg.llm.timeoutMs, left) }))
+        .then(text => parseLlmTask(text, room, task))
+        .then(r => r, e => ({ error: e.message }))
+        .then(r => {
+          inflight.delete(task.id);
+          if (r.error) log(`  ⚠ 大模型任务失败（房间 ${room.code}，${task.kind}）：${r.error}`);
+          const before = { phase: room.phase, day: room.day };
+          if (applyLlmTaskResult(room, { id: task.id, result: r.result, error: r.error })) afterChange(room, before);
+        });
+    }
+  }
+
   function llmTick(room) {
+    if (llm) llmTaskTick(room);
     const p = room.stPending;
     if (!llm || !p || p.advice || inflight.has(p.id)) return;
     const decide = p.awaiting === 'advisor';
@@ -407,7 +433,9 @@ export async function createAppServer(options = {}) {
     inflight.add(p.id);
     const t0 = Date.now();
     const messages = buildDecisionMessages(room, p, { decide, analysis: analyzeRoom(room) });
-    llmCall(messages, { json: true, maxTokens: 200, temperature: 0.3 })
+    // 白天的私下回复有固定的回复时刻（readyAt）：大模型的时限不超过它，迟到的建议由引擎按统计推荐处理。
+    const timeoutMs = decide && p.readyAt != null ? Math.max(200, Math.min(cfg.llm.timeoutMs, p.readyAt - Date.now())) : cfg.llm.timeoutMs;
+    llmCall(messages, { json: true, maxTokens: 200, temperature: 0.3, timeoutMs })
       .then(text => parseDecision(text, p, { decide }))
       .then(r => r, e => ({ error: e.message }))
       .then(r => {

@@ -286,8 +286,9 @@ export function resolveBotWake(room) {
 /** 下一个到点要处理的时刻（夜晚最短时长、唤醒超时）；没有时为 null。服务端与浏览器房主据此设定时器。 */
 export function nextTimerAt(room) {
   const n = room.night;
+  const p = room.stPending;
   const at = [
-    room.stPending?.awaiting === 'timer' ? room.stPending.readyAt : null,
+    p?.readyAt != null && (p.awaiting === 'timer' || p.awaiting === 'advisor') ? p.readyAt : null,
     n?.wake ? n.wake.deadline : null,
     n?.awaitDawn ? n.holdUntil || 0 : null,
     editionOf(room).timerAt?.(room) ?? null
@@ -302,9 +303,11 @@ export function runTimers(room) {
     return true;
   }
   // AI 说书人回复白天的私下请求（博学者、艺术家……）：统一延迟 4–8 秒，避免从回复快慢推断说书人是否"想了很久"。
+  // 大模型顾问在回复时刻之前给出的选择存在 p.held；到点还没给出时按统计推荐回复。
   const p = room.stPending;
-  if (p?.awaiting === 'timer' && clockNow() >= p.readyAt) {
-    resolvePending(room, p.recommended, null, 'AI');
+  if (p?.readyAt != null && (p.awaiting === 'timer' || p.awaiting === 'advisor') && clockNow() >= p.readyAt) {
+    const late = p.awaiting === 'advisor';
+    resolvePending(room, p.held?.key ?? p.recommended, null, p.held?.by ?? 'AI', p.held?.note ?? (late ? '大模型超时，采用统计推荐' : null));
     room.updatedAt = clockNow();
     return true;
   }

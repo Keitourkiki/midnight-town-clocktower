@@ -6,7 +6,8 @@ import {
 } from '../engine.mjs';
 import { ensureCloudKeys, createCloudSnapshot, decodeCloudSnapshotForViewer, sealCommand, openCommand, keyFingerprint } from '../cloud.mjs';
 import { buildDecisionMessages, buildSummaryMessages } from '../llm.mjs';
-import { ROLE_GROUPS, roleAlign, poisonedSeat, isPoisoned } from '../core.mjs';
+import { ROLE_GROUPS, roleAlign, poisonedSeat, isPoisoned, setRandomStreams } from '../core.mjs';
+import { setMaster } from '../rules/reminders.mjs';
 
 const tok = i => `p_rules${String(i).padStart(3, '0')}`;
 const ST = 'p_rules_storyteller';
@@ -421,4 +422,77 @@ test('旧版房间（中毒、僧侣保护、红鲱鱼、管家主人存在旧�
   applyAction(legacy, 'ready', {}, tok(1)); // 任意操作都会先补齐旧字段
   assert.equal(legacy.edition, 'tb');
   assert.deepEqual(legacy.seats.map(s => s.align), room.seats.map(s => s.align));
+});
+/** 0–3 号真人、4 号 AI 补位的管家（主人是 1 号真人）、5–6 号 AI 补位；走到第一天白天。 */
+function butlerRoom(code) {
+  const room = createRoomState({ code, hostName: 'p0', hostToken: tok(0), fillBots: true, seatCount: 7 });
+  for (let i = 1; i < 4; i++) applyAction(room, 'join', { name: `p${i}`, preferredSeat: i }, tok(i));
+  applyAction(room, 'claim_storyteller', { name: 'ST' }, ST);
+  applyAction(room, 'start', {}, tok(0));
+  applyAction(room, 'st_setup', { op: 'update', roles: ['imp', 'poisoner', 'chef', 'empath', 'butler', 'monk', 'soldier'], drunkAs: null, redHerring: 2, bluffKeys: [] }, ST);
+  applyAction(room, 'st_setup', { op: 'confirm' }, ST);
+  for (const s of room.seats) {
+    if (s.occupantType !== 'human' || s.nightDone || room.phase !== 'night' || room.night) continue;
+    const need = getNightRequiredCount(getApparentRole(s), room.day);
+    applyAction(room, 'night_action', { targets: room.seats.map(x => x.index).filter(x => x !== s.index).slice(0, need) }, tok(s.index));
+  }
+  resolveAll(room);
+  assert.equal(room.phase, 'day');
+  assert.equal(room.seats[4].occupantType, 'bot');
+  setMaster(room, 4, 1);
+  return room;
+}
+
+/** 2 号提名 3 号；misc 流固定为 0，所有 AI 补位玩家的投票意向都是赞成。 */
+function nominateWithYesBots(room) {
+  setRandomStreams({ misc: () => 0 });
+  try {
+    applyAction(room, 'nominate', { targetSeat: 3 }, tok(2));
+  } finally {
+    setRandomStreams(null);
+  }
+  assert.equal(room.phase, 'vote');
+}
+const lastVote = room => room.ledger.filter(e => e.t === 'vote').at(-1);
+
+test('AI 补位的管家：主人还没表决时不提前投票（圆桌显示思考中）；主人赞成才跟着投，主人弃票或没表决就被强制结算时弃票；死去的管家可以自由投亡灵票', () => {
+  // 主人赞成：管家按意向投赞成。
+  const a = butlerRoom('BUTL01');
+  nominateWithYesBots(a);
+  assert.equal(a.voteState.votes[4], undefined, '主人没表决前，管家的票还没落下');
+  assert.equal(sanitizeRoomForViewer(a, tok(1)).voteState.votes[4], undefined, '其他人看到的是"思考中"');
+  assert.deepEqual([a.voteState.votes[5], a.voteState.votes[6]], [true, true], '其他 AI 补位照常立即投票');
+  assert.ok(!JSON.stringify(sanitizeRoomForViewer(a, tok(2))).includes('pendingBotVotes'), '待定意向不在任何视图里');
+  applyAction(a, 'vote', { yes: true }, tok(1));
+  assert.equal(a.voteState.votes[4], true, '主人赞成后管家落票');
+  for (const i of [0, 2, 3]) applyAction(a, 'vote', { yes: false }, tok(i));
+  assert.deepEqual(lastVote(a).voters, [1, 4, 5, 6]);
+
+  // 主人弃票：管家弃票（原来已经记成赞成）。
+  const b = butlerRoom('BUTL02');
+  nominateWithYesBots(b);
+  applyAction(b, 'vote', { yes: false }, tok(1));
+  assert.equal(b.voteState.votes[4], false);
+  for (const i of [0, 2, 3]) applyAction(b, 'vote', { yes: true }, tok(i));
+  assert.deepEqual(lastVote(b).voters, [0, 2, 3, 5, 6]);
+  assert.equal(b.onTheBlock?.votes, 5, '处决台按不含管家的票数');
+
+  // 主人没表决，说书人强制结束投票：管家弃票。
+  const c = butlerRoom('BUTL03');
+  nominateWithYesBots(c);
+  for (const i of [0, 2, 3]) applyAction(c, 'vote', { yes: true }, tok(i));
+  applyAction(c, 'advance', { force: true }, ST);
+  assert.deepEqual(lastVote(c).voters, [0, 2, 3, 5, 6]);
+  assert.equal(c.pendingBotVotes, null);
+
+  // 死去的管家失去能力：亡灵票不受主人限制，立即按意向投出并消耗。
+  const d = butlerRoom('BUTL04');
+  applyAction(d, 'st_tool', { tool: 'kill', seat: 4 }, ST);
+  assert.deepEqual([d.seats[4].alive, d.seats[4].ghostVote], [false, true]);
+  nominateWithYesBots(d);
+  assert.equal(d.voteState.votes[4], true, '死去的管家不等主人');
+  applyAction(d, 'vote', { yes: false }, tok(1));
+  for (const i of [0, 2, 3]) applyAction(d, 'vote', { yes: false }, tok(i));
+  assert.deepEqual(lastVote(d).voters, [4, 5, 6]);
+  assert.equal(d.seats[4].ghostVote, false, '亡灵票已用掉');
 });

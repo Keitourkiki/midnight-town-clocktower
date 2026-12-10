@@ -37,7 +37,10 @@ export function startGameState(room, { playerToken, clientHistory }) {
     }
     Object.assign(s, {
       ready: true, alive: true, ghostVote: true, role: null, drunkAs: null, align: null,
-      virginUsed: false, slayerUsed: false, slayerHit: false, nightDone: false, nightTargets: [], dayEndReady: false
+      virginUsed: false, slayerUsed: false, slayerHit: false, nightDone: false, nightTargets: [], dayEndReady: false,
+      // 剧本写在座位上的单局状态（哲学家获得的能力、亡骨魔留下的死后能力、夜里选的角色、博学者与杂耍艺人的使用记录）：
+      // 同房再开一局、换剧本时不清掉，上一局的能力会盖过新身份、死人还能在夜里行动、白天能力被判为"已经用过"。
+      ability: null, abilityFrom: null, keepsAbility: false, nightChars: [], nightRole: null, savantDay: null, juggle: null
     });
   });
   Object.assign(room, {
@@ -47,12 +50,16 @@ export function startGameState(room, { playerToken, clientHistory }) {
     forecasts: [], coverWorld: null, feedback: {}, recordId: null, joinRequests: [], midGameHost: false,
     // 单局的记账标记：终局时刻（checkWin 写入）与服务端是否已写入对局记录、是否收问卷（server.mjs 写入，随房间持久化）。
     endedAt: null, recordWritten: false, recordKept: false,
+    // 排队中的裁量点与大模型任务、剧本的挂起状态（梦殒春宵的 snvOnSetup 只在下一局仍是梦殒春宵时才重置这些）。
+    decisionQueue: [], llmTasks: [], pendingBotVotes: null, fangguJumped: false, sweetheartDied: false, sweetheartHandled: false, sweetheartSeat: null, barberPending: null, klutzPending: null,
     grimoireSeen: room.storyteller ? [room.storyteller.playerToken] : [],
     seatHistory: Object.fromEntries(room.seats.filter(s => s.occupantType === 'human').map(s => [s.playerToken, s.index])),
     startedAt: clockNow(),
     stTargetJitter: Math.round(((setupRand() + setupRand() + setupRand() - 1.5) / 1.5) * (KNOWLEDGE.storyteller?.targetJitter ?? 0) * 1000) / 1000
   });
   delete room.coverWorlds;
+  // 以后的剧本可以在这里清掉自己的单局字段。
+  editionOf(room).onReset?.(room);
 
   const locks = room.allowPresets ? resolvePreset(room.code, N) : {};
   room.presetLocks = Object.keys(locks).length;

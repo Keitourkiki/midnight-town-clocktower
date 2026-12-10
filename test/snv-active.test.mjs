@@ -3,7 +3,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { applyAction, nightChoiceFor, isHealthy, alignOf } from '../engine.mjs';
 import { statementTrue } from '../rules/statements.mjs';
-import { snvRoom, cleanup, dawn, dusk, execute, settle, untilPending, allCands, lastInfo, privateOf, ledgerOf, tok, night, fastForward } from './lib/snv.mjs';
+import { snvRoom, cleanup, dawn, dusk, execute, settle, untilPending, allCands, lastInfo, privateOf, ledgerOf, tok, ST, night, fastForward, viewOf } from './lib/snv.mjs';
 
 test.afterEach(cleanup);
 
@@ -109,4 +109,49 @@ test('艺术家：每局一次私下问一个是非问题；健康时答案为�
   assert.ok(allCands(p).every(c => c.truthful === null));
   settle(r2, (q, cs) => cs[0]);
   assert.ok(privateOf(r2, 0).some(t => t.includes('说书人的回答是')));
+});
+
+test('同房连开两局（JSON 往返）再切回暗流涌动：上一局的哲学家能力、死后保留能力、博学者与杂耍艺人的使用记录都不会带进下一局', () => {
+  // 第一局：0 号哲学家选博学者，1 号爪牙被亡骨魔杀死后保留能力，2 号杂耍艺人猜过，4 号博学者拜访过。
+  let room = snvRoom(['philosopher', 'witch', 'juggler', 'vigormortis', 'savant', 'dreamer', 'oracle']);
+  dawn(room, { 0: { characters: ['savant'] } });
+  applyAction(room, 'day_ability', { ability: 'savant' }, tok(4));
+  settle(room);
+  applyAction(room, 'day_ability', { ability: 'juggler', guesses: [{ seat: 1, role: 'witch' }] }, tok(2));
+  dusk(room);
+  dawn(room, { 3: [1] });
+  assert.deepEqual([room.seats[0].ability, room.seats[1].alive, room.seats[1].keepsAbility, Boolean(room.seats[2].juggle), room.seats[4].savantDay], ['savant', false, true, true, 1], '第一局的状态都在');
+  applyAction(room, 'st_tool', { tool: 'end', align: 'good' }, ST);
+  assert.equal(room.phase, 'end');
+  room = JSON.parse(JSON.stringify(room)); // 服务端重启：房间写成 JSON 再读回
+
+  // 第二局：0 号舞蛇人、2 号杂耍艺人、4 号博学者，坐在上一局留下状态的座位上。
+  applyAction(room, 'start', {}, tok(0));
+  applyAction(room, 'st_setup', { op: 'update', roles: ['snakecharmer', 'clockmaker', 'juggler', 'vigormortis', 'savant', 'witch', 'oracle'], twin: null, bluffKeys: [] }, ST);
+  applyAction(room, 'st_setup', { op: 'confirm' }, ST);
+  for (const s of room.seats) {
+    assert.deepEqual([s.ability, s.keepsAbility, s.juggle, s.savantDay, s.nightChars], [null, false, null, null, []], `${s.index} 号没有上一局的残留`);
+  }
+  assert.equal(nightChoiceFor(room, 0)?.players, 1, '舞蛇人首夜正常选一名玩家（不会按上一局获得的博学者能力行动）');
+  dawn(room, { 0: [1] });
+  assert.ok(ledgerOf(room, 'act').some(e => e.seat === 0 && e.role === 'snakecharmer' && e.targets[0] === 1));
+  applyAction(room, 'day_ability', { ability: 'savant' }, tok(4));
+  settle(room);
+  applyAction(room, 'day_ability', { ability: 'juggler', guesses: [{ seat: 3, role: 'vigormortis' }] }, tok(2));
+  assert.equal(ledgerOf(room, 'juggle').length, 1, '杂耍艺人第 1 天能猜');
+  applyAction(room, 'st_tool', { tool: 'end', align: 'evil' }, ST);
+
+  // 第三局切回暗流涌动：没有任何梦殒春宵的座位或房间状态，视图里也没有剧本字段。
+  applyAction(room, 'set_edition', { edition: 'tb' }, tok(0));
+  applyAction(room, 'start', {}, tok(0));
+  applyAction(room, 'st_setup', { op: 'update', roles: ['washerwoman', 'imp', 'poisoner', 'chef', 'empath', 'monk', 'soldier'], bluffKeys: [] }, ST);
+  applyAction(room, 'st_setup', { op: 'confirm' }, ST);
+  assert.equal(room.phase, 'night');
+  for (const s of room.seats) assert.deepEqual([s.ability, s.keepsAbility, s.juggle, s.savantDay, s.nightRole], [null, false, null, null, null], `${s.index} 号`);
+  assert.deepEqual([room.klutzPending, room.barberPending, room.sweetheartSeat, room.fangguJumped, room.decisionQueue, room.llmTasks], [null, null, null, false, [], []]);
+  for (let i = 0; i < room.seats.length; i++) {
+    const v = viewOf(room, i);
+    assert.equal(v.edition, undefined);
+    assert.deepEqual(Object.keys(v.viewer).sort(), ['isHost', 'isStoryteller', 'joinPending', 'nightNeed', 'nightPending', 'nightPrompt', 'receivedInfo', 'seat', 'wake', 'watchOnly']);
+  }
 });

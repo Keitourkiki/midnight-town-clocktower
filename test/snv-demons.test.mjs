@@ -3,7 +3,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { isHealthy, alignOf, hasAbility, nightChoiceFor } from '../engine.mjs';
 import { snvCounts, snvIsStandard } from '../editions/snv/setup.mjs';
-import { snvRoom, cleanup, dawn, dusk, execute, settle, untilPending, allCands, lastInfo, privateOf, ledgerOf, night, choose } from './lib/snv.mjs';
+import { snvRoom, cleanup, dawn, dusk, execute, settle, untilPending, allCands, everyCand, lastInfo, privateOf, ledgerOf, night, choose } from './lib/snv.mjs';
 
 test.afterEach(cleanup);
 
@@ -54,6 +54,31 @@ test('亡骨魔：第二夜起每晚杀一人；被杀的爪牙保留能力，�
   assert.equal(room.phase, 'end', '亡骨魔被处决：善良获胜');
   assert.equal(hasAbility(room.seats[2]), false, '亡骨魔死后被杀的爪牙失去能力');
   assert.equal(isHealthy(room, 3), true, '毒随之解除');
+});
+
+test('亡骨魔醉酒时失去能力：被杀爪牙带来的毒解除，中毒的镇民邻座恢复健康，之后拿到的都是真信息', () => {
+  // 9 人：亡骨魔 −1 外来者后还剩 1 名外来者（心上人）。
+  const room = snvRoom(['vigormortis', 'clockmaker', 'witch', 'dreamer', 'oracle', 'sweetheart', 'mathematician', 'savant', 'seamstress']);
+  dawn(room, { 2: [4], 3: [1] });
+  dusk(room);
+  night(room, { 0: [2], 2: [4], 3: [1] });
+  assert.ok(untilPending(room, /亡骨魔杀死了爪牙/));
+  choose(room, 'vp3');
+  settle(room);
+  assert.equal(isHealthy(room, 3), false, '女巫被亡骨魔杀死，邻座的筑梦师中毒');
+  // 处决心上人，当晚说书人让亡骨魔醉酒。
+  execute(room, 5);
+  night(room, { 0: [6], 2: [4], 3: [1] });
+  assert.ok(untilPending(room, /心上人/));
+  choose(room, 'sw0');
+  settle(room);
+  assert.equal(isHealthy(room, 0), false, '亡骨魔醉酒');
+  assert.equal(isHealthy(room, 3), true, '亡骨魔失去能力，筑梦师的毒解除');
+  dusk(room);
+  night(room, { 0: [7], 2: [4], 3: [1] });
+  const p = untilPending(room, /筑梦师/);
+  assert.ok(p, '筑梦师当晚得到信息');
+  assert.ok(everyCand(p, c => c.truthful), '健康的筑梦师只会拿到真信息');
 });
 
 test('诺-达鲺：顺、逆时针离他最近的两名镇民中毒（跳过外来者与爪牙，不论生死）；诺-达鲺死亡后解除', () => {

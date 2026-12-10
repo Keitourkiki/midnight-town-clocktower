@@ -159,6 +159,7 @@ export function nominateState(room, { playerToken, targetSeat }) {
     target: targetSeat,
     votes: {}
   };
+  room.pendingBotVotes = null;
 
   const aliveCount = room.seats.filter(s => s.alive).length;
   const need = Math.ceil(aliveCount / 2);
@@ -186,17 +187,42 @@ export function nominateState(room, { playerToken, targetSeat }) {
     room.voteState.votes[i] = miscChance(p);
   });
 
+  // AI 补位的管家：主人已经弃票就弃票；主人是还没表决的真人时，先记下意向，等主人表决后再落票
+  // （主人赞成才按意向投，否则弃票）。意向记在 room.pendingBotVotes，不放进 voteState：voteState 对所有人可见，
+  // 圆桌上这一格显示"思考中…"，不会提前暴露谁是管家。随机数的消耗次数与顺序不变。
   room.seats.forEach((s, i) => {
     const master = masterOf(room, i);
     if (s.occupantType === 'bot' && s.alive && getApparentRole(s) === 'butler' && master != null) {
-      if (room.voteState.votes[master] === false) {
+      const mv = room.voteState.votes[master];
+      if (mv === false) {
         room.voteState.votes[i] = false;
+      } else if (typeof mv !== 'boolean') {
+        (room.pendingBotVotes ||= {})[i] = Boolean(room.voteState.votes[i]);
+        delete room.voteState.votes[i];
       }
     }
   });
 
   room.updatedAt = clockNow();
   checkVoteComplete(room);
+}
+
+/** 主人表决之后落下 AI 管家的待定票（主人也是待定的管家时一并收敛）。 */
+function settlePendingBotVotes(room) {
+  const pend = room.pendingBotVotes;
+  const votes = room.voteState?.votes;
+  if (!pend || !votes) return;
+  for (let moved = true; moved;) {
+    moved = false;
+    for (const k of Object.keys(pend)) {
+      const mv = votes[masterOf(room, Number(k))];
+      if (typeof mv !== 'boolean') continue;
+      votes[k] = mv ? pend[k] : false;
+      delete pend[k];
+      moved = true;
+    }
+  }
+  if (!Object.keys(pend).length) room.pendingBotVotes = null;
 }
 
 export function castVoteState(room, { playerToken, yes }) {
@@ -240,6 +266,7 @@ export function checkVoteComplete(room) {
     }
     return typeof room.voteState.votes[i] === 'boolean';
   });
+  settlePendingBotVotes(room);
   if (allVoted) {
     finishVote(room);
   }
@@ -248,6 +275,10 @@ export function checkVoteComplete(room) {
 export function finishVote(room) {
   if (room.phase !== 'vote' || !room.voteState) return;
   const { target, votes } = room.voteState;
+  // 强制提前结算时主人还没表决：待定的 AI 管家一律弃票（主人没有举手）。
+  settlePendingBotVotes(room);
+  for (const k of Object.keys(room.pendingBotVotes || {})) votes[k] = false;
+  room.pendingBotVotes = null;
   const targetSeat = room.seats[target];
   const voters = [];
 

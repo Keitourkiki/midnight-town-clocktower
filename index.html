@@ -3,7 +3,7 @@
 <html lang="zh-CN">
 <head>
   <meta charset="utf-8">
-  <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'sha256-q93fQueCR2sofrcOxAnaEdHzvx8i+aqcp5fGup8hcBI='; style-src 'self' 'unsafe-inline'; img-src 'self' data:; connect-src 'self' http://localhost:3000 http://127.0.0.1:* ws://127.0.0.1:* wss://broker-cn.emqx.io:8084 wss://broker.emqx.io:8084; base-uri 'none'">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'sha256-0AHE0/I0u1yXqxsnvOk8j9HXI/pwkV2HYd+9hRDrEuw='; style-src 'self' 'unsafe-inline'; img-src 'self' data:; connect-src 'self' http://localhost:3000 http://127.0.0.1:* ws://127.0.0.1:* wss://broker-cn.emqx.io:8084 wss://broker.emqx.io:8084; base-uri 'none'">
   <meta name="viewport" content="width=device-width,initial-scale=1">
   <meta name="theme-color" content="#121316">
   <title>午夜镇 · 血染钟楼（多人联机版）</title>
@@ -3719,7 +3719,10 @@ function startGameState(room, { playerToken, clientHistory }) {
     }
     Object.assign(s, {
       ready: true, alive: true, ghostVote: true, role: null, drunkAs: null, align: null,
-      virginUsed: false, slayerUsed: false, slayerHit: false, nightDone: false, nightTargets: [], dayEndReady: false
+      virginUsed: false, slayerUsed: false, slayerHit: false, nightDone: false, nightTargets: [], dayEndReady: false,
+      // 剧本写在座位上的单局状态（哲学家获得的能力、亡骨魔留下的死后能力、夜里选的角色、博学者与杂耍艺人的使用记录）：
+      // 同房再开一局、换剧本时不清掉，上一局的能力会盖过新身份、死人还能在夜里行动、白天能力被判为"已经用过"。
+      ability: null, abilityFrom: null, keepsAbility: false, nightChars: [], nightRole: null, savantDay: null, juggle: null
     });
   });
   Object.assign(room, {
@@ -3729,12 +3732,16 @@ function startGameState(room, { playerToken, clientHistory }) {
     forecasts: [], coverWorld: null, feedback: {}, recordId: null, joinRequests: [], midGameHost: false,
     // 单局的记账标记：终局时刻（checkWin 写入）与服务端是否已写入对局记录、是否收问卷（server.mjs 写入，随房间持久化）。
     endedAt: null, recordWritten: false, recordKept: false,
+    // 排队中的裁量点与大模型任务、剧本的挂起状态（梦殒春宵的 snvOnSetup 只在下一局仍是梦殒春宵时才重置这些）。
+    decisionQueue: [], llmTasks: [], pendingBotVotes: null, fangguJumped: false, sweetheartDied: false, sweetheartHandled: false, sweetheartSeat: null, barberPending: null, klutzPending: null,
     grimoireSeen: room.storyteller ? [room.storyteller.playerToken] : [],
     seatHistory: Object.fromEntries(room.seats.filter(s => s.occupantType === 'human').map(s => [s.playerToken, s.index])),
     startedAt: clockNow(),
     stTargetJitter: Math.round(((setupRand() + setupRand() + setupRand() - 1.5) / 1.5) * (KNOWLEDGE.storyteller?.targetJitter ?? 0) * 1000) / 1000
   });
   delete room.coverWorlds;
+  // 以后的剧本可以在这里清掉自己的单局字段。
+  editionOf(room).onReset?.(room);
 
   const locks = room.allowPresets ? resolvePreset(room.code, N) : {};
   room.presetLocks = Object.keys(locks).length;
@@ -4028,6 +4035,7 @@ function nominateState(room, { playerToken, targetSeat }) {
     target: targetSeat,
     votes: {}
   };
+  room.pendingBotVotes = null;
 
   const aliveCount = room.seats.filter(s => s.alive).length;
   const need = Math.ceil(aliveCount / 2);
@@ -4055,17 +4063,42 @@ function nominateState(room, { playerToken, targetSeat }) {
     room.voteState.votes[i] = miscChance(p);
   });
 
+  // AI 补位的管家：主人已经弃票就弃票；主人是还没表决的真人时，先记下意向，等主人表决后再落票
+  // （主人赞成才按意向投，否则弃票）。意向记在 room.pendingBotVotes，不放进 voteState：voteState 对所有人可见，
+  // 圆桌上这一格显示"思考中…"，不会提前暴露谁是管家。随机数的消耗次数与顺序不变。
   room.seats.forEach((s, i) => {
     const master = masterOf(room, i);
     if (s.occupantType === 'bot' && s.alive && getApparentRole(s) === 'butler' && master != null) {
-      if (room.voteState.votes[master] === false) {
+      const mv = room.voteState.votes[master];
+      if (mv === false) {
         room.voteState.votes[i] = false;
+      } else if (typeof mv !== 'boolean') {
+        (room.pendingBotVotes ||= {})[i] = Boolean(room.voteState.votes[i]);
+        delete room.voteState.votes[i];
       }
     }
   });
 
   room.updatedAt = clockNow();
   checkVoteComplete(room);
+}
+
+/** 主人表决之后落下 AI 管家的待定票（主人也是待定的管家时一并收敛）。 */
+function settlePendingBotVotes(room) {
+  const pend = room.pendingBotVotes;
+  const votes = room.voteState?.votes;
+  if (!pend || !votes) return;
+  for (let moved = true; moved;) {
+    moved = false;
+    for (const k of Object.keys(pend)) {
+      const mv = votes[masterOf(room, Number(k))];
+      if (typeof mv !== 'boolean') continue;
+      votes[k] = mv ? pend[k] : false;
+      delete pend[k];
+      moved = true;
+    }
+  }
+  if (!Object.keys(pend).length) room.pendingBotVotes = null;
 }
 
 function castVoteState(room, { playerToken, yes }) {
@@ -4109,6 +4142,7 @@ function checkVoteComplete(room) {
     }
     return typeof room.voteState.votes[i] === 'boolean';
   });
+  settlePendingBotVotes(room);
   if (allVoted) {
     finishVote(room);
   }
@@ -4117,6 +4151,10 @@ function checkVoteComplete(room) {
 function finishVote(room) {
   if (room.phase !== 'vote' || !room.voteState) return;
   const { target, votes } = room.voteState;
+  // 强制提前结算时主人还没表决：待定的 AI 管家一律弃票（主人没有举手）。
+  settlePendingBotVotes(room);
+  for (const k of Object.keys(room.pendingBotVotes || {})) votes[k] = false;
+  room.pendingBotVotes = null;
   const targetSeat = room.seats[target];
   const voters = [];
 
@@ -7242,7 +7280,7 @@ function sourceHealthy(room, i) {
 /**
  * 提醒标记的生效条件（rules/reminders.mjs 的 reminderActive 按 while 调用）：
  *   philosopher：哲学家获得的能力让在场的同名角色醉酒——哲学家存活、仍持有这个能力、自己没有醉/毒（官方百科）。
- *   vigor：亡骨魔杀死的爪牙让一名镇民邻座中毒——亡骨魔存活且仍是亡骨魔，那名爪牙仍保留能力。
+ *   vigor：亡骨魔杀死的爪牙让一名镇民邻座中毒——亡骨魔存活、仍是亡骨魔且没有醉/毒，那名爪牙仍保留能力。
  */
 const SNV_REMINDER_WHILE = {
   philosopher: (room, r) => {
@@ -7252,7 +7290,8 @@ const SNV_REMINDER_WHILE = {
   vigor: (room, r) => {
     const v = room.seats[r.by];
     const m = room.seats[r.minion];
-    return Boolean(v?.alive && v.role === 'vigormortis' && m && !m.alive && m.keepsAbility && roleTeam(m.role) === 'minion');
+    // 亡骨魔醉酒或中毒时失去能力，被杀爪牙带来的毒也随之解除（官方百科：Vigormortis）。
+    return Boolean(v?.alive && v.role === 'vigormortis' && m && !m.alive && m.keepsAbility && roleTeam(m.role) === 'minion' && sourceHealthy(room, r.by));
   }
 };
 

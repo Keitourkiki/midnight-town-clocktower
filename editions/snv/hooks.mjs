@@ -34,7 +34,7 @@ function sourceHealthy(room, i) {
 /**
  * 提醒标记的生效条件（rules/reminders.mjs 的 reminderActive 按 while 调用）：
  *   philosopher：哲学家获得的能力让在场的同名角色醉酒——哲学家存活、仍持有这个能力、自己没有醉/毒（官方百科）。
- *   vigor：亡骨魔杀死的爪牙让一名镇民邻座中毒——亡骨魔存活且仍是亡骨魔，那名爪牙仍保留能力。
+ *   vigor：亡骨魔杀死的爪牙让一名镇民邻座中毒——亡骨魔存活、仍是亡骨魔且没有醉/毒，那名爪牙仍保留能力。
  */
 export const SNV_REMINDER_WHILE = {
   philosopher: (room, r) => {
@@ -44,7 +44,8 @@ export const SNV_REMINDER_WHILE = {
   vigor: (room, r) => {
     const v = room.seats[r.by];
     const m = room.seats[r.minion];
-    return Boolean(v?.alive && v.role === 'vigormortis' && m && !m.alive && m.keepsAbility && roleTeam(m.role) === 'minion');
+    // 亡骨魔醉酒或中毒时失去能力，被杀爪牙带来的毒也随之解除（官方百科：Vigormortis）。
+    return Boolean(v?.alive && v.role === 'vigormortis' && m && !m.alive && m.keepsAbility && roleTeam(m.role) === 'minion' && sourceHealthy(room, r.by));
   }
 };
 

@@ -100,8 +100,9 @@ export function checkSnvRoom(room) {
 
   function vigorActive(p, guard) {
     if (!(alive[p.v] && roles[p.v] === 'vigormortis' && keeps[p.m] && !alive[p.m] && isMinion(roles[p.m]))) return false;
-    // 官方：亡骨魔"otherwise loses their ability"（醉/毒）时毒也解除；引擎不看亡骨魔是否健康，这种情况按不确定处理。
+    // 官方：亡骨魔"otherwise loses their ability"（醉/毒）时毒也解除，与引擎一致。被杀的爪牙本身健康与否不确定时按不确定处理。
     const hv = health(p.v, guard);
+    if (hv === false) return false;
     const hm = health(p.m, guard);
     return hv === true && hm === true ? true : null;
   }

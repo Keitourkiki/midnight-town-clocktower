@@ -21,7 +21,8 @@ npm run check        # 单文件版是否最新 + 全部测试（与 CI 的 test
 | 前端会加载的模块（`core/` `rules/` `ai/` `editions/`、根目录门面模块、`dist/`） | `npm run build`，提交生成的两份单文件版 |
 | `editions/*/guide.mjs` | `node scripts/guide.mjs`，提交生成的 `docs/玩法指南.md` |
 | 界面或流程 | `npm run e2e` |
-| AI 说书人的算法或参数 | `node scripts/baseline.mjs --compare docs/baseline/tb-v3.json`（暗流涌动不退化） |
+| AI 说书人的算法或参数 | `node scripts/baseline.mjs --compare docs/baseline/tb-v3.json`（暗流涌动不退化）；动到梦殒春宵时再跑 `--compare docs/baseline/snv-p4.json` |
+| 梦殒春宵的规则或流程 | `npm test` 里的梦殒春宵黄金对照；有意改变时 `node scripts/golden.mjs record --edition snv --force`（从干净提交） |
 | `Dockerfile` / 新增服务端依赖的目录 | `test/config.test.mjs` 会检查镜像是否包含全部模块；CI 的 docker 任务会构建并检查 `/health` |
 | 新的环境变量 | 写进 `.env.example`（`test/config.test.mjs` 会检查） |
 

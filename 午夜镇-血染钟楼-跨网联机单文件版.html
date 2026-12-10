@@ -1153,6 +1153,14 @@ function itemLik(ev, d, mask, N, alive, tm, type = 0) {
   return def.miss?.(ev) ?? MISS;
 }
 
+/** 与 itemLik 相同，但先查好这条信息的定义：在所有世界上逐个求值时用（每个世界查一次登记表占了可观的时间）。 */
+function itemLikFor(ev) {
+  const def = infoEvidence(ev.k);
+  if (!def) return () => 1;
+  if (def.lik) return (d, mask, N, alive, tm, type = 0) => Math.max(def.lik(ev, d, mask, N, alive, tm, type), MISS * (def.floor ?? 1));
+  return (d, mask, N, alive, tm) => (def.holds(ev, d, mask, N, alive, tm) ? 1 : def.miss?.(ev) ?? MISS);
+}
+
 /**
  * 同一来源重复给出完全相同的静态信息（例如共情者邻座和数字都没变）：不可靠来源按掩护世界回答时也会一模一样地重复，
  * 所以重复不能证明来源可靠——噪声指数 k 不再增加；信息内容仍按一次新的报告计入可靠分支。
@@ -1323,7 +1331,8 @@ function buildContext(room, opts) {
       const repeat = src.seen.has(sig);
       src.seen.add(sig);
       const tm = facts ? { day: e.day, deathKey, facts } : { day: e.day, deathKey };
-      for (let j = 0; j < W.n; j++) src.lrel[j] *= itemLik(e.ev, W.demon[j], W.mask[j], N, alive, tm, T ? T[j] : 0);
+      const lik = itemLikFor(e.ev);
+      for (let j = 0; j < W.n; j++) src.lrel[j] *= lik(W.demon[j], W.mask[j], N, alive, tm, T ? T[j] : 0);
       if (!repeat) {
         src.k++;
         src.nz *= itemNoise(e.ev, N, m);
@@ -1352,10 +1361,11 @@ function hypWeights(ctx, info, pub) {
       const nz0 = src ? src.nz : 1;
       const nz1 = src?.seen.has(evidenceSig(info.ev, day, deathKey)) ? nz0 : nz0 * itemNoise(info.ev, N, m);
       const tm = facts ? { day, deathKey, facts } : { day, deathKey };
+      const lik = itemLikFor(info.ev);
       for (let j = 0; j < W.n; j++) {
         const lr0 = src ? src.lrel[j] : 1;
         const old = src ? mixSource(src, lr0, nz0) : 1;
-        w[j] = (w[j] / old) * mixSource(src || p, lr0 * itemLik(info.ev, W.demon[j], W.mask[j], N, alive, tm, T ? T[j] : 0), nz1);
+        w[j] = (w[j] / old) * mixSource(src || p, lr0 * lik(W.demon[j], W.mask[j], N, alive, tm, T ? T[j] : 0), nz1);
       }
     }
   }
@@ -1784,7 +1794,6 @@ function evaluate(ctx, hyp = {}) {
   const demonSeat = roles.findIndex((r, i) => roleTeam(r) === 'demon' && alive[i]);
 
   const demon = new Float64Array(N);
-  const evil = new Float64Array(N);
   const T = W.type;
   let Z = 0;
   let V = 0;
@@ -1795,13 +1804,25 @@ function evaluate(ctx, hyp = {}) {
     demon[d] += x;
     Z += x;
     if (T && T[j]) V += x;
-    const msk = W.mask[j];
-    for (let i = 0; i < N; i++) if ((msk >>> i) & 1) evil[i] += x;
   }
+  // 每个座位是邪恶的概率：只有局势分析（analyzeRoom）读它；给候选打分时不需要，所以用到时才算（与原来逐项相同的累加顺序）。
+  let evilCache = null;
+  const evilBelief = () => {
+    if (evilCache) return evilCache;
+    const evil = new Float64Array(N);
+    for (let j = 0; j < W.n; j++) {
+      if (!alive[W.demon[j]]) continue;
+      const x = w[j];
+      const msk = W.mask[j];
+      for (let i = 0; i < N; i++) if ((msk >>> i) & 1) evil[i] += x;
+    }
+    if (Z > 0) for (let i = 0; i < N; i++) evil[i] /= Z;
+    evilCache = Array.from(evil);
+    return evilCache;
+  };
   if (Z > 0) {
     for (let i = 0; i < N; i++) {
       demon[i] /= Z;
-      evil[i] /= Z;
     }
   }
   const pr = votePressure(room, alive);
@@ -1815,7 +1836,7 @@ function evaluate(ctx, hyp = {}) {
     pTrue,
     demonSeat,
     belief,
-    evilBelief: Array.from(evil),
+    get evilBelief() { return evilBelief(); },
     alive,
     extra,
     execLeft: Math.floor((alive.filter(Boolean).length - 1) / 2)

@@ -73,6 +73,14 @@ export function itemLik(ev, d, mask, N, alive, tm, type = 0) {
   return def.miss?.(ev) ?? MISS;
 }
 
+/** 与 itemLik 相同，但先查好这条信息的定义：在所有世界上逐个求值时用（每个世界查一次登记表占了可观的时间）。 */
+export function itemLikFor(ev) {
+  const def = infoEvidence(ev.k);
+  if (!def) return () => 1;
+  if (def.lik) return (d, mask, N, alive, tm, type = 0) => Math.max(def.lik(ev, d, mask, N, alive, tm, type), MISS * (def.floor ?? 1));
+  return (d, mask, N, alive, tm) => (def.holds(ev, d, mask, N, alive, tm) ? 1 : def.miss?.(ev) ?? MISS);
+}
+
 /**
  * 同一来源重复给出完全相同的静态信息（例如共情者邻座和数字都没变）：不可靠来源按掩护世界回答时也会一模一样地重复，
  * 所以重复不能证明来源可靠——噪声指数 k 不再增加；信息内容仍按一次新的报告计入可靠分支。

@@ -1672,7 +1672,7 @@ const WIN_FEATURES = [
   // v2：人数（按人数分组时用来选系数，也作为组内的线性项）与开局强度 z 分（发身份时由配板评估算出，记在 room.setupZ）。
   'seats', 'setupZ',
   // v2：第一天、第二天的截距。按局等权拟合时，样本大多来自第四天以后（大局尤甚），只靠线性的 day 项，
-  // v1 系数在开局和前两天普遍高估善良 7–15 个百分点（docs/baseline/tb-v1.md 的第一天预测偏差）。
+  // v1 系数在开局和前两天普遍高估善良 7–15 个百分点（v1 基线报表的第一天预测偏差，见第一阶段技术报告）。
   'd1', 'd2'
 ];
 // 由 scripts/calibrate.mjs --sim 1650 拟合（牛顿法，每局总权重 1，按整局分组 5 折交叉验证 Brier 0.186；第三轮改推理模型、加大局修正后重拟合）。
@@ -6719,7 +6719,7 @@ function snvViewerExtras(room, i) {
 // SNV_ROLE_PRIOR 是按社区经验给的先验（信息强的镇民、舞蛇人偏善良；镜像双子、涡流、诺-达鲺偏邪恶）；
 // SNV_ROLE_STRENGTH / SNV_SETUP_BIAS 用两个独立种子（snvv3a/snvv3b）的 4399 局纯随机自对局合并后向先验收缩拟合（λ=10，λ 本身也按交叉验证选择）。
 // 人数分段在两批数据上都没有改善交叉验证（第二批 Brier 0.2216 → 0.2218），所以先只采纳全局强度；分段结构保留给真实对局或更大的新种子样本。
-// 模拟玩家不会伪装、不会利用心上人或理发师之类的角色，真实对局积累后应再用 --records 校准（见 docs/v2演进方案.md）。
+// 模拟玩家不会伪装、不会利用心上人或理发师之类的角色，真实对局积累后应再用 calibrate --records --edition snv 校准（见 docs/社区经验与真实数据.md）。
 
 const SNV_ROLE_PRIOR = {
   clockmaker: 0.05, dreamer: 0.15, snakecharmer: 0.25, mathematician: 0.05, flowergirl: 0.1, towncrier: 0.1, oracle: 0.15,

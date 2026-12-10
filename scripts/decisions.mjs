@@ -1,7 +1,7 @@
-// 固定裁定点上的两个模型版本对照（v2 演进方案 P2 的 C4），以及"可反推性"指标。
+// 固定裁定点上的两个模型版本对照，以及"可反推性"指标（技术报告第二阶段第 5 节）。
 //
 //   node scripts/decisions.mjs                          # 默认 160 局（5/7/10/13 人 × balanced/newbie/hard），种子 c4
-//   node scripts/decisions.mjs --games 400 --seed c4b --out docs/baseline/tb-decisions
+//   node scripts/decisions.mjs --games 400 --seed c4b --out .data/tb-decisions
 //
 // 做法：用当前模型（v2）带种子跑自对局，在每次裁定打分之前把房间状态与候选原样存下来；然后对每个裁定点，
 // 分别用 v1、v2 模型（ai/model.mjs）在同一个随机种子下重新打分，比较两边的选择分布。
@@ -120,7 +120,7 @@ const droisoned = rows.filter(r => r.kind === 'info:醉/毒');
 const leakV1 = leak(droisoned, 'v1');
 const leakV2 = leak(droisoned, 'v2');
 
-const out = path.resolve(ROOT, arg('out', 'docs/baseline/tb-decisions'));
+const out = path.resolve(ROOT, arg('out', '.data/tb-decisions'));
 const report = { generatedAt: new Date().toISOString(), seed, games: g, agents, points: rows.length, table, leak: { v1: leakV1, v2: leakV2 } };
 fs.mkdirSync(path.dirname(out), { recursive: true });
 fs.writeFileSync(`${out}.json`, JSON.stringify(report, null, 2) + '\n');

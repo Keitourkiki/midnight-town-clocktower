@@ -8,7 +8,7 @@ import { addLog } from './log.mjs';
 import { editionOf, getNightRequiredCount, nightOrder, roleDef, roleName, scriptRoles } from './registry.mjs';
 import { expireReminders, setMaster } from './reminders.mjs';
 import { findSeatByToken } from './room.mjs';
-import { abilityOf, hasAbility } from './seats.mjs';
+import { abilityOf, alignOf, getApparentRole, hasAbility } from './seats.mjs';
 import { checkWin } from './win.mjs';
 
 // ───────────────────────── 夜晚：玩家行动 ─────────────────────────
@@ -143,6 +143,8 @@ function beginNightResolution(room) {
     // 黎明前玩家看到的存活状态与私密信息都冻结在入夜时：死亡与信息在黎明统一公布，
     // 避免从"谁先收到信息/谁先变成死亡"推断夜里发生了什么。
     aliveAtStart: room.seats.map(s => s.alive),
+    // 本人看到的自己（身份、阵营、获得的能力、死后保留能力）同样冻结在入夜时，见 rules/view.mjs 的 frozenSelfOf。
+    seatAtStart: room.seats.map((s, i) => ({ role: getApparentRole(s) || null, align: alignOf(room, i) || null, ability: s.ability || null, keepsAbility: Boolean(s.keepsAbility) })),
     outbox: [],
     pendingInfo,
     startedAt: clockNow(),

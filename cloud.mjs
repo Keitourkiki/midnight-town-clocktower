@@ -14,7 +14,7 @@
 import { poisonedSeat } from './core.mjs';
 import {
   getApparentRole, getNightRequiredCount, buildNightPromptForRole, buildStorytellerView, publicLogFields, randomCode, isGamePrivateLog, wakePrompt,
-  redHerringSeat, stPoisonSeat, protectedSeat, masterOf, editionViewerExtras, grimoireReminders, roleDef, editionOf, DEFAULT_EDITION, hasAbility, nightPendingCount
+  redHerringSeat, stPoisonSeat, protectedSeat, masterOf, editionViewerExtras, grimoireReminders, roleDef, editionOf, DEFAULT_EDITION, hasAbility, nightPendingCount, alignOf, frozenSelfOf
 } from './engine.mjs';
 
 // 角色的 [名称, 类别名, 能力, 图标, 默认阵营]（与 ROLES 的格式相同，包含所有剧本的角色）。
@@ -319,7 +319,9 @@ export async function createCloudSnapshot(room) {
   const night = room.phase === 'night';
   const tb = editionOf(room).id === DEFAULT_EDITION;
   const mineOf = (s, i) => {
-    const appRole = getApparentRole(s);
+    // 暗流涌动之外的剧本：黎明前本人看到的是入夜时的自己（与服务端视图相同，见 rules/view.mjs 的 frozenSelfOf）。
+    const frozenMe = frozenSelfOf(room, i);
+    const appRole = frozenMe ? frozenMe.role : getApparentRole(s);
     const tok = s.playerToken;
     // 暗流涌动之外的剧本：本人的额外字段（夜间选择规格、呆瓜选人、疯狂要求、白天能力……），与服务端视图的 viewer 相同。
     const x = editionViewerExtras(room, i);
@@ -337,7 +339,8 @@ export async function createCloudSnapshot(room) {
         // 本局的私密信息整局都带上（v1 只带最近 40 条，大局后半程会丢掉身份消息）；旧局的私密信息最多 20 条。
         ...room.logs.filter(l => l.kind === 'private' && l.seat === i && !isGamePrivateLog(room, l)).slice(-20),
         ...room.logs.filter(l => l.seat === i && isGamePrivateLog(room, l)).slice(-200),
-        ...room.logs.filter(l => l.kind === 'whisper' && (l.fromToken === tok || l.toToken === tok || l.fromSeat === i || l.toSeat === i)).slice(-30)
+        // 私聊只按令牌（与服务端视图相同）：换了主人的座位不会带上前任的私聊。
+        ...room.logs.filter(l => l.kind === 'whisper' && tok && (l.fromToken === tok || l.toToken === tok)).slice(-30)
       ].map(logEntry)
     });
   };
@@ -357,6 +360,8 @@ export async function createCloudSnapshot(room) {
     slayerUsed: Boolean(s.slayerUsed),
     publicRole: revealAll ? s.role : null,
     publicDrunkAs: revealAll ? s.drunkAs : null,
+    // 暗流涌动之外的剧本里阵营可能与角色默认阵营不同（理发师交换角色、舞蛇人、方古跳跃）：终局时公开实际阵营。
+    ...(tb ? {} : { publicAlign: revealAll ? alignOf(room, i) : null }),
     sealed: plain[i] ? await sealText(padTo(plain[i], size), s.playerToken) : ''
   })));
 
@@ -451,7 +456,8 @@ export async function decodeCloudSnapshotForViewer(snap, viewerToken, pin = '') 
       if (typeof grimoire.seats[i].alive === 'boolean') alive = grimoire.seats[i].alive;
       if (typeof grimoire.seats[i].nightDone === 'boolean') nightDone = grimoire.seats[i].nightDone;
     } else if (i === mySeat && mine) {
-      roleKey = cloudRoleKey(mine.role) || roleKey;
+      // 终局时本人也按公开的真实身份显示（酒鬼本人终局看到的是"酒鬼"，不是他以为的身份）。
+      if (!revealAll) roleKey = cloudRoleKey(mine.role) || roleKey;
       masterSeat = cloudSeatOf(mine.masterSeat, n);
       nightTargets = cloudSeatList(mine.nightTargets, n);
       if (typeof mine.nightDone === 'boolean' && nightDone == null) nightDone = mine.nightDone;
@@ -460,8 +466,9 @@ export async function decodeCloudSnapshotForViewer(snap, viewerToken, pin = '') 
     const roleName = (revealAll || isStoryteller) && roleKey === 'drunk' && drunkAs && roleMetaOf(drunkAs)
       ? `酒鬼(以为是${roleMetaOf(drunkAs)[0]})`
       : roleMeta ? roleMeta[0] : null;
-    // 梦殒春宵里阵营会变（舞蛇人、方古跳跃）：说书人按魔典、本人按自己的包，其余按角色的默认阵营。
-    const align = isStoryteller && grimoire?.seats?.[i]?.align ? grimoire.seats[i].align : i === mySeat && mineX?.align ? mineX.align : roleMeta ? roleMeta[4] : null;
+    // 梦殒春宵里阵营会变（舞蛇人、方古跳跃，理发师交换角色时阵营不变）：说书人按魔典、本人按自己的包、终局按公开的实际阵营，其余按角色的默认阵营。
+    const publicAlign = revealAll && (s.publicAlign === 'good' || s.publicAlign === 'evil') ? s.publicAlign : null;
+    const align = isStoryteller && grimoire?.seats?.[i]?.align ? grimoire.seats[i].align : i === mySeat && mineX?.align ? mineX.align : publicAlign || (roleMeta ? roleMeta[4] : null);
     return {
       index: i, name: s.name, occupantType: s.occupantType, isHostSeat: s.isHostSeat, isMe: i === mySeat,
       ready: s.ready, alive, ghostVote: s.ghostVote, nightDone, dayEndReady: s.dayEndReady,

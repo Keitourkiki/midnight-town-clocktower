@@ -2,7 +2,7 @@
 // 死后保留能力的爪牙不在待行动人数里暴露；AI 说书人的夜晚与白天回复节奏统一；云同步快照只有本人能解开自己的部分。
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { applyAction } from '../engine.mjs';
+import { applyAction, alignOf, sanitizeRoomForViewer } from '../engine.mjs';
 import { ensureCloudKeys, createCloudSnapshot, decodeCloudSnapshotForViewer, cloudCryptoAvailable, signCloudPayload } from '../cloud.mjs';
 import { snvRoom, cleanup, dawn, dusk, execute, settle, untilPending, privateOf, tok, ST, night, viewOf, choose, fastForward } from './lib/snv.mjs';
 
@@ -170,10 +170,77 @@ test('云快照解码：签名有效、但数值、座位号、角色键被塞�
   assert.equal(v.review.timeline[0].day, 0);
   assert.deepEqual([v.review.decisions[0].day, v.review.decisions[0].pAfter], [0, 0]);
   for (const s of v.seats) {
-    if (s.index === 5) assert.equal(s.role, 'savant', '本人的身份来自自己的加密包');
-    else assert.deepEqual([s.role, s.roleName, s.roleSymbol, s.roleAlign], [null, null, null, null], '不认识的角色键按未知处理');
+    // 终局时本人也按公开的真实身份显示（M-10），公开字段被篡改成不认识的角色键时一律按未知处理。
+    assert.deepEqual([s.role, s.roleName, s.roleSymbol, s.roleAlign], [null, null, null, null], `${s.index} 号：不认识的角色键按未知处理`);
   }
   const numeric = [v.presetLocks, v.onTheBlock.seat, v.onTheBlock.votes, v.onTheBlock.replaced, v.review.timeline[0].day, v.review.decisions[0].day, v.review.decisions[0].pAfter,
     ...[v.review.mvp, v.review.roster[0]].flatMap(p => [p.seat, p.score, p.role, p.roleSymbol]), ...v.seats.flatMap(s => [s.role, s.roleSymbol, s.roleAlign])];
   assert.ok(!JSON.stringify(numeric).includes('<'), '数值、座位号、角色与图标字段里没有 HTML');
+});
+
+test('云快照终局揭晓与服务端视图一致：理发师交换角色后（阵营不变），本人、其他玩家、旁观者、说书人看到的身份与阵营都相同', { skip: !cloudCryptoAvailable() && '当前环境没有 WebCrypto' }, async () => {
+  const room = snvRoom(['barber', 'clockmaker', 'dreamer', 'vortox', 'oracle', 'witch', 'mathematician', 'seamstress']);
+  dawn(room, { 2: [1], 5: [6] });
+  execute(room, 0);
+  night(room, { 3: [7], 2: [1], 5: [6] });
+  applyAction(room, 'night_wake', { targets: [1, 5] }, tok(3));
+  settle(room);
+  assert.deepEqual([room.seats[1].role, alignOf(room, 1), room.seats[5].role, alignOf(room, 5)], ['witch', 'good', 'clockmaker', 'evil']);
+  applyAction(room, 'st_tool', { tool: 'end', align: 'good' }, ST);
+  assert.equal(room.phase, 'end');
+  await ensureCloudKeys(room);
+  const snap = await createCloudSnapshot(room);
+  const pick = v => v.seats.map(s => [s.role, s.roleName, s.roleAlign]);
+  for (const t of [...room.seats.map(s => s.playerToken), ST, 'p_snv_spectator']) {
+    assert.deepEqual(pick(await decodeCloudSnapshotForViewer(snap, t)), pick(sanitizeRoomForViewer(room, t)), `视角 ${t}`);
+  }
+});
+
+/**
+ * 第二夜：demon 杀 victim，所有裁量点处理完后停在"等最短夜晚"（黎明前），返回此刻的服务端视图与云快照解码；
+ * 再快进到天亮，返回天亮后的视图。
+ */
+async function killOnNight2(roles, victim) {
+  const room = snvRoom(roles);
+  dawn(room);
+  dusk(room);
+  assert.equal(room.phase, 'night');
+  room.nightMinMs = 60000; // 结算完后停在黎明前
+  night(room, { 0: [victim] });
+  const before = viewOf(room, victim);
+  settle(room);
+  assert.equal(room.phase, 'night');
+  assert.equal(room.night?.awaitDawn, true, '停在黎明前');
+  await ensureCloudKeys(room);
+  const mid = { room: structuredClone(room.seats.map(s => ({ role: s.role, alive: s.alive, align: alignOf(room, s.index), keepsAbility: Boolean(s.keepsAbility) }))), view: viewOf(room, victim), cloud: await decodeCloudSnapshotForViewer(await createCloudSnapshot(room), tok(victim)) };
+  fastForward(room);
+  assert.equal(room.phase, 'day');
+  return { room, before, mid, after: viewOf(room, victim) };
+}
+const selfOf = (v, i) => ({ role: v.seats[i].role, roleAlign: v.seats[i].roleAlign, alive: v.seats[i].alive, align: v.viewer.align, keepsAbility: Boolean(v.viewer.keepsAbility), nightPrompt: v.viewer.nightPrompt });
+
+test('夜晚结算中途被杀、死后保留能力、被方古跳身：黎明前本人视图（服务端与云快照）停在入夜时，天亮后才更新', { skip: !cloudCryptoAvailable() && '当前环境没有 WebCrypto' }, async () => {
+  // 诺-达鲺杀死镇民：结算中途已经死亡，提示仍是"等待天亮"。
+  const nd = await killOnNight2(['nodashii', 'clockmaker', 'dreamer', 'oracle', 'witch', 'mathematician', 'seamstress'], 1);
+  assert.equal(nd.mid.room[1].alive, false, '结算中途已经死亡');
+  assert.deepEqual(selfOf(nd.mid.view, 1), selfOf(nd.before, 1), '黎明前本人视图不变');
+  assert.equal(nd.mid.view.viewer.nightPrompt, '你已闭眼，等待天亮…');
+  assert.deepEqual(selfOf(nd.mid.cloud, 1), selfOf(nd.mid.view, 1), '云快照与服务端视图一致');
+  assert.equal(nd.after.seats[1].alive, false, '天亮后公布死亡');
+
+  // 亡骨魔杀死爪牙：爪牙死后保留能力，黎明前本人看不到 keepsAbility。
+  const vm = await killOnNight2(['vigormortis', 'witch', 'clockmaker', 'dreamer', 'oracle', 'mathematician', 'seamstress'], 1);
+  assert.deepEqual([vm.mid.room[1].alive, vm.mid.room[1].keepsAbility], [false, true]);
+  assert.deepEqual(selfOf(vm.mid.view, 1), selfOf(vm.before, 1));
+  assert.equal(vm.mid.view.viewer.keepsAbility, undefined);
+  assert.deepEqual(selfOf(vm.mid.cloud, 1), selfOf(vm.mid.view, 1));
+  assert.deepEqual([vm.after.seats[1].alive, vm.after.viewer.keepsAbility], [false, true], '天亮后看到自己死亡并保留能力');
+
+  // 方古杀死外来者：外来者变成邪恶的方古，黎明前本人仍看到原来的身份与阵营。
+  const fg = await killOnNight2(['fanggu', 'witch', 'mutant', 'clockmaker', 'dreamer', 'oracle', 'mathematician'], 2);
+  assert.deepEqual([fg.mid.room[2].role, fg.mid.room[2].align, fg.mid.room[0].alive], ['fanggu', 'evil', false], '结算中途已经跳身');
+  assert.deepEqual(selfOf(fg.mid.view, 2), selfOf(fg.before, 2));
+  assert.deepEqual([fg.mid.view.seats[2].role, fg.mid.view.viewer.align], ['mutant', 'good']);
+  assert.deepEqual(selfOf(fg.mid.cloud, 2), selfOf(fg.mid.view, 2));
+  assert.deepEqual([fg.after.seats[2].role, fg.after.viewer.align], ['fanggu', 'evil'], '天亮后看到新身份');
 });

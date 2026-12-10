@@ -221,6 +221,14 @@ function takeOverSeat(room, target, playerToken, cleanName) {
   s.ready = true;
   room.seatHistory[playerToken] = target;
   room.joinRequests = room.joinRequests.filter(r => r.token !== playerToken);
+  // 私聊只按令牌显示：把本局里与这个座位有关的私聊交给接管者（之前的局、大厅里的私聊不带过去）。
+  if (room.startedAt != null) {
+    for (const l of room.logs) {
+      if (l.kind !== 'whisper' || l.phase === 'lobby' || (l.at ?? 0) < room.startedAt) continue;
+      if (l.fromSeat === target) l.fromToken = playerToken;
+      if (l.toSeat === target) l.toToken = playerToken;
+    }
+  }
   addLog(room, `「${cleanName}」接管了 ${target + 1} 号座位。`);
   const r = roleDef(getApparentRole(s));
   if (r) addLog(room, `你接管了 ${target + 1} 号位。你的秘密身份是【${r.name}】（${alignOf(room, target) === 'evil' ? '邪恶阵营' : '善良阵营'} · ${r.teamName}）：${r.ability}`, { seat: target, cue: `reveal:${r.key}` });

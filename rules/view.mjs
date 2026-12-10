@@ -36,6 +36,16 @@ function wakeFields(w) {
 }
 
 /**
+ * 黎明前（夜晚结算中）本人看到的自己：身份、阵营、获得的能力、死后保留能力冻结在入夜时，与存活状态、私密信息一样在黎明统一更新，
+ * 否则本人能从"自己的身份/阵营/能力在夜里变了"推出谁对自己做了什么（方古跳身、亡骨魔杀爪牙、舞蛇人交换……）。
+ * 被单独唤醒做选择的人看到实时状态，才能按新的身份操作。暗流涌动不冻结（视图与 v1 逐字节相同）。返回 null 表示用实时状态。
+ */
+export function frozenSelfOf(room, i) {
+  if (isTb(room) || i == null || i < 0 || !room.night?.seatAtStart || room.night.wake?.seat === i) return null;
+  return room.night.seatAtStart[i] || null;
+}
+
+/**
  * 暗流涌动之外的剧本给本人的额外字段：实际阵营、获得的能力、夜间选择规格（选角色、可以不选、只能选存活）、
  * 唤醒的限制、剧本自己的字段（呆瓜选人、疯狂要求、白天能力）。暗流涌动返回 null。
  */
@@ -43,9 +53,11 @@ export function editionViewerExtras(room, i) {
   if (isTb(room) || i == null || i < 0 || !room.seats[i]) return null;
   const ed = editionOf(room);
   const s = room.seats[i];
-  const x = { align: alignOf(room, i) };
-  if (s.ability) x.ability = s.ability;
-  if (s.keepsAbility) x.keepsAbility = true;
+  const f = frozenSelfOf(room, i);
+  const x = { align: f ? f.align : alignOf(room, i) };
+  const ability = f ? f.ability : s.ability;
+  if (ability) x.ability = ability;
+  if (f ? f.keepsAbility : s.keepsAbility) x.keepsAbility = true;
   if (room.phase === 'night' && !room.night) {
     const c = hasAbility(s) ? nightChoiceFor(room, i) : null;
     x.nightNeed = c?.players || 0;
@@ -55,8 +67,10 @@ export function editionViewerExtras(room, i) {
     }
   }
   // 已经闭眼的人：等别人行动与说书人结算时看到同一句话（暗流涌动分成两句），看不出夜里是不是还在等某个死后保留能力的人。
+  // 存活与否按入夜时判断：结算中途被杀的人在黎明前看到的提示不变。
   const w = room.night?.wake;
-  if (room.phase === 'night' && s.alive && (s.nightDone || room.night) && !(w && w.seat === i)) x.nightPrompt = '你已闭眼，等待天亮…';
+  const aliveNow = room.night?.aliveAtStart ? room.night.aliveAtStart[i] : s.alive;
+  if (room.phase === 'night' && aliveNow && (s.nightDone || room.night) && !(w && w.seat === i)) x.nightPrompt = '你已闭眼，等待天亮…';
   if (w && w.seat === i) x.wake = wakeFields(w);
   return Object.assign(x, ed.viewerExtras?.(room, i) || {});
 }
@@ -171,7 +185,9 @@ export function sanitizeRoomForViewer(room, viewerToken) {
 
   const seats = room.seats.map((s, i) => {
     const canSeeRole = revealAll || i === mySeat;
-    const shownKey = revealAll ? s.role : i === mySeat ? getApparentRole(s) : null;
+    // 暗流涌动之外的剧本：黎明前本人看到的是入夜时的自己（见 frozenSelfOf）。
+    const frozen = i === mySeat && !revealAll ? frozenSelfOf(room, i) : null;
+    const shownKey = revealAll ? s.role : i === mySeat ? (frozen ? frozen.role : getApparentRole(s)) : null;
     const roleMeta = shownKey ? roleDef(shownKey) : null;
     const roleName = revealAll && s.role === 'drunk' && s.drunkAs
       ? getTrueRoleDisplayName(s)
@@ -196,7 +212,7 @@ export function sanitizeRoomForViewer(room, viewerToken) {
       roleTeam: roleMeta ? roleMeta.teamName : null,
       roleDesc: roleMeta ? roleMeta.ability : null,
       roleSymbol: roleMeta ? roleMeta.icon : null,
-      roleAlign: roleMeta ? alignOf(room, i) : null,
+      roleAlign: roleMeta ? (frozen ? frozen.align : alignOf(room, i)) : null,
       nightTargets: (i === mySeat || isStoryteller) ? s.nightTargets : [],
       // 梦殒春宵：获得的能力（哲学家）、夜里选的角色、死后保留能力，只给说书人看（本人的在 viewer 里）。
       ...(isStoryteller && s.ability ? { ability: s.ability } : {}),
@@ -211,9 +227,9 @@ export function sanitizeRoomForViewer(room, viewerToken) {
     }
     if (l.kind === 'whisper') {
       if (isStoryteller) return true;
-      if (viewerToken && (l.fromToken === viewerToken || l.toToken === viewerToken)) return true;
-      if (mySeat !== -1 && (l.fromSeat === mySeat || l.toSeat === mySeat)) return true;
-      return false;
+      // 只按令牌：座位换了主人（大厅换座、离开后别人入座、下一局换座）不会把前任的私聊带给新的人。
+      // 对局中途接管 AI 座位时，本局与该座位有关的私聊由 takeOverSeat 改到接管者的令牌上。
+      return Boolean(viewerToken && (l.fromToken === viewerToken || l.toToken === viewerToken));
     }
     return true;
   }).map(publicLogFields);

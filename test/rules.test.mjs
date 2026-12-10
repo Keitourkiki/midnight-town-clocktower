@@ -301,6 +301,71 @@ test('云同步：快照有房主签名，指纹固定后拒收冒名快照；�
   assert.equal(await openCommand(room.cloudKeys.ecdh.priv, stale), null, '过期命令被拒绝');
 });
 
+test('云快照与服务端视图一致：酒鬼本人对局中看到以为的身份，终局揭晓时看到"酒鬼"；其他玩家、旁观者、说书人同样一致', async () => {
+  const room = rigged(['drunk', 'imp', 'poisoner', 'chef', 'empath', 'monk', 'soldier']);
+  await ensureCloudKeys(room);
+  const tokens = [...room.seats.map(s => s.playerToken), ST, 'p_rules_spectator'];
+  const pick = v => v.seats.map(s => [s.role, s.roleName, s.roleAlign]);
+  const same = async when => {
+    const snap = await createCloudSnapshot(room);
+    for (const t of tokens) assert.deepEqual(pick(await decodeCloudSnapshotForViewer(snap, t)), pick(sanitizeRoomForViewer(room, t)), `${when} · 视角 ${t}`);
+  };
+  await same('首夜');
+  assert.notEqual(sanitizeRoomForViewer(room, tok(0)).seats[0].role, 'drunk', '对局中酒鬼本人看到的是以为的身份');
+  applyAction(room, 'st_tool', { tool: 'end', align: 'evil' }, ST);
+  assert.equal(room.phase, 'end');
+  await same('终局');
+  const me = (await decodeCloudSnapshotForViewer(await createCloudSnapshot(room), tok(0))).seats[0];
+  assert.equal(me.role, 'drunk');
+  assert.match(me.roleName, /^酒鬼/);
+});
+
+test('私聊只按令牌显示：大厅换座、下一局换座的新主人看不到前任的私聊；对局中途经批准接管 AI 座位，能看到本局与该座位有关的私聊（大厅的看不到）', async () => {
+  const sees = async (room, t, text) => {
+    const server = sanitizeRoomForViewer(room, t).logs.some(l => l.text === text);
+    const cloud = (await decodeCloudSnapshotForViewer(await createCloudSnapshot(room), t)).logs.some(l => l.text === text);
+    assert.equal(cloud, server, `云快照与服务端视图一致：${t} / ${text}`);
+    return server;
+  };
+  // 大厅换座：A 在 1 号位收到私聊后离开，C 坐进 1 号位。
+  const room = createRoomState({ code: 'WHSP01', hostName: 'h', hostToken: tok(0), fillBots: true, seatCount: 5 });
+  await ensureCloudKeys(room);
+  applyAction(room, 'join', { name: 'A', preferredSeat: 1 }, tok(1));
+  applyAction(room, 'join', { name: 'B', preferredSeat: 2 }, tok(2));
+  applyAction(room, 'whisper', { target: 1, text: '大厅给1号' }, tok(2));
+  applyAction(room, 'whisper', { target: 3, text: '大厅给3号' }, tok(2));
+  assert.ok(await sees(room, tok(1), '大厅给1号'));
+  applyAction(room, 'leave', {}, tok(1));
+  applyAction(room, 'join', { name: 'C', preferredSeat: 1 }, tok(3));
+  assert.equal(sanitizeRoomForViewer(room, tok(3)).viewer.seat, 1);
+  assert.equal(await sees(room, tok(3), '大厅给1号'), false, '大厅换座：新主人看不到前任的私聊');
+  assert.ok(await sees(room, tok(2), '大厅给1号'), '发送者照常看得到');
+
+  // 对局中途接管：B 给 AI 托管的 3 号位发私聊，D 申请接管、房主批准后能看到本局这条，看不到大厅那条。
+  applyAction(room, 'start', {}, tok(0));
+  applyAction(room, 'whisper', { target: 3, text: '本局给3号' }, tok(2));
+  applyAction(room, 'join', { name: 'D' }, tok(4));
+  const req = room.joinRequests.find(r => r.token === tok(4));
+  applyAction(room, 'join_request', { requestId: req.id, seat: 3 }, tok(0));
+  assert.equal(sanitizeRoomForViewer(room, tok(4)).viewer.seat, 3);
+  assert.ok(await sees(room, tok(4), '本局给3号'), '接管者能看到本局发给这个座位的私聊');
+  assert.equal(await sees(room, tok(4), '大厅给3号'), false, '大厅里发给这个座位的私聊不带过去');
+
+  // 下一局换座：X 在 2 号位收到私聊，终局后离开，Z 坐进 2 号位，这一局与下一局都看不到。
+  const r2 = rigged(['washerwoman', 'imp', 'poisoner', 'chef', 'empath', 'monk', 'soldier'], { code: 'WHSP02' });
+  await ensureCloudKeys(r2);
+  applyAction(r2, 'whisper', { target: 2, text: '上一局给2号' }, tok(3));
+  assert.ok(await sees(r2, tok(2), '上一局给2号'));
+  applyAction(r2, 'st_tool', { tool: 'end', align: 'good' }, ST);
+  applyAction(r2, 'leave', {}, tok(2));
+  applyAction(r2, 'join', { name: 'Z', preferredSeat: 2 }, tok(9));
+  assert.equal(sanitizeRoomForViewer(r2, tok(9)).viewer.seat, 2);
+  assert.equal(await sees(r2, tok(9), '上一局给2号'), false, '终局后换座：新主人看不到');
+  applyAction(r2, 'advance', {}, ST);
+  assert.notEqual(r2.phase, 'end', '开了新的一局');
+  assert.equal(await sees(r2, tok(9), '上一局给2号'), false, '下一局里同样看不到');
+});
+
 test('发给大模型的提示词里没有玩家昵称；代为裁定时不给胜率数字', () => {
   const names = ['张三丰', '李寻欢', '王语嫣', '赵敏敏', '周芷若', '黄药师', '欧阳锋'];
   const room = rigged(['washerwoman', 'imp', 'poisoner', 'chef', 'empath', 'monk', 'soldier'], { names });

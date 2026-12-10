@@ -2,7 +2,7 @@
 // 有意改变行为时（v2 的 P2 起），用 `node scripts/golden.mjs record --force` 重新录制，并在提交说明里写明原因。
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { checkAll, loadGolden } from '../scripts/golden.mjs';
+import { checkAll, loadGolden, SNV_GOLDEN_FILE } from '../scripts/golden.mjs';
 import { staleOutputs } from '../scripts/build.mjs';
 import {
   cryptoRand, setRandomSource, setRandomStreams, seededRandom, clockNow, setClock, setupRand, ruleRand, miscRand, idRand, secureRand
@@ -54,4 +54,15 @@ test('黄金对照：发布的单文件 HTML 与源模块行为一致（快速�
   const { results } = await checkAll({ only: quick, mode: 'bundle' });
   const bad = results.filter(r => r.diff || r.problems.length);
   assert.deepEqual(bad.map(r => `${r.id} ${JSON.stringify(r.diff)}`), []);
+});
+
+test('梦殒春宵黄金对照：全部场景在源模块与单文件 HTML 里都与录制结果逐步一致，独立合法性检查零违规', async () => {
+  const golden = loadGolden(SNV_GOLDEN_FILE);
+  assert.equal(golden.edition, 'snv');
+  assert.ok(golden.scenarios.length >= 12);
+  for (const mode of ['esm', 'bundle']) {
+    const { results } = await checkAll({ file: SNV_GOLDEN_FILE, mode });
+    const bad = results.filter(r => r.diff || r.problems.length);
+    assert.deepEqual(bad.map(r => `[${mode}] ${r.id} ${JSON.stringify(r.diff)} ${r.problems.join('；')}`), [], '定位：node scripts/golden.mjs diff <场景> --edition snv');
+  }
 });

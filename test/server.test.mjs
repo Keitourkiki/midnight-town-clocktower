@@ -218,6 +218,44 @@ test('部署防护：创建房间限流、管理口令、未知接口与静态�
   }
 });
 
+test('限流按实际执行操作的令牌计：请求体固定一个令牌、每次换请求头令牌绕不过；解锁码错误次数按 IP 累计，换着自建房间爆破无效', async () => {
+  const t = await startApp('http://127.0.0.1:9/v1', 'advise', { llm: { enabled: false, roomCode: 'open-sesame' } });
+  const base = `http://127.0.0.1:${t.app.port}`;
+  const post = (code, headerToken, body) => fetch(`${base}/api/rooms/${code}`, {
+    method: 'POST', headers: { 'Content-Type': 'application/json', ...(headerToken ? { 'X-Player-Token': headerToken } : {}) }, body: JSON.stringify(body)
+  }).then(async r => ({ status: r.status, data: await r.json() }));
+  try {
+    const code = (await t.call('/api/rooms', { name: '房主', seatCount: 5, fillBots: true }, HOST)).data.room.code;
+    // 旧实现：限流按请求头令牌计、操作却按请求体令牌执行，于是每次换请求头就能以房主身份无限刷。
+    let asHost = 0;
+    for (let i = 0; i < 245; i++) {
+      const r = await post(code, `p_rotate_${String(i).padStart(4, '0')}`, { action: 'chat', text: `刷屏${i}`, playerToken: HOST });
+      if (r.status === 200 && r.data.room.viewer.isHost) asHost++;
+    }
+    assert.equal(asHost, 0, '有请求头令牌时，请求体里的令牌不起作用');
+    assert.equal(t.app.rooms.get(code).logs.filter(l => l.kind === 'chat' && l.seat === 0 && l.text.startsWith('刷屏')).length, 0, '没有一条以房主身份发出');
+    const statuses = [];
+    for (let i = 0; i < 242; i++) statuses.push((await post(code, HOST, { action: 'chat', text: `正常${i}` })).status);
+    assert.equal(statuses.filter(s => s === 200).length, 240, '同一令牌 240 次/分钟以内正常');
+    assert.ok(statuses.slice(240).every(s => s === 429), '超过后被限流');
+    // 没有请求头时按请求体里的令牌执行与计数（兼容旧客户端）。
+    const legacy = await post(code, '', { action: 'chat', text: '旧客户端', playerToken: 'p_legacy_client1' });
+    assert.equal(legacy.status, 200);
+
+    // 同一 IP 在 3 个自建房间里各输错 2 次：第 6 次即被拦下（每个房间单独只错了 2 次）。
+    const results = [];
+    for (let k = 0; k < 3; k++) {
+      const host = `p_unlock_host_${k}0`;
+      const c = (await t.call('/api/rooms', { name: `房主${k}`, seatCount: 5, fillBots: true }, host)).data.room.code;
+      for (let j = 0; j < 2; j++) results.push((await post(c, host, { action: 'llm_unlock', code: 'wrong' })).data.error);
+    }
+    assert.deepEqual(results.slice(0, 5).map(e => /解锁码错误/.test(e)), [true, true, true, true, true]);
+    assert.match(results[5], /尝试次数过多/);
+  } finally {
+    await t.cleanup();
+  }
+});
+
 
 test('大模型费用护栏：最少真人数、房间解锁码、每日上限；对局记录门槛', async () => {
   const llm = await fakeLlm();

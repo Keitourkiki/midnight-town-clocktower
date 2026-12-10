@@ -13,7 +13,7 @@ import {
 } from './engine.mjs';
 import { clockNow } from './core.mjs';
 import { analyzeRoom } from './storyteller.mjs';
-import { createCloudSnapshot, MqttRoomBus, ensureCloudKeys, openCommand, cloudTopics } from './cloud.mjs';
+import { createCloudSnapshot, MqttRoomBus, ensureCloudKeys, openCommand, cloudTopics, signCloudPayload, keyFingerprint } from './cloud.mjs';
 import { LlmClient, LLM_PRESETS, llmConfigFromEnv, publicLlmInfo, buildDecisionMessages, parseDecision, buildNarrationMessages, buildSummaryMessages, buildLlmTaskMessages, parseLlmTask } from './llm.mjs';
 import { readRecordLines, joinRecords, summarizeGames } from './records.mjs';
 
@@ -112,6 +112,9 @@ export function validateConfig(cfg, env = process.env) {
   return { errors, warnings };
 }
 
+// 限流表的键数上限：令牌可以随意编造，不设上限时换着令牌刷请求能把内存撑大。超出时淘汰最早出现的键。
+const RATE_KEYS_MAX = 50000;
+
 function rateLimiter(limit, windowMs) {
   const hits = new Map();
   const timer = setInterval(() => {
@@ -121,6 +124,7 @@ function rateLimiter(limit, windowMs) {
   timer.unref?.();
   return key => {
     const now = Date.now();
+    if (!hits.has(key) && hits.size >= RATE_KEYS_MAX) hits.delete(hits.keys().next().value);
     const arr = (hits.get(key) || []).filter(t => now - t < windowMs);
     const ok = arr.length < limit;
     if (ok) arr.push(now);
@@ -230,13 +234,18 @@ export async function createAppServer(options = {}) {
     const had = Boolean(serverKeys.cloudKeys);
     await ensureCloudKeys(serverKeys);
     if (!had) writeAtomic(KEYS_FILE, JSON.stringify(serverKeys));
+    log(`  ☁ 服务端签名公钥指纹：${await keyFingerprint(serverKeys.cloudKeys.sign.pub)}（单文件版链接加 #s=<指纹> 可固定信任这台服务端）`);
     const t = setInterval(announceKeys, 60e3);
     t.unref?.();
   }
+  // 公布的公钥带签名与时间戳：客户端拒收未签名、被篡改或过期的公钥（见 cloud.mjs 的 verifyServerKeys）。
   function announceKeys() {
     if (!bus || !serverKeys.cloudKeys) return;
     const k = serverKeys.cloudKeys;
-    bus.publish(topics.serverKeys, { v: 7, ecdh: pubOnly(k.ecdh.pub), sign: pubOnly(k.sign.pub), at: Date.now() }, true);
+    const sign = pubOnly(k.sign.pub);
+    signCloudPayload(k.sign.priv, { v: 7, ecdh: pubOnly(k.ecdh.pub), sign, hostKeys: { sign }, at: Date.now() })
+      .then(body => bus.publish(topics.serverKeys, body, true))
+      .catch(e => log('  ⚠ 公布服务端公钥失败：', e.message));
   }
   const publish = r => {
     if (!bus || !r.cloudKeys) return;
@@ -359,23 +368,25 @@ export async function createAppServer(options = {}) {
     llmTick(room);
   }
 
-  function unlockLlm(room, body, token) {
+  // 解锁码错误次数：按房间计，同时按来源 IP 计（换着自建房间爆破也会被拦下）；云桥来的命令没有 IP，共用一个计数。
+  function unlockLlm(room, body, token, ip = 'cloud') {
     if (room.hostToken !== token) throw new Error('只有房主可以解锁大模型');
     if (!cfg.llm.roomCode) throw new Error('本站未设置大模型解锁码');
     const now = Date.now();
-    const tries = (unlockTries.get(room.code) || []).filter(t => now - t < 10 * 60e3);
-    if (tries.length >= 5) throw new Error('尝试次数过多，请 10 分钟后再试');
+    const keys = [room.code, `ip:${ip}`];
+    const recent = k => (unlockTries.get(k) || []).filter(t => now - t < 10 * 60e3);
+    if (keys.some(k => recent(k).length >= 5)) throw new Error('尝试次数过多，请 10 分钟后再试');
     if (!safeEqual(String(body.code || ''), cfg.llm.roomCode)) {
-      unlockTries.set(room.code, [...tries, now]);
+      for (const k of keys) unlockTries.set(k, [...recent(k), now]);
       throw new Error('解锁码错误');
     }
     room.llmUnlocked = true;
     room.updatedAt = clockNow();
   }
 
-  function runAction(room, action, body, token) {
+  function runAction(room, action, body, token, ip) {
     const before = { phase: room.phase, day: room.day, feedback: JSON.stringify(room.feedback || {}) };
-    if (action === 'llm_unlock') unlockLlm(room, body, token);
+    if (action === 'llm_unlock') unlockLlm(room, body, token, ip);
     else {
       if (action === 'start' || (action === 'advance' && room.phase === 'end')) injectProfiles(room);
       applyAction(room, action, body, token);
@@ -476,6 +487,8 @@ export async function createAppServer(options = {}) {
 
   // ── 云命令：只接受用服务端/房间公钥加密、两分钟内的命令；同一命令号只执行一次 ──
   const limitCloud = rateLimiter(240, 60e3);
+  // 云桥建房的全站总上限：云命令没有 IP 可分，令牌又可以随意编造，只按令牌计挡不住批量建房。
+  const limitCloudCreate = rateLimiter(30, 60e3);
   async function onCloudPacket(pkt, code = '') {
     const holder = code ? rooms.get(code) : serverKeys;
     const priv = holder?.cloudKeys?.ecdh?.priv;
@@ -489,6 +502,7 @@ export async function createAppServer(options = {}) {
     if (!limitCloud(token)) return;
     if (!code) {
       if (cmd.action !== 'create') return;
+      if (!limitCloudCreate('global')) return;
       const c = String(cmd.code || '').toUpperCase().replace(/[^A-Z0-9_-]/g, '').slice(0, 10);
       if (c.length < 2 || rooms.has(c) || rooms.size >= cfg.maxRooms) return;
       const room = createRoomState({ code: c, hostName: cmd.name, hostToken: token, fillBots: cmd.fillBots !== false, seatCount: cmd.seatCount, allowPresets: cfg.enablePresets });
@@ -520,11 +534,27 @@ export async function createAppServer(options = {}) {
     res.end(JSON.stringify(data));
   };
   const readBody = req => new Promise((ok, fail) => {
-    let s = '';
     // 客户端的错误带 HTTP 状态码（413 / 400），由外层按状态码返回，不算作服务器内部错误。
     const bad = (status, msg) => Object.assign(new Error(msg), { status });
-    req.on('data', c => { s += c; if (s.length > 65536) { fail(bad(413, '请求体过大')); req.destroy(); } });
-    req.on('end', () => { try { ok(s ? JSON.parse(s) : {}); } catch { fail(bad(400, 'JSON 格式错误')); } });
+    const chunks = [];
+    let bytes = 0;
+    let settled = false;
+    const done = (fn, v) => { if (!settled) { settled = true; fn(v); } };
+    req.on('data', c => {
+      if (settled) return;
+      bytes += c.byteLength;
+      if (bytes > 65536) { done(fail, bad(413, '请求体过大')); req.destroy(); return; }
+      chunks.push(c);
+    });
+    req.on('end', () => {
+      let v;
+      try { v = bytes ? JSON.parse(Buffer.concat(chunks).toString('utf8')) : {}; } catch { return done(fail, bad(400, 'JSON 格式错误')); }
+      // "null"、"[]"、"123" 都是合法 JSON，但后面按对象取字段会抛 TypeError 变成 500。
+      if (!v || typeof v !== 'object' || Array.isArray(v)) return done(fail, bad(400, 'JSON 格式错误：请求体必须是对象'));
+      done(ok, v);
+    });
+    req.on('error', err => done(fail, bad(400, err.message)));
+    req.on('close', () => done(fail, bad(400, '请求中断')));
   });
   const clientIp = req => clientIpOf(req, cfg.trustProxy);
   // 管理口令只认 Authorization 头（不接受 URL 参数，避免落进访问日志）；同一 IP 连续输错 5 次锁 10 分钟。
@@ -546,7 +576,8 @@ export async function createAppServer(options = {}) {
       const url = new URL(req.url || '/', 'http://x');
       const p = url.pathname;
       const ip = clientIp(req);
-      const token = String(req.headers['x-player-token'] || '');
+      // HTTP 请求的玩家令牌只认请求头；请求体里的 playerToken 只在没有请求头时作为兼容回退（见下方房间操作）。
+      const token = String(req.headers['x-player-token'] || '').slice(0, 64);
 
       // 健康检查在限流之前：容器 HEALTHCHECK、反代探活和前端探测服务端都不占配额，也不会被 429。
       if (p === '/health' || p === '/api/health') return json(res, 200, { ok: true, rooms: rooms.size, llm: Boolean(llm), cloudBridge: Boolean(bus) });
@@ -573,7 +604,7 @@ export async function createAppServer(options = {}) {
 
       if (p === '/api/rooms' && req.method === 'POST') {
         const b = await readBody(req);
-        const pt = String(b.playerToken || token || secureCode(16));
+        const pt = token || String(b.playerToken || '').slice(0, 64) || secureCode(16);
         if (!limitCreateIp(ip) || !limitCreate(`${ip}|${pt}`)) return json(res, 429, { ok: false, error: '创建房间过于频繁，请稍后再试' });
         if (rooms.size >= cfg.maxRooms) return json(res, 503, { ok: false, error: '服务器房间已满，请稍后再试' });
         const custom = String(b.customCode || '').trim().toUpperCase().replace(/[^A-Z0-9_-]/g, '').slice(0, 10);
@@ -588,10 +619,26 @@ export async function createAppServer(options = {}) {
 
       const m = p.match(/^\/api\/rooms\/([A-Za-z0-9_-]{2,10})(\/events)?$/);
       if (m) {
+        if (m[2] ? req.method !== 'GET' : req.method !== 'GET' && req.method !== 'POST') {
+          res.setHeader('Allow', m[2] ? 'GET' : 'GET, POST');
+          return json(res, 405, { ok: false, error: `不支持的请求方法：${req.method}` });
+        }
         const code = m[1].toUpperCase();
         const room = rooms.get(code);
-        const key = `${ip}|${token}`;
-        if (req.method === 'POST' ? !limitAction(key) : !limitRead(key)) return json(res, 429, { ok: false, error: '请求过于频繁，请稍后再试' });
+        if (req.method === 'POST') {
+          // 限流键与实际执行操作的令牌一致：只换请求头、请求体里固定一个令牌，绕不过同一令牌的限流。
+          const b = await readBody(req);
+          const pt = token || String(b.playerToken || '').slice(0, 64);
+          if (!limitAction(`${ip}|${pt}`)) return json(res, 429, { ok: false, error: '请求过于频繁，请稍后再试' });
+          if (!room) return json(res, 404, { ok: false, error: `未找到房间 ${code}` });
+          try {
+            runAction(room, b.action, b, pt, ip);
+            return json(res, 200, { ok: true, room: sanitizeRoomForViewer(room, pt) });
+          } catch (e) {
+            return json(res, 400, { ok: false, error: e.message || '操作失败' });
+          }
+        }
+        if (!limitRead(`${ip}|${token}`)) return json(res, 429, { ok: false, error: '请求过于频繁，请稍后再试' });
         if (!room) return json(res, 404, { ok: false, error: `未找到房间 ${code}` });
         if (m[2]) {
           if ((sseByIp.get(ip) || 0) >= 60) return json(res, 429, { ok: false, error: '连接数过多' });
@@ -610,15 +657,7 @@ export async function createAppServer(options = {}) {
             sseByIp.set(ip, Math.max(0, (sseByIp.get(ip) || 1) - 1));
           });
         }
-        if (req.method === 'GET') return json(res, 200, { ok: true, room: sanitizeRoomForViewer(room, token) });
-        const b = await readBody(req);
-        const pt = String(b.playerToken || token);
-        try {
-          runAction(room, b.action, b, pt);
-          return json(res, 200, { ok: true, room: sanitizeRoomForViewer(room, pt) });
-        } catch (e) {
-          return json(res, 400, { ok: false, error: e.message || '操作失败' });
-        }
+        return json(res, 200, { ok: true, room: sanitizeRoomForViewer(room, token) });
       }
 
       if (p.startsWith('/api/')) return json(res, 404, { ok: false, error: '未知接口' });

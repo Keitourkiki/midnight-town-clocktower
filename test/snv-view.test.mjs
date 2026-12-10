@@ -3,7 +3,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { applyAction } from '../engine.mjs';
-import { ensureCloudKeys, createCloudSnapshot, decodeCloudSnapshotForViewer, cloudCryptoAvailable } from '../cloud.mjs';
+import { ensureCloudKeys, createCloudSnapshot, decodeCloudSnapshotForViewer, cloudCryptoAvailable, signCloudPayload } from '../cloud.mjs';
 import { snvRoom, cleanup, dawn, dusk, execute, settle, untilPending, privateOf, tok, ST, night, viewOf, choose, fastForward } from './lib/snv.mjs';
 
 test.afterEach(cleanup);
@@ -134,4 +134,46 @@ test('云同步快照（梦殒春宵）：公开部分没有身份与阵营；�
   assert.equal(st.seats[3].role, 'vigormortis');
   assert.equal(st.seats[0].ability, 'dreamer');
   assert.ok(st.grimoire.reminders.length > 0);
+});
+
+test('云快照解码：签名有效、但数值、座位号、角色键被塞进 HTML 的快照，解码后都收敛成无害的值；正常终局的复盘原样保留', { skip: !cloudCryptoAvailable() && '当前环境没有 WebCrypto' }, async () => {
+  const room = snvRoom(['philosopher', 'snakecharmer', 'cerenovus', 'vigormortis', 'dreamer', 'savant', 'oracle']);
+  dawn(room, { 0: { characters: ['dreamer'] }, 1: [5], 2: { targets: [5], characters: ['juggler'] }, 4: [3] }, () => null, () => [3]);
+  applyAction(room, 'st_tool', { tool: 'end', align: 'good' }, ST);
+  assert.equal(room.phase, 'end');
+  await ensureCloudKeys(room);
+  const snap = await createCloudSnapshot(room);
+  const ok = await decodeCloudSnapshotForViewer(snap, tok(5));
+  const plain = JSON.parse(JSON.stringify(room.review));
+  assert.deepEqual(ok.review.roster, plain.roster, '正常的复盘名单解码后不变');
+  assert.deepEqual(ok.review.mvp, plain.mvp);
+  assert.deepEqual(ok.seats.map(s => s.role), room.seats.map(s => s.role));
+
+  // 恶意房主：快照签名有效，但公开字段里塞了 HTML。
+  const X = '<img src=x onerror=alert(1)>';
+  const bad = { seat: X, name: X, role: X, roleName: X, roleSymbol: X, align: X, alive: X, score: X, title: X, highlights: X };
+  const { sig: _sig, ...body } = snap;
+  const forged = await signCloudPayload(room.cloudKeys.sign.priv, {
+    ...body,
+    presetLocks: X,
+    onTheBlock: { seat: X, votes: X, tied: false, mad: true, why: X, replaced: X },
+    review: { ...body.review, mvp: bad, roster: [bad, null, 'x'], timeline: [{ day: X, text: X }], decisions: [{ day: X, pAfter: X, title: X }] },
+    seats: body.seats.map(s => ({ ...s, publicRole: X, publicDrunkAs: X }))
+  });
+  const v = await decodeCloudSnapshotForViewer(forged, tok(5), ok.hostKeyFp);
+  assert.equal(v.presetLocks, 0);
+  assert.deepEqual(v.onTheBlock, { seat: null, votes: 0, tied: false, mad: true, why: X, replaced: null });
+  assert.equal(v.review.roster.length, 1, '不是对象的名单项被丢弃');
+  for (const p of [v.review.mvp, v.review.roster[0]]) {
+    assert.deepEqual([p.seat, p.role, p.roleSymbol, p.score, p.align, p.alive, p.highlights], [0, '', '✧', 0, 'good', true, []]);
+  }
+  assert.equal(v.review.timeline[0].day, 0);
+  assert.deepEqual([v.review.decisions[0].day, v.review.decisions[0].pAfter], [0, 0]);
+  for (const s of v.seats) {
+    if (s.index === 5) assert.equal(s.role, 'savant', '本人的身份来自自己的加密包');
+    else assert.deepEqual([s.role, s.roleName, s.roleSymbol, s.roleAlign], [null, null, null, null], '不认识的角色键按未知处理');
+  }
+  const numeric = [v.presetLocks, v.onTheBlock.seat, v.onTheBlock.votes, v.onTheBlock.replaced, v.review.timeline[0].day, v.review.decisions[0].day, v.review.decisions[0].pAfter,
+    ...[v.review.mvp, v.review.roster[0]].flatMap(p => [p.seat, p.score, p.role, p.roleSymbol]), ...v.seats.flatMap(s => [s.role, s.roleSymbol, s.roleAlign])];
+  assert.ok(!JSON.stringify(numeric).includes('<'), '数值、座位号、角色与图标字段里没有 HTML');
 });

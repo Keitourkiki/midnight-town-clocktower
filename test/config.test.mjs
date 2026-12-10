@@ -71,7 +71,7 @@ test('Docker 镜像：COPY 列表覆盖 server.mjs 依赖的全部模块，且�
   assert.match(docker, /chown node:node \/data/, '数据卷目录要交给 node 用户，否则首次挂载命名卷后不可写');
 });
 
-test('请求体错误按客户端错误返回：JSON 格式错误 400、请求体过大 413；端口被占用时 createAppServer 拒绝而不是崩溃', async () => {
+test('请求体错误按客户端错误返回：JSON 格式错误或不是对象 400、请求体过大 413、不支持的方法 405；端口被占用时 createAppServer 拒绝而不是崩溃', async () => {
   const { createAppServer } = await import('../server.mjs');
   const os = await import('node:os');
   const dataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'mt-config-'));
@@ -83,6 +83,23 @@ test('请求体错误按客户端错误返回：JSON 格式错误 400、请求�
     assert.equal((await r1.json()).error, 'JSON 格式错误');
     const r2 = await post('x'.repeat(70000)).catch(() => null); // 服务端可能在读完前就断开连接
     if (r2) assert.equal(r2.status, 413);
+    // "null"、"[]"、"123" 是合法 JSON 但不是对象：按客户端错误返回 400，不再在取字段时抛 TypeError 变成 500。
+    const base = `http://127.0.0.1:${app.port}`;
+    const code = (await (await post(JSON.stringify({ name: '房主', seatCount: 5 }))).json()).room.code;
+    for (const body of ['null', '[]', '123', '"x"']) {
+      for (const p of ['/api/rooms', `/api/rooms/${code}`]) {
+        const r = await fetch(base + p, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body });
+        assert.equal(r.status, 400, `${p} ${body}`);
+        assert.match((await r.json()).error, /请求体必须是对象/);
+      }
+    }
+    // 房间接口只接受 GET / POST，推送流只接受 GET；其他方法 405（房间不存在时也一样）。
+    for (const [method, p] of [['DELETE', '/api/rooms/NOPE'], ['PUT', `/api/rooms/${code}`], ['POST', `/api/rooms/${code}/events`], ['DELETE', `/api/rooms/${code}/events`]]) {
+      const r = await fetch(base + p, { method });
+      assert.equal(r.status, 405, `${method} ${p}`);
+      await r.body?.cancel();
+    }
+    assert.equal((await fetch(`${base}/api/rooms/NOPE`)).status, 404, 'GET 不存在的房间仍是 404');
     await assert.rejects(
       createAppServer({ port: app.port, host: '127.0.0.1', dataDir: fs.mkdtempSync(path.join(os.tmpdir(), 'mt-config-')), quiet: true, llm: { enabled: false } }),
       e => e.code === 'EADDRINUSE'

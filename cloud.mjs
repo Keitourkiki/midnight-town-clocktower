@@ -5,8 +5,10 @@
 //     所有座位的包补齐到相同长度；公开日志里没有任何私密日志的痕迹。说书人的魔典同理。令牌从不明文出现在公共主题上。
 //   · 命令：客户端发给房主的命令用房主公布的 ECDH 公钥做一次性密钥协商后加密（含令牌与时间戳），
 //     旁听者拿不到令牌，也无法篡改；房主按命令编号去重、拒绝过期命令以防重放。
+//     发令前必须先验签快照并核对已信任的指纹（sealCommandForSnapshot），令牌绝不加密给未经确认的公钥。
 //   · 完整性：快照由房主的 ECDSA 密钥签名。客户端首次见到某房间时记下房主公钥指纹（或从邀请链接
 //     的 #h= 片段预先得知），之后指纹不符的快照一律拒收，防止有人伪造公开状态。
+//     服务端公布的公钥（server_keys）同样带签名与时间戳，可用 #s= 片段固定服务端指纹。
 // 需要 WebCrypto（HTTPS、localhost 或直接打开本地文件）。
 
 import { poisonedSeat } from './core.mjs';
@@ -20,6 +22,62 @@ const roleMetaOf = k => {
   const d = k ? roleDef(k) : null;
   return d ? [d.name, d.teamName, d.ability, d.icon, d.align] : null;
 };
+
+// ── 解码时的类型收敛 ──
+// 签名只证明快照出自房主，房主本人也可能不怀好意。数字、座位号、角色键这类字段在页面上会直接拼进 HTML，
+// 解码时先收敛成引擎会产生的类型：不认识的角色键当作未知，不是合法下标的座位号当作没有，非数字当作 0。
+const cloudNum = v => (typeof v === 'number' && Number.isFinite(v) ? v : 0);
+const cloudOptNum = v => (v == null ? null : cloudNum(v));
+const cloudSeatOf = (v, n) => (Number.isInteger(v) && v >= 0 && v < n ? v : null);
+const cloudSeatList = (xs, n) => (Array.isArray(xs) ? xs.filter(x => cloudSeatOf(x, n) != null) : []);
+const cloudRoleKey = k => (typeof k === 'string' && roleMetaOf(k) ? k : null);
+const cloudItems = xs => (Array.isArray(xs) ? xs.filter(x => x && typeof x === 'object') : []);
+
+function cloudRosterEntry(p, n) {
+  if (!p || typeof p !== 'object') return null;
+  const role = cloudRoleKey(p.role) || '';
+  return {
+    ...p,
+    seat: cloudSeatOf(p.seat, n) ?? 0,
+    name: String(p.name ?? ''),
+    role,
+    roleName: String(p.roleName ?? ''),
+    // 图标按本地角色表取（与 rules/review.mjs 相同），不用快照里的字符串。
+    roleSymbol: role ? roleMetaOf(role)[3] ?? '✧' : '✧',
+    align: p.align === 'evil' ? 'evil' : 'good',
+    alive: Boolean(p.alive),
+    score: cloudNum(p.score),
+    title: String(p.title ?? ''),
+    highlights: Array.isArray(p.highlights) ? p.highlights.map(h => String(h)) : []
+  };
+}
+
+function cloudReview(rv, n) {
+  if (!rv || typeof rv !== 'object') return null;
+  return {
+    ...rv,
+    mvp: cloudRosterEntry(rv.mvp, n),
+    roster: cloudItems(rv.roster).map(p => cloudRosterEntry(p, n)),
+    timeline: cloudItems(rv.timeline).map(l => ({ ...l, day: cloudNum(l.day) })),
+    decisions: cloudItems(rv.decisions).map(d => ({ ...d, day: cloudNum(d.day), pAfter: cloudOptNum(d.pAfter) }))
+  };
+}
+
+function cloudBlock(b, n) {
+  if (!b || typeof b !== 'object') return null;
+  return {
+    seat: cloudSeatOf(b.seat, n),
+    votes: cloudNum(b.votes),
+    tied: Boolean(b.tied),
+    ...(b.mad ? { mad: true, why: String(b.why ?? ''), replaced: cloudSeatOf(b.replaced, n) } : {})
+  };
+}
+
+// 本人包里的额外字段：呆瓜的截止时刻会拼进 data-deadline 属性。
+function cloudExtras(x) {
+  if (!x || typeof x !== 'object') return null;
+  return x.klutz && typeof x.klutz === 'object' ? { ...x, klutz: { ...x.klutz, deadline: cloudOptNum(x.klutz.deadline) } } : x;
+}
 
 const SNAPSHOT_VERSION = 7;
 const COMMAND_MAX_AGE_MS = 120000;
@@ -191,6 +249,39 @@ export async function verifySnapshot(snap) {
   }
 }
 
+/** 校验签名并核对已信任的指纹（pin 为空表示首次见到）。返回签名公钥指纹；签名无效或与 pin 不符时返回空串。 */
+export async function verifyPinnedSnapshot(snap, pin = '') {
+  const fp = await verifySnapshot(snap);
+  return fp && (!pin || pin === fp) ? fp : '';
+}
+
+/** 给公开载荷签名（服务端公布 server_keys 时用）。body 须带 hostKeys.sign 公钥，接收方用 verifySnapshot 校验。 */
+export async function signCloudPayload(signPriv, body) {
+  return { ...body, sig: await signSnapshot(signPriv, body) };
+}
+
+// 服务端每分钟重发一次公钥：超过 5 分钟没更新说明服务端已下线；时间戳比本机快 1 分钟以上的也不可信。
+const SERVER_KEYS_MAX_AGE_MS = 300000;
+const SERVER_KEYS_MAX_SKEW_MS = 60000;
+
+/** 客户端：校验服务端公布的公钥（签名、时间窗、可选的固定指纹）。返回服务端签名公钥指纹；不可信时返回空串。 */
+export async function verifyServerKeys(keys, pin = '', now = Date.now()) {
+  if (!keys?.ecdh?.x || !Number.isFinite(keys.at)) return '';
+  if (keys.at > now + SERVER_KEYS_MAX_SKEW_MS || now - keys.at >= SERVER_KEYS_MAX_AGE_MS) return '';
+  return verifyPinnedSnapshot(keys, pin);
+}
+
+/**
+ * 客户端：把命令加密给快照里的房主公钥。先验签快照并核对已信任的指纹，任何一项不符都拒绝：
+ * 公共主题上谁都能发一份自签名、带自己 ECDH 公钥的"快照"，不验签就加密会把令牌交给对方。
+ * 返回 { fp, packet }，调用方据 fp 记下（或保持）对该房间的信任。
+ */
+export async function sealCommandForSnapshot(snap, pin, cmd) {
+  const fp = await verifyPinnedSnapshot(snap, pin);
+  if (!fp || !snap.hostKeys?.ecdh?.x) throw new Error('房主签名或密钥指纹校验失败，已拒绝发送凭证');
+  return { fp, packet: await sealCommand(snap.hostKeys.ecdh, cmd) };
+}
+
 // ───────────────────────── 主题 ─────────────────────────
 
 /**
@@ -336,10 +427,15 @@ export async function decodeCloudSnapshotForViewer(snap, viewerToken, pin = '') 
   const hostInfo = isHost ? parseJson(await unsealText(snap.sealedHost, viewerToken)) : null;
   const stConfig = isStoryteller ? grimoire?.view?.config || null : hostInfo?.stConfig || null;
   const mine = mySeat !== -1 ? parseJson(String(await unsealText(snap.seats[mySeat].sealed, viewerToken) || '').trim()) : null;
+  const n = snap.seats.length;
+  const mineX = cloudExtras(mine?.x);
+  const mineWake = mine?.wake && typeof mine.wake === 'object'
+    ? { role: typeof mine.wake.role === 'string' ? mine.wake.role : null, count: cloudNum(mine.wake.count), deadline: cloudOptNum(mine.wake.deadline) }
+    : null;
 
   const seats = snap.seats.map((s, i) => {
-    let roleKey = revealAll ? s.publicRole : null;
-    let drunkAs = revealAll ? s.publicDrunkAs : null;
+    let roleKey = revealAll ? cloudRoleKey(s.publicRole) : null;
+    let drunkAs = revealAll ? cloudRoleKey(s.publicDrunkAs) : null;
     let masterSeat = null;
     let nightTargets = [];
     let alive = s.alive;
@@ -348,16 +444,16 @@ export async function decodeCloudSnapshotForViewer(snap, viewerToken, pin = '') 
     if (isStoryteller && grimoire?.seats?.[i]) {
       const g = grimoire.seats[i];
       extra = { ...(g.ability ? { ability: g.ability } : {}), ...(g.nightChars?.length ? { nightChars: g.nightChars } : {}), ...(g.keepsAbility ? { keepsAbility: true } : {}) };
-      roleKey = grimoire.seats[i].role || roleKey;
-      drunkAs = grimoire.seats[i].drunkAs || drunkAs;
-      masterSeat = grimoire.seats[i].masterSeat ?? null;
-      nightTargets = grimoire.seats[i].nightTargets || [];
+      roleKey = cloudRoleKey(grimoire.seats[i].role) || roleKey;
+      drunkAs = cloudRoleKey(grimoire.seats[i].drunkAs) || drunkAs;
+      masterSeat = cloudSeatOf(grimoire.seats[i].masterSeat, n);
+      nightTargets = cloudSeatList(grimoire.seats[i].nightTargets, n);
       if (typeof grimoire.seats[i].alive === 'boolean') alive = grimoire.seats[i].alive;
       if (typeof grimoire.seats[i].nightDone === 'boolean') nightDone = grimoire.seats[i].nightDone;
     } else if (i === mySeat && mine) {
-      roleKey = mine.role || roleKey;
-      masterSeat = mine.masterSeat ?? null;
-      nightTargets = mine.nightTargets || [];
+      roleKey = cloudRoleKey(mine.role) || roleKey;
+      masterSeat = cloudSeatOf(mine.masterSeat, n);
+      nightTargets = cloudSeatList(mine.nightTargets, n);
       if (typeof mine.nightDone === 'boolean' && nightDone == null) nightDone = mine.nightDone;
     }
     const roleMeta = roleMetaOf(roleKey);
@@ -365,7 +461,7 @@ export async function decodeCloudSnapshotForViewer(snap, viewerToken, pin = '') 
       ? `酒鬼(以为是${roleMetaOf(drunkAs)[0]})`
       : roleMeta ? roleMeta[0] : null;
     // 梦殒春宵里阵营会变（舞蛇人、方古跳跃）：说书人按魔典、本人按自己的包，其余按角色的默认阵营。
-    const align = isStoryteller && grimoire?.seats?.[i]?.align ? grimoire.seats[i].align : i === mySeat && mine?.x?.align ? mine.x.align : roleMeta ? roleMeta[4] : null;
+    const align = isStoryteller && grimoire?.seats?.[i]?.align ? grimoire.seats[i].align : i === mySeat && mineX?.align ? mineX.align : roleMeta ? roleMeta[4] : null;
     return {
       index: i, name: s.name, occupantType: s.occupantType, isHostSeat: s.isHostSeat, isMe: i === mySeat,
       ready: s.ready, alive, ghostVote: s.ghostVote, nightDone, dayEndReady: s.dayEndReady,
@@ -385,7 +481,7 @@ export async function decodeCloudSnapshotForViewer(snap, viewerToken, pin = '') 
   let myNightPrompt = '';
   if (snap.phase === 'night') {
     if (isStoryteller) myNightPrompt = buildNightPromptForRole(null, snap.day, true, false, true, Boolean(snap.resolving));
-    else if (mySeat !== -1) myNightPrompt = mine?.wake ? wakePrompt({ edition: snap.edition?.id }, mine.wake) : buildNightPromptForRole(mine?.role || null, snap.day, seats[mySeat].alive, seats[mySeat].nightDone, false, Boolean(snap.resolving));
+    else if (mySeat !== -1) myNightPrompt = mineWake ? wakePrompt({ edition: snap.edition?.id }, mineWake) : buildNightPromptForRole(cloudRoleKey(mine?.role), snap.day, seats[mySeat].alive, seats[mySeat].nightDone, false, Boolean(snap.resolving));
   }
 
   return {
@@ -405,10 +501,10 @@ export async function decodeCloudSnapshotForViewer(snap, viewerToken, pin = '') 
     nominated: snap.nominated || [],
     nominators: snap.nominators || [],
     voteState: snap.voteState || null,
-    onTheBlock: snap.onTheBlock || null,
+    onTheBlock: cloudBlock(snap.onTheBlock, n),
     winner: snap.winner || null,
-    review: snap.review || null,
-    presetLocks: snap.presetLocks || 0,
+    review: cloudReview(snap.review, n),
+    presetLocks: Math.max(0, Math.floor(cloudNum(snap.presetLocks))),
     joinRequests: hostInfo?.joinRequests || [],
     myHistory: mine?.history || null,
     myFeedback: null,
@@ -416,12 +512,12 @@ export async function decodeCloudSnapshotForViewer(snap, viewerToken, pin = '') 
     storytellerView: isStoryteller ? grimoire?.view || null : null,
     updatedAt: snap.updatedAt,
     viewer: {
-      seat: mySeat, isHost, isStoryteller, nightNeed: mine?.nightNeed || 0, nightPrompt: myNightPrompt, wake: mine?.wake || null,
+      seat: mySeat, isHost, isStoryteller, nightNeed: mine?.nightNeed || 0, nightPrompt: myNightPrompt, wake: mineWake,
       joinPending: Boolean(myFp && mySeat === -1 && (snap.pendingFps || []).includes(myFp)),
       nightPending: snap.nightPending || 0,
       receivedInfo: mine?.receivedInfo ?? null,
       watchOnly: Boolean(myFp && !isStoryteller && (snap.watchFps || []).includes(myFp)),
-      ...(mine?.x || {})
+      ...(mineX || {})
     }
   };
 }
@@ -577,12 +673,10 @@ export class MqttRoomBus {
             const msgStr = new TextDecoder().decode(u.slice(pos, pktEnd));
             try {
               const data = JSON.parse(msgStr);
-              const prevData = this.retainedCache.get(topic);
-              if (data && data.updatedAt && prevData && prevData.updatedAt && data.updatedAt < prevData.updatedAt) {
-                offset = pktEnd;
-                continue;
-              }
-              this.retainedCache.set(topic, data);
+              // 传输层不按 updatedAt 丢包：公共主题上谁都能发包，未经验签的时间戳不可信（伪造一帧极大的 updatedAt
+              // 就能让之后的真快照全被丢掉）。真伪与新旧由订阅者验签后判断。
+              // 本端自己以 retain 发布的主题，缓存只保留自己发的版本（重连后据此重发，不能换成别人发的包）。
+              if (!this.retainedTopics.has(topic)) this.retainedCache.set(topic, data);
               for (const [subFilter, set] of this.subs.entries()) {
                 if (
                   subFilter === topic ||

@@ -19,7 +19,7 @@ import { spawn } from 'node:child_process';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { createAppServer } from '../server.mjs';
 import { setRandomStreams, seededRandom } from '../core.mjs';
-import { MqttRoomBus, cloudTopics } from '../cloud.mjs';
+import { MqttRoomBus, cloudTopics, ensureCloudKeys, signCloudPayload, openCommand } from '../cloud.mjs';
 import { staleOutputs } from './build.mjs';
 import { miniBroker } from './lib/mini-broker.mjs';
 
@@ -155,6 +155,16 @@ const newContext = async cdp => (await cdp.send('Target.createBrowserContext', {
 // 这些请求失败是预期的：探测服务端是否存在、被屏蔽的公共 broker、图标。
 const EXPECTED_FAIL = [/\/api\/health$/, /^https?:\/\/localhost:3000\//, /emqx\.io/, /favicon\.ico$/];
 
+// 每个页面都记录被内容安全策略拦下的请求与脚本，并作为脚本错误报告（window.__cspProbe 为真时只记录，供主动探测用）。
+const CSP_WATCH = `(() => {
+  window.__csp = [];
+  document.addEventListener('securitypolicyviolation', e => {
+    const v = e.effectiveDirective + ' ' + (e.blockedURI || 'inline');
+    window.__csp.push(v);
+    if (!window.__cspProbe) console.error('CSP 拦截：' + v);
+  });
+})();`;
+
 async function openPage(cdp, browserContextId, name, { initScript = null } = {}) {
   const { targetId } = await cdp.send('Target.createTarget', { url: 'about:blank', browserContextId });
   const { sessionId } = await cdp.send('Target.attachToTarget', { targetId, flatten: true });
@@ -179,9 +189,11 @@ async function openPage(cdp, browserContextId, name, { initScript = null } = {})
   await send('Runtime.enable');
   await send('Page.enable');
   await send('Network.enable');
+  await send('Page.addScriptToEvaluateOnNewDocument', { source: CSP_WATCH });
   if (initScript) await send('Page.addScriptToEvaluateOnNewDocument', { source: initScript });
   page.eval = async expr => {
-    const r = await send('Runtime.evaluate', { expression: expr, awaitPromise: true, returnByValue: true });
+    // 页面带严格的 script-src（单文件版的 <meta> CSP）：测试驱动的表达式本身不受它限制。
+    const r = await send('Runtime.evaluate', { expression: expr, awaitPromise: true, returnByValue: true, allowUnsafeEvalBlockedByCSP: true });
     if (r.exceptionDetails) throw new Error(`${name} 执行出错：${r.exceptionDetails.exception?.description || r.exceptionDetails.text}`);
     return r.result.value;
   };
@@ -689,6 +701,20 @@ async function singleMode(cdp) {
     await a.click('#createRoomBtn');
     const code = (await a.waitFor(`(document.getElementById('roomCodeDisplay')?.textContent || '').trim().match(/^[A-Z0-9]{6}$/)?.[0]`, '本机开房', 20000)).trim();
     check(`无服务端、连不上公共 MQTT 时本机开房（${code}）`, Boolean(code));
+    // 单文件版的 <meta> CSP：即使有 HTML 被注入页面，内联事件脚本也不会执行。
+    const probe = await a.eval(`new Promise(r => {
+      window.__cspProbe = true;
+      window.__csp.length = 0;
+      const d = document.createElement('div');
+      d.innerHTML = '<img src="data:," onerror="window.__xss = 1">';
+      document.body.append(d);
+      setTimeout(() => {
+        d.remove();
+        window.__cspProbe = false;
+        r({ meta: Boolean(document.querySelector('meta[http-equiv="Content-Security-Policy"]')), ran: Boolean(window.__xss), blocked: window.__csp.filter(v => v.startsWith('script-src')).length });
+      }, 500);
+    })`);
+    check('单文件版内嵌 CSP：被注入的内联事件脚本不执行', probe.meta && !probe.ran && probe.blocked > 0, JSON.stringify(probe));
 
     const b = await openPage(cdp, ctx, '单文件·第二个标签页');
     pages.push(b);
@@ -742,6 +768,13 @@ async function cloudMode(cdp) {
   })();`;
   const TP = cloudTopics('');
   const bus = new MqttRoomBus(null, { urls: [broker.url] });
+  // 公共主题上的伪造者：订阅命令主题收集命令包，并发布 updatedAt 极大的假快照。
+  const evil = new MqttRoomBus(null, { urls: [broker.url] });
+  const attacker = {};
+  await ensureCloudKeys(attacker);
+  const pubKey = jwk => ({ kty: jwk.kty, crv: jwk.crv, x: jwk.x, y: jwk.y });
+  const evilKeys = { ecdh: pubKey(attacker.cloudKeys.ecdh.pub), sign: pubKey(attacker.cloudKeys.sign.pub) };
+  const stolen = [];
   const pages = [];
   try {
     const host = await openPage(cdp, await newContext(cdp), '云·房主', { initScript });
@@ -765,9 +798,20 @@ async function cloudMode(cdp) {
     check('朋友通过带指纹的邀请链接加入', (await friend.mySeat()) > 0);
     await host.waitFor(`(document.getElementById('humanCountDisplay')?.textContent || '').startsWith('2 真人')`, '房主看到朋友入座', 15000);
 
+    // 伪造两帧 updatedAt 极大的快照：一帧沿用真快照、只换上伪造者的 ECDH 公钥（签名随之失效），一帧用伪造者自己的密钥重新签名。
+    // 朋友的页面必须照常收到之后的真快照，也不能把令牌加密给伪造者的公钥。
+    evil.subscribe(TP.cmd(code), p => stolen.push(p));
+    const real = bus.retainedCache.get(TP.state(code));
+    const { sig: _sig, ...realBody } = real;
+    evil.publish(TP.state(code), { ...real, updatedAt: 9e15, hostKeys: { ...real.hostKeys, ecdh: evilKeys.ecdh } }, true);
+    evil.publish(TP.state(code), await signCloudPayload(attacker.cloudKeys.sign.priv, { ...realBody, updatedAt: 9e15, hostKeys: evilKeys }), true);
+    for (let t = 0; t < 60 && bus.retainedCache.get(TP.state(code))?.updatedAt !== 9e15; t++) await sleep(100);
+    check('伪造的快照已发到公共主题', bus.retainedCache.get(TP.state(code))?.updatedAt === 9e15);
+
     await host.click('#start');
     await phaseIs(host, '暗夜', 20000);
     await phaseIs(friend, '暗夜', 20000);
+    check('伪造的高 updatedAt 快照之后，朋友照常收到房主的新快照', true);
     check('朋友只看到自己的身份', /阵营/.test(await friend.text('#identityBody')) && (await friend.eval(`[...document.querySelectorAll('.seat:not(.me) .seatstatus')].every(s => !/阵营|镇民|爪牙|恶魔/.test(s.textContent))`)));
     await sleep(800);
     const snap = bus.retainedCache.get(TP.state(code));
@@ -785,9 +829,12 @@ async function cloudMode(cdp) {
     await doNight(friend);
     await phaseIs(friend, '白天', 25000);
     check('云同步下首夜结算完成，朋友进入白天', true);
+    const opened = await Promise.all(stolen.map(p => openCommand(attacker.cloudKeys.ecdh.priv, p)));
+    check(`伪造快照骗不走令牌：旁听者收集到 ${stolen.length} 个命令包，一个也解不开`, stolen.length > 0 && opened.every(x => x === null) && !JSON.stringify(stolen).includes(friendToken));
     await tokensNotInUrls(pages);
   } finally {
     for (const p of pages) check(`${p.name}：没有脚本错误或资源加载失败`, !p.errors.length, p.errors.slice(0, 3).join(' | '));
+    evil.close();
     bus.close();
     await broker.close();
   }

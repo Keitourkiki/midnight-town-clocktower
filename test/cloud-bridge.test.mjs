@@ -5,10 +5,23 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { createAppServer } from '../server.mjs';
-import { MqttRoomBus, sealCommand, decodeCloudSnapshotForViewer, cloudTopics } from '../cloud.mjs';
+import {
+  MqttRoomBus, sealCommand, openCommand, decodeCloudSnapshotForViewer, cloudTopics, ensureCloudKeys,
+  verifyPinnedSnapshot, verifyServerKeys, signCloudPayload, sealCommandForSnapshot
+} from '../cloud.mjs';
 import { miniBroker } from '../scripts/lib/mini-broker.mjs';
 
 const sleep = ms => new Promise(r => setTimeout(r, ms));
+const pubOnly = jwk => ({ kty: jwk.kty, crv: jwk.crv, x: jwk.x, y: jwk.y });
+const waitFor = async (fn, ms = 6000) => {
+  const t0 = Date.now();
+  while (Date.now() - t0 < ms) {
+    const v = await fn();
+    if (v) return v;
+    await sleep(50);
+  }
+  throw new Error('等待超时');
+};
 
 test('云桥：浏览器用服务端公钥加密建房命令；快照带房主签名；明文与重放的命令被忽略', { skip: typeof WebSocket === 'undefined' && '当前 Node 没有内置 WebSocket' }, async () => {
   const broker = await miniBroker();
@@ -16,15 +29,6 @@ test('云桥：浏览器用服务端公钥加密建房命令；快照带房主�
   const app = await createAppServer({ port: 0, host: '127.0.0.1', dataDir, cloudBridge: true, cloudNamespace: 'testns01', mqttUrls: [broker.url], quiet: true, llm: { enabled: false } });
   const TP = cloudTopics('testns01');
   const bus = new MqttRoomBus(null, { urls: [broker.url] });
-  const waitFor = async (fn, ms = 6000) => {
-    const t0 = Date.now();
-    while (Date.now() - t0 < ms) {
-      const v = await fn();
-      if (v) return v;
-      await sleep(50);
-    }
-    throw new Error('等待超时');
-  };
   const T1 = 'p_cloud_host_token1';
   const T2 = 'p_cloud_guest_token';
   try {
@@ -66,6 +70,87 @@ test('云桥：浏览器用服务端公钥加密建房命令；快照带房主�
     await sleep(300);
     assert.ok(!app.rooms.get('CLOUD1').logs.some(l => l.text === '串房间'));
   } finally {
+    bus.close();
+    await app.close();
+    await broker.close();
+    fs.rmSync(dataDir, { recursive: true, force: true });
+  }
+});
+
+test('云桥：伪造的高 updatedAt 快照冻结不了房间、骗不走令牌；未签名、被篡改或过期的 server_keys 被拒收', { skip: typeof WebSocket === 'undefined' && '当前 Node 没有内置 WebSocket' }, async () => {
+  const broker = await miniBroker();
+  const dataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'mt-cloud-'));
+  const app = await createAppServer({ port: 0, host: '127.0.0.1', dataDir, cloudBridge: true, cloudNamespace: 'testns02', mqttUrls: [broker.url], quiet: true, llm: { enabled: false } });
+  const TP = cloudTopics('testns02');
+  const bus = new MqttRoomBus(null, { urls: [broker.url] }); // 正常客户端
+  const evil = new MqttRoomBus(null, { urls: [broker.url] }); // 公共主题上的旁听者 / 伪造者
+  const attacker = {};
+  await ensureCloudKeys(attacker);
+  const evilEcdh = pubOnly(attacker.cloudKeys.ecdh.pub);
+  const evilSign = pubOnly(attacker.cloudKeys.sign.pub);
+  const T1 = 'p_cloud2_host_tok1';
+  const T2 = 'p_cloud2_guest_tok';
+  const stolen = [];
+  try {
+    // ③ 服务端公布的公钥带签名与时间戳。
+    bus.subscribe(TP.serverKeys, () => {});
+    const keys = await waitFor(() => bus.retainedCache.get(TP.serverKeys)?.sig && bus.retainedCache.get(TP.serverKeys));
+    const serverFp = await verifyServerKeys(keys);
+    assert.ok(serverFp, '服务端公布的公钥带有效签名');
+    assert.equal(await verifyServerKeys(keys, serverFp), serverFp, '与 #s= 固定的指纹一致');
+    const { sig: _sig, ...unsignedKeys } = keys;
+    assert.equal(await verifyServerKeys(unsignedKeys), '', '未签名的公钥被拒收');
+    assert.equal(await verifyServerKeys({ ...keys, ecdh: evilEcdh }), '', '换掉 ECDH 公钥后签名失效');
+    const selfSigned = await signCloudPayload(attacker.cloudKeys.sign.priv, { v: 7, ecdh: evilEcdh, sign: evilSign, hostKeys: { sign: evilSign }, at: Date.now() });
+    assert.equal(await verifyServerKeys(selfSigned, serverFp), '', '固定指纹后，别人自签名的公钥被拒收');
+    assert.equal(await verifyServerKeys(keys, '', keys.at + 300000), '', '超过 5 分钟的公钥被拒收');
+    assert.equal(await verifyServerKeys(keys, '', keys.at - 60001), '', '时间戳比本机快 1 分钟以上的公钥被拒收');
+    evil.publish(TP.serverKeys, { v: 7, ecdh: evilEcdh, sign: evilSign, at: Date.now() }, true);
+    await waitFor(() => bus.retainedCache.get(TP.serverKeys)?.ecdh?.x === evilEcdh.x);
+    assert.equal(await verifyServerKeys(bus.retainedCache.get(TP.serverKeys)), '', '公共主题上未签名的公钥公告被拒收');
+
+    bus.subscribe(TP.state('CLOUD2'), () => {});
+    bus.publish(TP.lobby, await sealCommand(keys.ecdh, { code: 'CLOUD2', action: 'create', playerToken: T1, name: '云房主', fillBots: true, seatCount: 7 }));
+    const snap1 = await waitFor(() => bus.retainedCache.get(TP.state('CLOUD2')));
+    const pin = await verifyPinnedSnapshot(snap1);
+    assert.ok(pin, '真房主的快照验签通过');
+    evil.subscribe(TP.cmd('CLOUD2'), pkt => stolen.push(pkt));
+
+    // 伪造两帧，updatedAt 都是 9e15：一帧沿用真快照、只换上攻击者的 ECDH 公钥（签名随之失效）；一帧用攻击者自己的密钥重新签名。
+    const { sig: _sig1, ...body1 } = snap1;
+    const tampered = { ...snap1, updatedAt: 9e15, hostKeys: { ...snap1.hostKeys, ecdh: evilEcdh } };
+    const forged = await signCloudPayload(attacker.cloudKeys.sign.priv, { ...body1, updatedAt: 9e15, hostKeys: { ecdh: evilEcdh, sign: evilSign } });
+    const seen = [];
+    bus.subscribe(TP.state('CLOUD2'), s => seen.push(s));
+    evil.publish(TP.state('CLOUD2'), tampered, true);
+    evil.publish(TP.state('CLOUD2'), forged, true);
+    await waitFor(() => seen.filter(s => s.updatedAt === 9e15).length >= 2);
+    assert.equal(bus.retainedCache.get(TP.state('CLOUD2')).updatedAt, 9e15, '公共主题上的最后一帧是伪造的');
+    assert.equal(await verifyPinnedSnapshot(tampered), '', '换了公钥的快照即使首次见到也验签失败');
+    for (const f of [tampered, forged]) {
+      assert.equal(await verifyPinnedSnapshot(f, pin), '', '已记下指纹的客户端拒收伪造快照');
+      await assert.rejects(sealCommandForSnapshot(f, pin, { code: 'CLOUD2', action: 'join', playerToken: T2 }), /校验失败/, '不会把令牌加密给伪造快照里的公钥');
+    }
+
+    // ① 伪造帧之后，真房主的新快照仍照常送达（传输层不再因为 updatedAt 较小而丢弃）。
+    bus.publish(TP.cmd('CLOUD2'), (await sealCommandForSnapshot(snap1, pin, { code: 'CLOUD2', action: 'join', playerToken: T2, name: '云玩家' })).packet);
+    const v2 = await waitFor(async () => {
+      for (const s of seen) {
+        if (s.updatedAt === 9e15 || !(await verifyPinnedSnapshot(s, pin))) continue;
+        const v = await decodeCloudSnapshotForViewer(s, T2, pin);
+        if (v.viewer.seat >= 0) return v;
+      }
+      return null;
+    });
+    assert.ok(v2.viewer.seat >= 0, '真房主处理了入座命令，新快照被客户端收到');
+
+    // ② 旁听者收集到的命令包一个也解不开，里面也没有明文令牌。
+    bus.publish(TP.cmd('CLOUD2'), (await sealCommandForSnapshot(snap1, pin, { code: 'CLOUD2', action: 'chat', playerToken: T2, text: '你好' })).packet);
+    await waitFor(() => stolen.length >= 2);
+    for (const p of stolen) assert.equal(await openCommand(attacker.cloudKeys.ecdh.priv, p), null);
+    assert.ok(!JSON.stringify(stolen).includes(T2));
+  } finally {
+    evil.close();
     bus.close();
     await app.close();
     await broker.close();

@@ -1,6 +1,6 @@
 // 公开信念：在可能世界上累积证据权重，得到"线下交流后全桌会多怀疑谁"。
 
-import { consistent, deathKeysOf, evidenceSig, itemLik, itemNoise, mixSource, publicLik, sourceParams } from './evidence.mjs';
+import { consistent, deathKeysOf, evidenceSig, itemLikFor, itemNoise, mixSource, publicLik, sourceParams } from './evidence.mjs';
 import { worlds } from './worlds.mjs';
 import { editionOf } from '../rules/registry.mjs';
 import { getBaseSetup } from '../rules/setup-counts.mjs';
@@ -51,7 +51,8 @@ function buildContext(room, opts) {
       const repeat = src.seen.has(sig);
       src.seen.add(sig);
       const tm = facts ? { day: e.day, deathKey, facts } : { day: e.day, deathKey };
-      for (let j = 0; j < W.n; j++) src.lrel[j] *= itemLik(e.ev, W.demon[j], W.mask[j], N, alive, tm, T ? T[j] : 0);
+      const lik = itemLikFor(e.ev);
+      for (let j = 0; j < W.n; j++) src.lrel[j] *= lik(W.demon[j], W.mask[j], N, alive, tm, T ? T[j] : 0);
       if (!repeat) {
         src.k++;
         src.nz *= itemNoise(e.ev, N, m);
@@ -80,10 +81,11 @@ export function hypWeights(ctx, info, pub) {
       const nz0 = src ? src.nz : 1;
       const nz1 = src?.seen.has(evidenceSig(info.ev, day, deathKey)) ? nz0 : nz0 * itemNoise(info.ev, N, m);
       const tm = facts ? { day, deathKey, facts } : { day, deathKey };
+      const lik = itemLikFor(info.ev);
       for (let j = 0; j < W.n; j++) {
         const lr0 = src ? src.lrel[j] : 1;
         const old = src ? mixSource(src, lr0, nz0) : 1;
-        w[j] = (w[j] / old) * mixSource(src || p, lr0 * itemLik(info.ev, W.demon[j], W.mask[j], N, alive, tm, T ? T[j] : 0), nz1);
+        w[j] = (w[j] / old) * mixSource(src || p, lr0 * lik(W.demon[j], W.mask[j], N, alive, tm, T ? T[j] : 0), nz1);
       }
     }
   }

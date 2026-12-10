@@ -26,7 +26,6 @@ export function evaluate(ctx, hyp = {}) {
   const demonSeat = roles.findIndex((r, i) => roleTeam(r) === 'demon' && alive[i]);
 
   const demon = new Float64Array(N);
-  const evil = new Float64Array(N);
   const T = W.type;
   let Z = 0;
   let V = 0;
@@ -37,13 +36,25 @@ export function evaluate(ctx, hyp = {}) {
     demon[d] += x;
     Z += x;
     if (T && T[j]) V += x;
-    const msk = W.mask[j];
-    for (let i = 0; i < N; i++) if ((msk >>> i) & 1) evil[i] += x;
   }
+  // 每个座位是邪恶的概率：只有局势分析（analyzeRoom）读它；给候选打分时不需要，所以用到时才算（与原来逐项相同的累加顺序）。
+  let evilCache = null;
+  const evilBelief = () => {
+    if (evilCache) return evilCache;
+    const evil = new Float64Array(N);
+    for (let j = 0; j < W.n; j++) {
+      if (!alive[W.demon[j]]) continue;
+      const x = w[j];
+      const msk = W.mask[j];
+      for (let i = 0; i < N; i++) if ((msk >>> i) & 1) evil[i] += x;
+    }
+    if (Z > 0) for (let i = 0; i < N; i++) evil[i] /= Z;
+    evilCache = Array.from(evil);
+    return evilCache;
+  };
   if (Z > 0) {
     for (let i = 0; i < N; i++) {
       demon[i] /= Z;
-      evil[i] /= Z;
     }
   }
   const pr = votePressure(room, alive);
@@ -57,7 +68,7 @@ export function evaluate(ctx, hyp = {}) {
     pTrue,
     demonSeat,
     belief,
-    evilBelief: Array.from(evil),
+    get evilBelief() { return evilBelief(); },
     alive,
     extra,
     execLeft: Math.floor((alive.filter(Boolean).length - 1) / 2)

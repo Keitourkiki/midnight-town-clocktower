@@ -3,7 +3,7 @@
 <html lang="zh-CN">
 <head>
   <meta charset="utf-8">
-  <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'sha256-KRFvmN53sXgEToaRtpkyvlpshVYdtLAqAf46kku2hrk='; style-src 'self' 'unsafe-inline'; img-src 'self' data:; connect-src 'self' http://localhost:3000 http://127.0.0.1:* ws://127.0.0.1:* wss://broker-cn.emqx.io:8084 wss://broker.emqx.io:8084; base-uri 'none'">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'sha256-U6txQ3C/kzhd5QFEvIqqCgn/m8XhktZbf/m8+mSIJOM='; style-src 'self' 'unsafe-inline'; img-src 'self' data:; connect-src 'self' http://localhost:3000 http://127.0.0.1:* ws://127.0.0.1:* wss://broker-cn.emqx.io:8084 wss://broker.emqx.io:8084; base-uri 'none'">
   <meta name="viewport" content="width=device-width,initial-scale=1">
   <meta name="theme-color" content="#121316">
   <title>午夜镇 · 血染钟楼（多人联机版）</title>
@@ -3023,14 +3023,16 @@ function isStandardSetup(roles, room = null) {
 function buildGameRecord(room) {
   const winAlign = String(room.winner || '').includes('邪恶') ? 'evil' : 'good';
   const roles = room.setupRoles || room.seats.map(s => s.role);
+  // 结束时间取终局那一刻（checkWin 记下的 endedAt）；旧存档没有这个字段时退回当前时间。
+  const endTs = room.endedAt || clockNow();
   return scrubNames({
     type: 'game',
     v: 3,
     id: room.recordId,
     edition: room.edition || 'tb',
     startedAt: room.startedAt ? new Date(room.startedAt).toISOString() : null,
-    endedAt: new Date(clockNow()).toISOString(),
-    durationMin: room.startedAt ? Math.round((clockNow() - room.startedAt) / 6000) / 10 : null,
+    endedAt: new Date(endTs).toISOString(),
+    durationMin: room.startedAt ? Math.round((endTs - room.startedAt) / 6000) / 10 : null,
     knowledge: KNOWLEDGE.version,
     features: winFeaturesOf(room),
     players: room.seats.length,
@@ -3535,6 +3537,8 @@ function checkWin(room) {
 
   if (room.winner) {
     room.phase = 'end';
+    // 终局时刻只记一次：对局记录的结束时间与时长以它为准（服务端重启后补写记录也不会把停机时间算进时长）。
+    room.endedAt = room.endedAt || clockNow();
     room.night = null;
     room.stPending = null;
     room.voteState = null;
@@ -3711,6 +3715,8 @@ function startGameState(room, { playerToken, clientHistory }) {
     nominated: [], nominators: [], voteState: null, onTheBlock: null, bluffs: [], bluffKeys: [],
     ledger: [], stLog: [], stPending: null, night: null, setupDraft: null, setupSummary: null, setupRoles: null,
     forecasts: [], coverWorld: null, feedback: {}, recordId: null, joinRequests: [], midGameHost: false,
+    // 单局的记账标记：终局时刻（checkWin 写入）与服务端是否已写入对局记录、是否收问卷（server.mjs 写入，随房间持久化）。
+    endedAt: null, recordWritten: false, recordKept: false,
     grimoireSeen: room.storyteller ? [room.storyteller.playerToken] : [],
     seatHistory: Object.fromEntries(room.seats.filter(s => s.occupantType === 'human').map(s => [s.playerToken, s.index])),
     startedAt: clockNow(),

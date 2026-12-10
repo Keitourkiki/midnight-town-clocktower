@@ -209,10 +209,17 @@ export async function createAppServer(options = {}) {
       log('  ⚠ 保存失败：', e.message);
     }
   }
+  // 返回是否真的写进了文件（关闭记录或写盘失败时为 false）。
   function appendRecord(obj) {
-    if (!cfg.recordGames) return;
+    if (!cfg.recordGames) return false;
     const file = path.join(RECORD_DIR, `${new Date().toISOString().slice(0, 7)}.jsonl`);
-    try { fs.appendFileSync(file, JSON.stringify(obj) + '\n'); } catch (e) { log('  ⚠ 写入对局记录失败：', e.message); }
+    try {
+      fs.appendFileSync(file, JSON.stringify(obj) + '\n');
+      return true;
+    } catch (e) {
+      log('  ⚠ 写入对局记录失败：', e.message);
+      return false;
+    }
   }
 
   // ── 云桥（公共 MQTT）──
@@ -348,16 +355,24 @@ export async function createAppServer(options = {}) {
     return rec.humans >= cfg.recordMinHumans && (rec.durationMin ?? 0) >= cfg.recordMinMinutes && !rec.presetLocks;
   }
 
+  // 一局只记账一次。标记写在房间上（随 rooms.json 持久化），服务端重启后不会重复写记录、也不会漏收问卷；
+  // 内存里的两个集合只是同一进程内的快速判断。
   function afterChange(room, before) {
-    if (room.phase === 'end' && room.recordId && !writtenRecords.has(room.recordId)) {
+    if (room.phase === 'end' && room.recordId && !room.recordWritten && !writtenRecords.has(room.recordId)) {
       writtenRecords.add(room.recordId);
       const rec = buildGameRecord(room);
       rec.seats.forEach(s => { s.profileId = anonId(s.profileId); });
       // 玩家档案（历史胜率、身份轮换）也只从够格的对局累积：测试预设局、单人带 AI 秒退的局不算。
       if (recordable(rec)) {
-        keptRecords.add(room.recordId);
-        appendRecord(rec);
+        // 写盘成功才算记过账：失败时重启后还会再试一次（结束时间取终局时刻，不受停机影响）。
+        if (appendRecord(rec)) {
+          room.recordWritten = true;
+          room.recordKept = true;
+          keptRecords.add(room.recordId);
+        }
         saveProfiles(room);
+      } else {
+        room.recordWritten = true;
       }
       if (llm && cfg.llm.summary && before.phase !== 'end' && llmAllowed(room)) llmSummary(room);
     }
@@ -391,7 +406,7 @@ export async function createAppServer(options = {}) {
       if (action === 'start' || (action === 'advance' && room.phase === 'end')) injectProfiles(room);
       applyAction(room, action, body, token);
     }
-    if (action === 'feedback' && keptRecords.has(room.recordId) && JSON.stringify(room.feedback) !== before.feedback) {
+    if (action === 'feedback' && (room.recordKept || keptRecords.has(room.recordId)) && JSON.stringify(room.feedback) !== before.feedback) {
       const key = Object.entries(room.feedback).sort((a, b) => b[1].at - a[1].at)[0];
       if (key) appendRecord({ type: 'feedback', recordId: room.recordId, ...key[1] });
     }
@@ -516,7 +531,25 @@ export async function createAppServer(options = {}) {
   }
 
   if (bus) bus.subscribe(topics.lobby, pkt => onCloudPacket(pkt));
-  for (const r of Object.values(readJson(ROOMS_FILE, {}))) if (r?.code) await addRoom(r).catch(e => log(`  ⚠ 恢复房间失败：${e.message}`));
+
+  // 恢复已终局房间的记账状态。旧版存档没有 recordWritten / recordKept：房间是在终局记账之后才落盘的，
+  // 所以一律当作已经处理过，再按记录目录里有没有这一局判断是否收问卷。
+  let recordedIds = null;
+  function restoreRecordFlags(r) {
+    if (r.phase !== 'end' || !r.recordId) return;
+    if (r.recordWritten === undefined) {
+      recordedIds ||= new Set(readRecordLines(RECORD_DIR).filter(l => l.type === 'game' && l.id).map(l => l.id));
+      r.recordWritten = true;
+      r.recordKept = recordedIds.has(r.recordId);
+    }
+    if (r.recordWritten) writtenRecords.add(r.recordId);
+    if (r.recordKept) keptRecords.add(r.recordId);
+  }
+  for (const r of Object.values(readJson(ROOMS_FILE, {}))) {
+    if (!r?.code) continue;
+    restoreRecordFlags(r);
+    await addRoom(r).catch(e => log(`  ⚠ 恢复房间失败：${e.message}`));
+  }
 
   // ── HTTP ──
   // 限流按"令牌 + IP"计：同一校园网/NAT 后面的多名玩家互不影响；再加一个宽松的单 IP 总上限。

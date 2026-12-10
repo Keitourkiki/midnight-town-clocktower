@@ -7,6 +7,8 @@ import path from 'node:path';
 import { spawn } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { createAppServer, configFromEnv, sharedModuleFile } from '../server.mjs';
+import { setClock } from '../core.mjs';
+import { readRecordLines } from '../records.mjs';
 
 const APP_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 
@@ -295,6 +297,53 @@ test('大模型费用护栏：最少真人数、房间解锁码、每日上限�
   } finally {
     await t.cleanup();
     await llm.close();
+  }
+});
+
+test('对局记录跨重启：终局后重启再交问卷，记录里恰好一局（时长不含停机时间）和一份问卷；不够格的短局重启后也不会混入', async () => {
+  let now = Date.UTC(2027, 0, 1, 12, 0, 0);
+  setClock(() => now);
+  const dataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'mt-restart-'));
+  const start = () => createAppServer({ port: 0, host: '127.0.0.1', dataDir, cloudBridge: false, quiet: true, recordMinHumans: 0, recordMinMinutes: 5, nightMinMs: 0, llm: { enabled: false } });
+  const post = async (app, p, body) => {
+    const res = await fetch(`http://127.0.0.1:${app.port}${p}`, { method: 'POST', headers: { 'Content-Type': 'application/json', 'X-Player-Token': HOST }, body: JSON.stringify(body) });
+    const data = await res.json();
+    if (res.status !== 200) throw new Error(`${body.action || 'create'}: ${data.error}`);
+    return data.room;
+  };
+  // 房主坐说书人席，AI 补满座位；开局后过 minutes 分钟由说书人直接判定终局。
+  const playToEnd = async (app, code, minutes) => {
+    await post(app, '/api/rooms', { name: '房主', seatCount: 5, fillBots: true, customCode: code });
+    await post(app, `/api/rooms/${code}`, { action: 'claim_storyteller', name: '说书人' });
+    await post(app, `/api/rooms/${code}`, { action: 'start' });
+    await post(app, `/api/rooms/${code}`, { action: 'st_setup', op: 'confirm' });
+    now += minutes * 60e3;
+    assert.equal((await post(app, `/api/rooms/${code}`, { action: 'st_tool', tool: 'end', align: 'good' })).phase, 'end');
+  };
+  const lines = type => readRecordLines(path.join(dataDir, 'records')).filter(l => l.type === type);
+  let app = null;
+  try {
+    app = await start();
+    await playToEnd(app, 'LONG01', 10);
+    await playToEnd(app, 'SHORT1', 2);
+    assert.equal(lines('game').length, 1, '只有够格的那局写入记录');
+    await app.close();
+    app = null;
+
+    now += 25 * 60e3; // 停机 25 分钟
+    app = await start();
+    await post(app, '/api/rooms/LONG01', { action: 'feedback', fun: 4, balance: 0 });
+    await post(app, '/api/rooms/SHORT1', { action: 'feedback', fun: 2 });
+    const games = lines('game');
+    assert.equal(games.length, 1, '重启后不会再写一条重复的对局记录');
+    assert.equal(games[0].durationMin, 10, '时长按终局时刻计算，不含停机时间');
+    const fb = lines('feedback');
+    assert.equal(fb.length, 1, '重启后的第一份问卷照常写入，短局的问卷不写');
+    assert.equal(fb[0].recordId, games[0].id);
+  } finally {
+    setClock(null);
+    await app?.close();
+    fs.rmSync(dataDir, { recursive: true, force: true });
   }
 });
 // ── 上线适配：反代真实 IP、SSE、URL 令牌、健康检查、DATA_DIR ──

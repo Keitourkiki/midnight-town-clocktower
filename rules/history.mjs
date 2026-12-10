@@ -105,14 +105,16 @@ export function isStandardSetup(roles, room = null) {
 export function buildGameRecord(room) {
   const winAlign = String(room.winner || '').includes('邪恶') ? 'evil' : 'good';
   const roles = room.setupRoles || room.seats.map(s => s.role);
+  // 结束时间取终局那一刻（checkWin 记下的 endedAt）；旧存档没有这个字段时退回当前时间。
+  const endTs = room.endedAt || clockNow();
   return scrubNames({
     type: 'game',
     v: 3,
     id: room.recordId,
     edition: room.edition || 'tb',
     startedAt: room.startedAt ? new Date(room.startedAt).toISOString() : null,
-    endedAt: new Date(clockNow()).toISOString(),
-    durationMin: room.startedAt ? Math.round((clockNow() - room.startedAt) / 6000) / 10 : null,
+    endedAt: new Date(endTs).toISOString(),
+    durationMin: room.startedAt ? Math.round((endTs - room.startedAt) / 6000) / 10 : null,
     knowledge: KNOWLEDGE.version,
     features: winFeaturesOf(room),
     players: room.seats.length,

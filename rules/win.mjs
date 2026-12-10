@@ -23,6 +23,8 @@ export function checkWin(room) {
 
   if (room.winner) {
     room.phase = 'end';
+    // 终局时刻只记一次：对局记录的结束时间与时长以它为准（服务端重启后补写记录也不会把停机时间算进时长）。
+    room.endedAt = room.endedAt || clockNow();
     room.night = null;
     room.stPending = null;
     room.voteState = null;

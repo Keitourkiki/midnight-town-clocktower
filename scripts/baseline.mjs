@@ -1,8 +1,9 @@
 // 基线报表：用带种子的自对局给当前版本拍一张"体检照"，之后每个算法改动都和它逐局配对比较。
 //
 //   node scripts/baseline.mjs                                   # 5/7/10/13 人 × 4 种风格 × 每格每个种子 300 局，另跑 1650 局校准
-//   node scripts/baseline.mjs --seeds v1,v1b,v1c --out docs/baseline/tb-v1
-//   node scripts/baseline.mjs --compare docs/baseline/tb-v1.json   # 用同样的种子跑当前代码，与旧报表逐局配对比较
+//   node scripts/baseline.mjs --seeds v1,v1b,v1c --out docs/baseline/tb-v3        # 重新生成当前版本的暗流涌动报表
+//   node scripts/baseline.mjs --compare docs/baseline/tb-v3.json   # 用同样的种子跑当前代码，与报表逐局配对比较（梦殒春宵：docs/baseline/snv-p4.json）
+//   不给 --out 时写到 .data/（不进仓库），避免误覆盖 docs/baseline/ 里的报表
 //   node scripts/baseline.mjs --perf                            # 只测单次裁定耗时（请在机器空闲时单独运行）
 //
 // 第 g 局的种子 = 种子:人数:g。引擎四条随机流与模拟玩家各用独立种子（见 simulate.mjs 的 seedGame）。
@@ -193,7 +194,7 @@ const model = arg('model', 'v2');
 const edition = arg('edition', 'tb');
 
 if (flag('perf')) {
-  const out = path.resolve(ROOT, arg('out', 'docs/baseline/tb-v1-perf'));
+  const out = path.resolve(ROOT, arg('out', '.data/baseline-perf'));
   const t0 = Date.now();
   const rows = perfRun({ sizes: String(arg('sizes', '5,7,10,13,15')).split(',').map(Number), games: Number(arg('games', 12)), reps: Number(arg('reps', 3)), seed: seeds[0], edition });
   const report = { generatedAt: new Date().toISOString(), ...gitInfo(), machine: machine(), knowledge: KNOWLEDGE.version, edition, rows, seconds: Math.round((Date.now() - t0) / 1000) };
@@ -262,7 +263,7 @@ if (calN > 0) {
   }
 }
 
-const out = path.resolve(ROOT, arg('out', 'docs/baseline/tb-v1'));
+const out = path.resolve(ROOT, arg('out', '.data/baseline'));
 const report = {
   generatedAt: new Date().toISOString(), ...gitInfo(), machine: machine(), knowledge: KNOWLEDGE.version,
   seeds, games, intensity, simulator: simVariant ? `agents-${simVariant}` : 'simple', agents: simVariant, model, edition, simSeconds, cells, calibration

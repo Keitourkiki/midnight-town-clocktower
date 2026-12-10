@@ -67,7 +67,7 @@ docker run -d --name midnight-town -p 3000:3000 -v midnight-data:/data --env-fil
 npm test               # 全部单元与集成测试（规则、防泄露、说书人、加密与云桥、服务端与大模型编排、部署配置、黄金对照全部场景、独立合法性检查）
 npm run check          # = 单文件版是否最新 + npm test，提交前跑这一条（CI 也跑这两步）
 npm run build          # 由 dist/ 与共享模块生成根目录的两份单文件版 HTML（请勿手改单文件版；npm run build:check 只检查）
-npm run golden         # 黄金对照：42 个带种子的场景逐步比较各视角的可见输出（npm run golden:bundle 测发布的单文件版；diff <场景> 定位分歧）
+npm run golden         # 黄金对照：暗流涌动 42 个、梦殒春宵 13 个带种子的场景逐步比较各视角的可见输出（--edition snv；npm run golden:bundle 测单文件版；diff <场景> 定位分歧）
 npm run e2e            # 浏览器端到端（Node 22+、本机 Chrome/Edge，或用 CHROME_PATH 指定）：服务端、单文件、跨网云三种模式
 npm run simulate       # 自对局：比较各风格、各人数下的善良胜率（--seed 可复现、可逐局配对）
 npm run calibrate      # 校准：--sim 自对局 / --records 真实记录 / --csv 线下历史对局
@@ -96,7 +96,7 @@ index.html, 午夜镇-血染钟楼-跨网联机单文件版.html
                       由 scripts/build.mjs 生成的单文件版（两份内容相同，请勿手改）
 scripts/              构建、黄金对照、自对局、校准、基线、端到端、上线验收；lib/ 为它们共用的驱动与独立合法性检查
 test/                 node:test 测试；golden/ 为黄金对照与界面文字快照的录制文件
-docs/                 技术报告、实现思路、部署与 API、玩法指南、评审记录、v2 演进方案与交接说明；baseline/ 为基线报表
+docs/                 技术报告、部署与 API、玩法指南、数据与校准说明；baseline/ 为当前版本的基线报表
 .data/                运行数据（DATA_DIR 默认位置，不进仓库、不进镜像）
 ```
 
@@ -105,13 +105,11 @@ docs/                 技术报告、实现思路、部署与 API、玩法指南
 | 文档 | 内容 |
 |---|---|
 | [docs/AI说书人技术论文.md](docs/AI说书人技术论文.md) | 第一阶段技术报告（原先嵌在本 README 顶部，内容不变） |
-| [docs/AI说书人技术论文-v2.md](docs/AI说书人技术论文-v2.md) | 第二阶段技术报告：v2 的结构重构、算法 v2、梦殒春宵 |
-| [docs/AI说书人实现思路.md](docs/AI说书人实现思路.md) | 算法与架构全貌、验证结果、待评审问题与评审提示词 |
+| [docs/AI说书人技术论文-v2.md](docs/AI说书人技术论文-v2.md) | 第二阶段技术报告：测量基建、结构重构、暗流涌动算法 v2、梦殒春宵的规则与 AI 说书人；第 12 节为终态指标与验收结果 |
 | [docs/部署与API.md](docs/部署与API.md) | 部署到个人网站、安全设置、大模型接入与费用护栏、HTTP 接口 |
 | [docs/玩法指南.md](docs/玩法指南.md) | 规则与每个角色的玩法提示（由 `scripts/guide.mjs` 生成） |
 | [docs/社区经验与真实数据.md](docs/社区经验与真实数据.md) | 社区经验与真实数据、问卷说明、校准命令与所需局数 |
-| [docs/评审意见处理记录.md](docs/评审意见处理记录.md) · [docs/评审/P0自查与改进.md](docs/评审/P0自查与改进.md) | 历轮评审与自查的逐条处理 |
-| [docs/v2演进方案.md](docs/v2演进方案.md) · [docs/v2交接说明.md](docs/v2交接说明.md) | v2 各阶段的交付与闸门；当前状态、已知问题与下一步 |
+| [docs/baseline/](docs/baseline/) | 当前版本的基线报表：暗流涌动 `tb-v3`、梦殒春宵 `snv-p4`（胜率、预测偏差、合法性检查、单次裁定耗时），之后的改动用 `--compare` 与它们逐局配对比较 |
 | [CHANGELOG.md](CHANGELOG.md) | 版本变更记录 |
 | [.env.example](.env.example) | 全部环境变量 |
 

@@ -2,7 +2,7 @@
 // SNV_ROLE_PRIOR 是按社区经验给的先验（信息强的镇民、舞蛇人偏善良；镜像双子、涡流、诺-达鲺偏邪恶）；
 // SNV_ROLE_STRENGTH / SNV_SETUP_BIAS 用两个独立种子（snvv3a/snvv3b）的 4399 局纯随机自对局合并后向先验收缩拟合（λ=10，λ 本身也按交叉验证选择）。
 // 人数分段在两批数据上都没有改善交叉验证（第二批 Brier 0.2216 → 0.2218），所以先只采纳全局强度；分段结构保留给真实对局或更大的新种子样本。
-// 模拟玩家不会伪装、不会利用心上人或理发师之类的角色，真实对局积累后应再用 --records 校准（见 docs/v2演进方案.md）。
+// 模拟玩家不会伪装、不会利用心上人或理发师之类的角色，真实对局积累后应再用 calibrate --records --edition snv 校准（见 docs/社区经验与真实数据.md）。
 
 export const SNV_ROLE_PRIOR = {
   clockmaker: 0.05, dreamer: 0.15, snakecharmer: 0.25, mathematician: 0.05, flowergirl: 0.1, towncrier: 0.1, oracle: 0.15,

@@ -615,7 +615,7 @@ p_c = (1 − η) · softmax(u / T)_c + η / k
 2. bra1n/townsquare，`src/roles.json`（夜晚顺序）。https://github.com/bra1n/townsquare
 3. Brier, G. W. (1950). Verification of forecasts expressed in terms of probability. *Monthly Weather Review*, 78(1), 1–3.
 4. Cowling, P. I., Powley, E. J., & Whitehouse, D. (2012). Information Set Monte Carlo Tree Search. *IEEE Transactions on Computational Intelligence and AI in Games*, 4(2), 120–143.
-5. 项目内文档：`docs/AI说书人实现思路.md`（实现细节）、`docs/评审意见处理记录.md`（两轮评审的逐条处理）、`docs/社区经验与真实数据.md`（数据需求与校准方法）。
+5. 项目内文档：`docs/AI说书人实现思路.md`（实现细节）、`docs/评审意见处理记录.md`（两轮评审的逐条处理），这两份已从仓库移除，见 git 历史（提交 `20b3748` 及之前）；`docs/社区经验与真实数据.md`（数据需求与校准方法）。
 
 ---
 

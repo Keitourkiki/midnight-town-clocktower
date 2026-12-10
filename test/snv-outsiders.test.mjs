@@ -1,7 +1,9 @@
 // 梦殒春宵 · 外来者（按官方百科的例子）：畸形秀演员、心上人、理发师、呆瓜。
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { applyAction, isHealthy, alignOf, WAKE_MS } from '../engine.mjs';
+import { applyAction, isHealthy, alignOf, WAKE_MS, winAlignOf, buildGameRecord } from '../engine.mjs';
+import { playRoom } from '../scripts/simulate.mjs';
+import { joinRecords } from '../records.mjs';
 import { snvRoom, cleanup, dawn, dusk, execute, settle, untilPending, allCands, privateOf, ledgerOf, tok, ST, night, fastForward, viewOf, choose } from './lib/snv.mjs';
 
 test.afterEach(cleanup);
@@ -138,4 +140,24 @@ test('呆瓜：被处决后公开选一名存活玩家（真人限时 30 秒、�
   fastForward(r3);
   assert.equal(r3.klutzPending, null);
   assert.equal(ledgerOf(r3, 'klutz').length, 1);
+});
+
+test('呆瓜是邪恶的（例如理发师交换角色后）时选中邪恶玩家，善良获胜：复盘、对局记录、玩家历史、自对局统计、旧记录的读取四处一致', () => {
+  const room = snvRoom(['klutz', ...BASE8]);
+  dawn(room, { 2: [1], 5: [6] });
+  room.seats[0].align = 'evil'; // 交换角色时阵营不变：邪恶玩家拿到了呆瓜
+  execute(room, 0);
+  applyAction(room, 'day_ability', { ability: 'klutz', targetSeat: 5 }, tok(0));
+  assert.equal(room.phase, 'end');
+  assert.equal(room.winner, '善良阵营获胜（邪恶的呆瓜选中了邪恶玩家）');
+  assert.equal(winAlignOf(room.winner), 'good');
+  assert.equal(room.review.winAlign, 'good', '判词里提到"邪恶"，但胜方是善良');
+  for (const p of room.review.roster) assert.equal(p.won, p.align === 'good', `${p.seat} 号的胜负`);
+  assert.equal(buildGameRecord(room).outcome.winAlign, 'good');
+  assert.equal(playRoom(room).goodWin, true);
+  for (const s of room.seats) assert.equal(room.playerHistory[s.playerToken].wins, alignOf(room, s.index) === 'good' ? 1 : 0, `${s.index} 号的胜场`);
+  // 旧版服务端写下的记录（winAlign 记反了）：读取时按判词开头纠正。
+  const old = { type: 'game', id: 'old1', outcome: { winner: room.winner, winAlign: 'evil', days: room.day } };
+  assert.equal(joinRecords([old])[0].outcome.winAlign, 'good');
+  assert.equal(joinRecords([{ ...old, outcome: { winAlign: 'evil' } }])[0].outcome.winAlign, 'evil', '没有判词的记录保持原样');
 });

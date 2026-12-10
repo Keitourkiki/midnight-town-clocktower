@@ -22,7 +22,7 @@ export { applyAdvisorResult, applyLlmTaskResult, llmTasksOf } from './rules/deci
 export {
   setStorytellerConfigState, storytellerDecideState, storytellerAutoState, storytellerToolState
 } from './rules/st-tools.mjs';
-export { checkWin } from './rules/win.mjs';
+export { checkWin, winAlignOf } from './rules/win.mjs';
 export { slayerShotState, nominateState, castVoteState, finishVote, advanceDayState } from './rules/day.mjs';
 export { sendChatState, sendWhisperState } from './rules/chat.mjs';
 export {

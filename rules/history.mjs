@@ -10,6 +10,7 @@ import { redHerringSeat } from './reminders.mjs';
 import { findSeatByToken, isStorytellerToken } from './room.mjs';
 import { alignOf } from './seats.mjs';
 import { getBaseSetup } from './setup-counts.mjs';
+import { winAlignOf } from './win.mjs';
 
 // ───────────────────────── 开局：配板与发身份 ─────────────────────────
 
@@ -61,7 +62,7 @@ export function recordAssignmentHistory(room) {
 }
 
 export function recordResults(room) {
-  const winAlign = String(room.winner || '').includes('邪恶') ? 'evil' : 'good';
+  const winAlign = winAlignOf(room.winner);
   room.seats.forEach((s, i) => {
     if (s.occupantType !== 'human') return;
     const h = room.playerHistory?.[historyKey(room, i)];
@@ -103,7 +104,7 @@ export function isStandardSetup(roles, room = null) {
  * 并把 seats[].profileId 替换成不可逆的匿名编号。
  */
 export function buildGameRecord(room) {
-  const winAlign = String(room.winner || '').includes('邪恶') ? 'evil' : 'good';
+  const winAlign = winAlignOf(room.winner);
   const roles = room.setupRoles || room.seats.map(s => s.role);
   // 结束时间取终局那一刻（checkWin 记下的 endedAt）；旧存档没有这个字段时退回当前时间。
   const endTs = room.endedAt || clockNow();

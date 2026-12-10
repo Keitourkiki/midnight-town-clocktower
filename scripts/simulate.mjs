@@ -8,7 +8,7 @@
 //   只改了裁定逻辑时，开局配板和模拟玩家的选择仍然与旧版本逐局对得上。
 
 import { pathToFileURL } from 'node:url';
-import { createRoomState, applyAction, getApparentRole, getNightRequiredCount, releaseDawn, runTimers, hasAbility, nightChoiceFor, isRichChoice, reminders } from '../engine.mjs';
+import { createRoomState, applyAction, getApparentRole, getNightRequiredCount, releaseDawn, runTimers, hasAbility, nightChoiceFor, isRichChoice, reminders, winAlignOf } from '../engine.mjs';
 import { publicDemonBelief, analyzeRoom, setupScale } from '../storyteller.mjs';
 import { roleAlign, roleTeam, pick, shuffle, setRandomSource, setRandomStreams, seededRandom, cryptoRand } from '../core.mjs';
 import { beliefFromLedger } from '../ai/evaluate.mjs';
@@ -358,7 +358,7 @@ export function playRoom(room, { onDay = null } = {}) {
     err.room = room;
     throw err;
   }
-  return { goodWin: room.winner.includes('善良'), days: room.day, forecasts, setupP: room.setupSummary?.pGood ?? null, winner: room.winner, room };
+  return { goodWin: winAlignOf(room.winner) === 'good', days: room.day, forecasts, setupP: room.setupSummary?.pGood ?? null, winner: room.winner, room };
 }
 
 // 模拟玩家偶尔会陷入僵局（例如只剩 3 人、夜里杀不死人、白天票数又不够），这种局不计入统计。

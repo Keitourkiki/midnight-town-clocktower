@@ -8,6 +8,18 @@ import { editionOf, roleTeam } from './registry.mjs';
 import { buildGameReview } from './review.mjs';
 import { getTrueRoleDisplayName } from './seats.mjs';
 
+/**
+ * 终局判词的胜方阵营。判词都以"善良阵营获胜"或"邪恶阵营获胜"开头，括号里的说明可能提到另一方
+ * （"邪恶阵营获胜（善良的双子被处决）"、"善良阵营获胜（邪恶的呆瓜选中了邪恶玩家）"），所以按开头判断，
+ * 不能看判词里有没有"善良"/"邪恶"。复盘、玩家历史、对局记录、自对局统计都用它。
+ */
+export function winAlignOf(winner) {
+  const s = String(winner || '');
+  if (s.startsWith('善良')) return 'good';
+  if (s.startsWith('邪恶')) return 'evil';
+  return s.includes('邪恶') ? 'evil' : 'good';
+}
+
 export function checkWin(room) {
   if (room.phase === 'end') return true;
   const impAlive = room.seats.some(s => s.alive && roleTeam(s.role) === 'demon');

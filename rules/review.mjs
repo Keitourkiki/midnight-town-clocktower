@@ -2,9 +2,10 @@
 
 import { roleDef } from './registry.mjs';
 import { alignOf, getTrueRoleDisplayName } from './seats.mjs';
+import { winAlignOf } from './win.mjs';
 
 export function buildGameReview(room) {
-  const winAlign = String(room.winner || '').includes('邪恶') ? 'evil' : 'good';
+  const winAlign = winAlignOf(room.winner);
   const roster = room.seats.map((s, i) => {
     const align = alignOf(room, i) || 'good';
     const won = align === winAlign;

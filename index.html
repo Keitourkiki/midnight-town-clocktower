@@ -3,7 +3,7 @@
 <html lang="zh-CN">
 <head>
   <meta charset="utf-8">
-  <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'sha256-U6txQ3C/kzhd5QFEvIqqCgn/m8XhktZbf/m8+mSIJOM='; style-src 'self' 'unsafe-inline'; img-src 'self' data:; connect-src 'self' http://localhost:3000 http://127.0.0.1:* ws://127.0.0.1:* wss://broker-cn.emqx.io:8084 wss://broker.emqx.io:8084; base-uri 'none'">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'sha256-z3HGqf9jI/KCaHXK4PxEQeF3B1vLO/q334FjlS5DF1E='; style-src 'self' 'unsafe-inline'; img-src 'self' data:; connect-src 'self' http://localhost:3000 http://127.0.0.1:* ws://127.0.0.1:* wss://broker-cn.emqx.io:8084 wss://broker.emqx.io:8084; base-uri 'none'">
   <meta name="viewport" content="width=device-width,initial-scale=1">
   <meta name="theme-color" content="#121316">
   <title>午夜镇 · 血染钟楼（多人联机版）</title>
@@ -2925,6 +2925,131 @@ const NIGHT_STEPS = {
   }
 };
 
+// ── rules/review.mjs ──
+// 终局复盘：阵营、高光与时间线。
+
+
+function buildGameReview(room) {
+  const winAlign = winAlignOf(room.winner);
+  const roster = room.seats.map((s, i) => {
+    const align = alignOf(room, i) || 'good';
+    const won = align === winAlign;
+    let score = (won ? 55 : 28) + (s.alive ? 10 : 0);
+    const highlights = [];
+
+    if (s.slayerHit) { score += 45; highlights.push('🏹 猎手一箭诛魔'); }
+    else if (s.slayerUsed && s.role !== 'slayer') { score += 14; highlights.push('🎭 伪装猎手开枪'); }
+    else if (s.slayerUsed) { score += 8; highlights.push('🏹 亮出猎手开枪试探'); }
+
+    if (s.role === 'imp' && won) { score += 28; highlights.push('♆ 暗夜恶魔统御全局'); }
+    const led = room.ledger || [];
+    if (led.some(e => e.t === 'scarlet' && e.seat === i)) { score += 36; highlights.push('💋 红唇女郎临危继位'); }
+    if (led.some(e => e.t === 'starpass' && e.seat === i)) { score += 30; highlights.push('♆ 承接恶魔自刀传位'); }
+    const monkSaves = led.filter(e => e.t === 'saved' && e.by === 'monk').length;
+    if (s.role === 'monk' && monkSaves) { score += 34; highlights.push('☸ 圣光庇护挡下死劫'); }
+    if (led.some(e => e.t === 'saved' && e.by === 'soldier' && e.seat === i)) { score += 30; highlights.push('♜ 坚盾硬抗恶魔夜袭'); }
+    if (led.some(e => e.t === 'saved' && e.by === 'mayor' && e.seat === i)) { score += 26; highlights.push('♛ 镇长气运弹开夜袭'); }
+    if (s.role === 'mayor' && String(room.winner || '').includes('镇长和平胜利')) { score += 45; highlights.push('♛ 达成镇长和平胜利'); }
+    if (s.role === 'virgin' && led.some(e => e.t === 'virgin')) { score += 26; highlights.push('⚜ 贞洁者能力触发'); }
+
+    const nightActs = room.logs.filter(l => l.kind === 'private' && l.seat === i && l.day >= 1 && !l.text?.startsWith('你的秘密身份') && !l.text?.includes('确认闭眼')).length;
+    if (nightActs > 0) {
+      score += Math.min(28, nightActs * 7);
+      highlights.push(`🔍 完成 ${nightActs} 次暗夜关键行动/查验`);
+    }
+    if (!highlights.length) highlights.push(won ? '✨ 协同阵营夺取最终胜利' : '🕯 在迷雾博弈中奋战到底');
+
+    const title = s.slayerHit ? '破魔神射手' : (s.role === 'imp' && won) ? '午夜支配者' : won ? '钟楼功勋旅人' : '迷雾探索者';
+    return {
+      seat: i,
+      name: s.name,
+      occupantType: s.occupantType,
+      role: s.role,
+      roleName: getTrueRoleDisplayName(s),
+      roleSymbol: roleDef(s.role)?.icon ?? '✧',
+      align,
+      alive: s.alive,
+      won,
+      score,
+      title,
+      highlights
+    };
+  });
+
+  const sorted = [...roster].sort((a, b) => (b.score - a.score) || ((b.occupantType === 'human') - (a.occupantType === 'human')));
+  const mvp = sorted[0] || null;
+  const timeline = room.logs
+    .filter(l => l.kind === 'system' || (l.kind === 'private' && !l.text?.startsWith('你的秘密身份') && !l.text?.includes('确认闭眼')))
+    .slice(-60)
+    .map(l => ({
+      day: l.day || 0,
+      phase: l.phase,
+      time: l.time,
+      seat: l.seat,
+      text: l.seat != null ? `【${l.seat + 1}号 ${room.seats[l.seat]?.name || ''}】${l.text}` : l.text
+    }));
+
+  const decisions = (room.stLog || []).map(d => ({
+    day: d.day,
+    title: d.title,
+    chosen: d.chosen,
+    recommended: d.recommended,
+    by: d.by,
+    pAfter: d.pAfter ?? null
+  }));
+  return { winner: room.winner, winAlign, mvp, roster, timeline, decisions, setup: room.setupSummary || null };
+}
+
+// ── rules/win.mjs ──
+// 胜负判定。
+
+
+/**
+ * 终局判词的胜方阵营。判词都以"善良阵营获胜"或"邪恶阵营获胜"开头，括号里的说明可能提到另一方
+ * （"邪恶阵营获胜（善良的双子被处决）"、"善良阵营获胜（邪恶的呆瓜选中了邪恶玩家）"），所以按开头判断，
+ * 不能看判词里有没有"善良"/"邪恶"。复盘、玩家历史、对局记录、自对局统计都用它。
+ */
+function winAlignOf(winner) {
+  const s = String(winner || '');
+  if (s.startsWith('善良')) return 'good';
+  if (s.startsWith('邪恶')) return 'evil';
+  return s.includes('邪恶') ? 'evil' : 'good';
+}
+
+function checkWin(room) {
+  if (room.phase === 'end') return true;
+  const impAlive = room.seats.some(s => s.alive && roleTeam(s.role) === 'demon');
+  const aliveCount = room.seats.filter(s => s.alive).length;
+
+  // 剧本可以阻止善良获胜（镜像双子：双子都存活时善良无法获胜）。这时只剩两人存活，同样是邪恶获胜（官方规则："If just two players are left alive, evil wins."）。
+  const blocked = !impAlive && Boolean(editionOf(room).blocksGoodWin?.(room));
+  if (!impAlive && !room.winner && !blocked) {
+    room.winner = '善良阵营获胜（恶魔已伏诛）';
+  } else if (aliveCount <= 2 && (impAlive || blocked) && !room.winner) {
+    room.winner = impAlive ? '邪恶阵营获胜（恶魔屠城）' : '邪恶阵营获胜（只剩两名玩家存活）';
+  }
+
+  if (room.winner) {
+    room.phase = 'end';
+    // 终局时刻只记一次：对局记录的结束时间与时长以它为准（服务端重启后补写记录也不会把停机时间算进时长）。
+    room.endedAt = room.endedAt || clockNow();
+    room.night = null;
+    room.stPending = null;
+    room.voteState = null;
+    room.recordId = room.recordId || randomCode(12);
+    recordAssignmentHistory(room);
+    recordResults(room);
+    const revealSummary = room.seats
+      .map((s, i) => `${i + 1}号「${s.name}」:${getTrueRoleDisplayName(s)}`)
+      .join(' ｜ ');
+    addLog(room, `🏆 终局揭晓：【${room.winner}】！全员真实身份：${revealSummary}`, { cue: 'end' });
+    room.review = buildGameReview(room);
+    room.updatedAt = clockNow();
+    return true;
+  }
+  return false;
+}
+
 // ── rules/history.mjs ──
 // 玩家历史与对局记录：身份轮换参考、实时局势记录、终局记录与问卷。
 
@@ -2979,7 +3104,7 @@ function recordAssignmentHistory(room) {
 }
 
 function recordResults(room) {
-  const winAlign = String(room.winner || '').includes('邪恶') ? 'evil' : 'good';
+  const winAlign = winAlignOf(room.winner);
   room.seats.forEach((s, i) => {
     if (s.occupantType !== 'human') return;
     const h = room.playerHistory?.[historyKey(room, i)];
@@ -3021,7 +3146,7 @@ function isStandardSetup(roles, room = null) {
  * 并把 seats[].profileId 替换成不可逆的匿名编号。
  */
 function buildGameRecord(room) {
-  const winAlign = String(room.winner || '').includes('邪恶') ? 'evil' : 'good';
+  const winAlign = winAlignOf(room.winner);
   const roles = room.setupRoles || room.seats.map(s => s.role);
   // 结束时间取终局那一刻（checkWin 记下的 endedAt）；旧存档没有这个字段时退回当前时间。
   const endTs = room.endedAt || clockNow();
@@ -3441,119 +3566,6 @@ function resolvePreset(code, N) {
     }
   }
   return out;
-}
-
-// ── rules/review.mjs ──
-// 终局复盘：阵营、高光与时间线。
-
-
-function buildGameReview(room) {
-  const winAlign = String(room.winner || '').includes('邪恶') ? 'evil' : 'good';
-  const roster = room.seats.map((s, i) => {
-    const align = alignOf(room, i) || 'good';
-    const won = align === winAlign;
-    let score = (won ? 55 : 28) + (s.alive ? 10 : 0);
-    const highlights = [];
-
-    if (s.slayerHit) { score += 45; highlights.push('🏹 猎手一箭诛魔'); }
-    else if (s.slayerUsed && s.role !== 'slayer') { score += 14; highlights.push('🎭 伪装猎手开枪'); }
-    else if (s.slayerUsed) { score += 8; highlights.push('🏹 亮出猎手开枪试探'); }
-
-    if (s.role === 'imp' && won) { score += 28; highlights.push('♆ 暗夜恶魔统御全局'); }
-    const led = room.ledger || [];
-    if (led.some(e => e.t === 'scarlet' && e.seat === i)) { score += 36; highlights.push('💋 红唇女郎临危继位'); }
-    if (led.some(e => e.t === 'starpass' && e.seat === i)) { score += 30; highlights.push('♆ 承接恶魔自刀传位'); }
-    const monkSaves = led.filter(e => e.t === 'saved' && e.by === 'monk').length;
-    if (s.role === 'monk' && monkSaves) { score += 34; highlights.push('☸ 圣光庇护挡下死劫'); }
-    if (led.some(e => e.t === 'saved' && e.by === 'soldier' && e.seat === i)) { score += 30; highlights.push('♜ 坚盾硬抗恶魔夜袭'); }
-    if (led.some(e => e.t === 'saved' && e.by === 'mayor' && e.seat === i)) { score += 26; highlights.push('♛ 镇长气运弹开夜袭'); }
-    if (s.role === 'mayor' && String(room.winner || '').includes('镇长和平胜利')) { score += 45; highlights.push('♛ 达成镇长和平胜利'); }
-    if (s.role === 'virgin' && led.some(e => e.t === 'virgin')) { score += 26; highlights.push('⚜ 贞洁者能力触发'); }
-
-    const nightActs = room.logs.filter(l => l.kind === 'private' && l.seat === i && l.day >= 1 && !l.text?.startsWith('你的秘密身份') && !l.text?.includes('确认闭眼')).length;
-    if (nightActs > 0) {
-      score += Math.min(28, nightActs * 7);
-      highlights.push(`🔍 完成 ${nightActs} 次暗夜关键行动/查验`);
-    }
-    if (!highlights.length) highlights.push(won ? '✨ 协同阵营夺取最终胜利' : '🕯 在迷雾博弈中奋战到底');
-
-    const title = s.slayerHit ? '破魔神射手' : (s.role === 'imp' && won) ? '午夜支配者' : won ? '钟楼功勋旅人' : '迷雾探索者';
-    return {
-      seat: i,
-      name: s.name,
-      occupantType: s.occupantType,
-      role: s.role,
-      roleName: getTrueRoleDisplayName(s),
-      roleSymbol: roleDef(s.role)?.icon ?? '✧',
-      align,
-      alive: s.alive,
-      won,
-      score,
-      title,
-      highlights
-    };
-  });
-
-  const sorted = [...roster].sort((a, b) => (b.score - a.score) || ((b.occupantType === 'human') - (a.occupantType === 'human')));
-  const mvp = sorted[0] || null;
-  const timeline = room.logs
-    .filter(l => l.kind === 'system' || (l.kind === 'private' && !l.text?.startsWith('你的秘密身份') && !l.text?.includes('确认闭眼')))
-    .slice(-60)
-    .map(l => ({
-      day: l.day || 0,
-      phase: l.phase,
-      time: l.time,
-      seat: l.seat,
-      text: l.seat != null ? `【${l.seat + 1}号 ${room.seats[l.seat]?.name || ''}】${l.text}` : l.text
-    }));
-
-  const decisions = (room.stLog || []).map(d => ({
-    day: d.day,
-    title: d.title,
-    chosen: d.chosen,
-    recommended: d.recommended,
-    by: d.by,
-    pAfter: d.pAfter ?? null
-  }));
-  return { winner: room.winner, winAlign, mvp, roster, timeline, decisions, setup: room.setupSummary || null };
-}
-
-// ── rules/win.mjs ──
-// 胜负判定。
-
-
-function checkWin(room) {
-  if (room.phase === 'end') return true;
-  const impAlive = room.seats.some(s => s.alive && roleTeam(s.role) === 'demon');
-  const aliveCount = room.seats.filter(s => s.alive).length;
-
-  // 剧本可以阻止善良获胜（镜像双子：双子都存活时善良无法获胜）。这时只剩两人存活，同样是邪恶获胜（官方规则："If just two players are left alive, evil wins."）。
-  const blocked = !impAlive && Boolean(editionOf(room).blocksGoodWin?.(room));
-  if (!impAlive && !room.winner && !blocked) {
-    room.winner = '善良阵营获胜（恶魔已伏诛）';
-  } else if (aliveCount <= 2 && (impAlive || blocked) && !room.winner) {
-    room.winner = impAlive ? '邪恶阵营获胜（恶魔屠城）' : '邪恶阵营获胜（只剩两名玩家存活）';
-  }
-
-  if (room.winner) {
-    room.phase = 'end';
-    // 终局时刻只记一次：对局记录的结束时间与时长以它为准（服务端重启后补写记录也不会把停机时间算进时长）。
-    room.endedAt = room.endedAt || clockNow();
-    room.night = null;
-    room.stPending = null;
-    room.voteState = null;
-    room.recordId = room.recordId || randomCode(12);
-    recordAssignmentHistory(room);
-    recordResults(room);
-    const revealSummary = room.seats
-      .map((s, i) => `${i + 1}号「${s.name}」:${getTrueRoleDisplayName(s)}`)
-      .join(' ｜ ');
-    addLog(room, `🏆 终局揭晓：【${room.winner}】！全员真实身份：${revealSummary}`, { cue: 'end' });
-    room.review = buildGameReview(room);
-    room.updatedAt = clockNow();
-    return true;
-  }
-  return false;
 }
 
 // ── rules/st-tools.mjs ──

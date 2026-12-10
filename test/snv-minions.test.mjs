@@ -1,7 +1,8 @@
 // 梦殒春宵 · 爪牙（按官方百科的例子）：镜像双子、女巫、洗脑师、麻脸巫婆。
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { applyAction, nightChoiceFor, alignOf, reminders } from '../engine.mjs';
+import { applyAction, nightChoiceFor, alignOf, reminders, winAlignOf, buildGameRecord } from '../engine.mjs';
+import { playRoom } from '../scripts/simulate.mjs';
 import { snvRoom, cleanup, dawn, dusk, execute, nominate, settle, untilPending, allCands, privateOf, ledgerOf, tok, ST, night, viewOf, choose } from './lib/snv.mjs';
 
 test.afterEach(cleanup);
@@ -15,6 +16,12 @@ test('镜像双子：首夜两人互相得知对方的身份；善良的双子�
   execute(room, 1);
   assert.equal(room.phase, 'end');
   assert.match(room.winner, /善良的双子被处决/);
+  // 判词里提到"善良"，但胜方是邪恶：自对局统计、复盘、对局记录、玩家历史四处一致。
+  assert.equal(winAlignOf(room.winner), 'evil');
+  assert.equal(playRoom(room).goodWin, false, '自对局统计不能按判词里有"善良"记成善良获胜');
+  assert.equal(room.review.winAlign, 'evil');
+  assert.equal(buildGameRecord(room).outcome.winAlign, 'evil');
+  for (const s of room.seats) assert.equal(room.playerHistory[s.playerToken].wins, alignOf(room, s.index) === 'evil' ? 1 : 0, `${s.index} 号的胜场`);
 
   const r2 = snvRoom(roles, { twin: 1 });
   dawn(r2, { 2: [1] });

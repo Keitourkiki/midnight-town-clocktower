@@ -98,7 +98,20 @@ class Cdp {
   }
 }
 
+/** 启动无头浏览器并连上调试端口。CI 的机器偶尔启动很慢（15 秒内没开出端口），所以每次最多等 30 秒，失败时换一个用户目录重试一次。 */
 async function launch() {
+  const attempts = 2;
+  for (let k = 1; ; k++) {
+    try {
+      return await launchOnce({ waitMs: 30000 });
+    } catch (e) {
+      if (k >= attempts) throw e;
+      console.log(`  （第 ${k} 次启动浏览器失败：${e.message}，重试）`);
+    }
+  }
+}
+
+async function launchOnce({ waitMs }) {
   const exe = findBrowser();
   if (!exe) throw new Error('没有找到 Chrome / Edge，请设置 CHROME_PATH');
   const userDir = fs.mkdtempSync(path.join(os.tmpdir(), 'mt-e2e-chrome-'));
@@ -107,6 +120,8 @@ async function launch() {
     '--disable-gpu', '--disable-extensions', '--disable-background-networking', '--mute-audio',
     '--host-resolver-rules=MAP * ~NOTFOUND , EXCLUDE localhost , EXCLUDE 127.0.0.1', 'about:blank'
   ], { stdio: 'ignore' });
+  let exited = null;
+  proc.once('exit', code => { exited = code ?? 'signal'; });
   const cleanup = async () => {
     try { proc.kill(); } catch {}
     await sleep(300);
@@ -114,8 +129,9 @@ async function launch() {
   };
   try {
     const portFile = path.join(userDir, 'DevToolsActivePort');
-    for (let t = 0; t < 150 && !fs.existsSync(portFile); t++) await sleep(100);
-    if (!fs.existsSync(portFile)) throw new Error('浏览器没有打开调试端口');
+    // 不在进程退出时提前放弃：有的平台上启动器进程会先退出、由子进程打开端口。退出码只用来写进错误信息。
+    for (let t = 0; t < waitMs / 100 && !fs.existsSync(portFile); t++) await sleep(100);
+    if (!fs.existsSync(portFile)) throw new Error(`浏览器 ${waitMs / 1000} 秒内没有打开调试端口${exited != null ? `（浏览器进程已退出：${exited}）` : ''}`);
     const [port, wsPath] = fs.readFileSync(portFile, 'utf8').trim().split(/\r?\n/);
     const ws = new WebSocket(`ws://127.0.0.1:${port}${wsPath}`);
     await new Promise((ok, fail) => { ws.addEventListener('open', ok, { once: true }); ws.addEventListener('error', () => fail(new Error('连不上浏览器调试端口')), { once: true }); });

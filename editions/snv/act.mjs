@@ -276,6 +276,12 @@ export function applyBarberSwap(room, demon, targets) {
   const rb = room.seats[b].role;
   setCharacter(room, a, rb);
   setCharacter(room, b, ra);
+  // 哲学家让所选角色醉酒。理发师交换后，只有这类标记随角色移动。
+  for (const r of reminders(room)) {
+    if (r.while !== 'philosopher') continue;
+    if (r.seat === a && r.source === ra) r.seat = b;
+    else if (r.seat === b && r.source === rb) r.seat = a;
+  }
   room.ledger.push({ t: 'barber', day: room.day, a, b });
   tellRole(room, a, '：理发师的能力让你与别人交换了角色');
   tellRole(room, b, '：理发师的能力让你与别人交换了角色');

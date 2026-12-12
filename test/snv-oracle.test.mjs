@@ -28,6 +28,23 @@ function simRooms(n, prefix, { storyteller = false } = {}) {
 const AI = simRooms(132, 'snv-oracle-ai');
 const HUMAN = simRooms(44, 'snv-oracle-st', { storyteller: true });
 
+test('麻脸巫婆造出哲学家选过的呆瓜，理发师交换后账本与独立检查一致', () => {
+  seedGame('m17holdout:15:445');
+  try {
+    const { room } = playGame({ players: 15, mode: 'balanced', edition: 'snv', intensity: 0.7 });
+    const audit = checkSnvRoom(room);
+    assert.equal(audit.skipped, null);
+    assert.deepEqual(audit.violations, []);
+    const pick = room.ledger.findIndex(e => e.t === 'klutz' && e.seat === 3 && e.x === 1);
+    assert.ok(pick >= 0);
+    assert.doesNotMatch(room.winner, /呆瓜/);
+    const wrong = { ...room, ledger: room.ledger.slice(0, pick + 1), winner: '善良阵营获胜（邪恶的呆瓜选中了邪恶玩家）' };
+    assert.ok(checkSnvRoom(wrong).violations.some(v => v.kind === 'win'), '醉酒的呆瓜不能触发胜负');
+  } finally {
+    unseedGame();
+  }
+});
+
 test('自对局零违规：AI 说书人与真人说书人（全部采纳推荐）、5–15 人、四种风格；卡死局不超过 1%', () => {
   let checked = 0;
   const stalls = AI.stalls + HUMAN.stalls;

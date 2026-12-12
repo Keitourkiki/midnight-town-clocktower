@@ -3,7 +3,7 @@
 <html lang="zh-CN">
 <head>
   <meta charset="utf-8">
-  <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'sha256-zSg/3BpHUdNqJKhgDPO84LLjr2rZ08gOVhWDu/L8cEE='; style-src 'self' 'unsafe-inline'; img-src 'self' data:; connect-src 'self' http://localhost:3000 http://127.0.0.1:* ws://127.0.0.1:* wss://broker-cn.emqx.io:8084 wss://broker.emqx.io:8084; base-uri 'none'">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'sha256-1gKeD67O8b5eRJLl7CSM7xxyBykBphWDHWlJ5wh3sXA='; style-src 'self' 'unsafe-inline'; img-src 'self' data:; connect-src 'self' http://localhost:3000 http://127.0.0.1:* ws://127.0.0.1:* wss://broker-cn.emqx.io:8084 wss://broker.emqx.io:8084; base-uri 'none'">
   <meta name="viewport" content="width=device-width,initial-scale=1">
   <meta name="theme-color" content="#121316">
   <title>午夜镇 · 血染钟楼（多人联机版）</title>
@@ -5878,6 +5878,12 @@ function applyBarberSwap(room, demon, targets) {
   const rb = room.seats[b].role;
   setCharacter(room, a, rb);
   setCharacter(room, b, ra);
+  // 哲学家让所选角色醉酒。理发师交换后，只有这类标记随角色移动。
+  for (const r of reminders(room)) {
+    if (r.while !== 'philosopher') continue;
+    if (r.seat === a && r.source === ra) r.seat = b;
+    else if (r.seat === b && r.source === rb) r.seat = a;
+  }
   room.ledger.push({ t: 'barber', day: room.day, a, b });
   tellRole(room, a, '：理发师的能力让你与别人交换了角色');
   tellRole(room, b, '：理发师的能力让你与别人交换了角色');

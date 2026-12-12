@@ -635,6 +635,13 @@ export function checkSnvRoom(room) {
         const d = w?.seat;
         if ([e.a, e.b].some(x => x !== d && isDemon(roles[x]))) bad(e, 'barber', '理发师的交换不能选另一个恶魔');
         settleRoles(e, [{ seat: e.a, role: roles[e.b], align: align[e.a] }, { seat: e.b, role: roles[e.a], align: align[e.b] }]);
+        // 按交换后的身份重新确定哲学家选中角色的持有者，不读取引擎的醉酒标记。
+        for (const c of copies) {
+          if (roles[e.a] !== c.c && roles[e.b] !== c.c) continue;
+          c.seats.delete(e.a);
+          c.seats.delete(e.b);
+          for (const i of [e.a, e.b]) if (roles[i] === c.c && i !== c.p) c.seats.add(i);
+        }
         break;
       }
       case 'jump': {

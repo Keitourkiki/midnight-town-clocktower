@@ -59,6 +59,27 @@ test('心上人：死亡时说书人选一名玩家从此醉酒；醉/毒的心�
   assert.equal(ledgerOf(r2, 'drunk').length, 0, '醉酒的心上人死亡没有效果');
 });
 
+test('理发师交换角色时，哲学家造成的醉酒随所选角色转移，阵营不变', () => {
+  for (const targets of [[1, 5], [5, 1]]) {
+    const room = snvRoom(['barber', 'clockmaker', 'philosopher', 'vortox', 'oracle', 'witch', 'mathematician', 'seamstress']);
+    try {
+      dawn(room, { 2: { characters: ['clockmaker'] }, 5: [6] });
+      assert.equal(isHealthy(room, 1), false);
+      execute(room, 0);
+      night(room, { 3: [7], 5: [6] });
+      applyAction(room, 'night_wake', { targets }, tok(3));
+      settle(room);
+      assert.equal(room.seats[5].role, 'clockmaker');
+      assert.equal(alignOf(room, 5), 'evil');
+      assert.equal(isHealthy(room, 1), true, '原持有者清醒');
+      assert.equal(isHealthy(room, 5), false, '新持有者醉酒');
+      assert.equal(isHealthy(room, 2), true);
+    } finally {
+      cleanup();
+    }
+  }
+});
+
 test('理发师：今天白天或今晚死亡，当晚唤醒恶魔，他可以选两名玩家（不能是另一个恶魔，可以是自己）交换角色，阵营不变；也可以不换', () => {
   const room = snvRoom(['barber', 'clockmaker', 'dreamer', 'vortox', 'oracle', 'witch', 'mathematician', 'seamstress']);
   dawn(room, { 2: [1], 5: [6] });

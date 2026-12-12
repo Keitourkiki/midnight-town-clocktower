@@ -780,15 +780,16 @@ async function cloudMode(cdp) {
     const host = await openPage(cdp, await newContext(cdp), '云·房主', { initScript });
     pages.push(host);
     await host.goto(url);
-    await host.waitFor(`/云|在线|已连接/.test(document.getElementById('connText')?.textContent || '')`, '房主连上 broker', 15000).catch(() => {});
+    await host.waitFor('bus?.connected === true', '房主连上本地 broker', 15000);
     await host.setValue('#playerName', '云房主');
     await host.setValue('#createSeatCountSelect', '7');
     await host.click('#createRoomBtn');
     const code = (await host.waitFor(`(document.getElementById('roomCodeDisplay')?.textContent || '').trim().match(/^[A-Z0-9]{6}$/)?.[0]`, '浏览器房主建房', 25000)).trim();
-    check(`浏览器房主建房并发布到 broker（${code}）`, Boolean(code));
+    check(`浏览器房主建房（${code}）`, Boolean(code));
     bus.subscribe(TP.state(code), () => {});
     const snap0 = await (async () => { for (let t = 0; t < 120; t++) { const s = bus.retainedCache.get(TP.state(code)); if (s) return s; await sleep(100); } return null; })();
-    check('broker 上有签名的房间快照', Boolean(snap0?.sig));
+    check('broker 上有签名的房间快照', Boolean(snap0?.sig),
+      `房主已订阅命令=${broker.hasSubscription(TP.cmd(code))}，已有保留帧=${broker.hasRetained(TP.state(code))}，观察端在线=${bus.connected}`);
     const fp = await host.eval(`keyFingerprint(loadLocal(${JSON.stringify(code)}).cloudKeys.sign.pub)`);
 
     const friend = await openPage(cdp, await newContext(cdp), '云·朋友', { initScript });

@@ -150,6 +150,7 @@ test('advise 模式：真人说书人裁定时附上大模型建议；终局写�
     await sleep(700); // 持久化有 500ms 合并写入
     const saved = JSON.parse(fs.readFileSync(path.join(t.dataDir, 'profiles.json'), 'utf8'));
     assert.equal(saved.pf_uprofileabc123?.games, 1, '玩家档案累积了场次');
+    assert.ok(saved.pf_uprofileabc123.updatedAt > 0, '档案写入时记录最近更新时间');
   } finally {
     await t.cleanup();
     await llm.close();
@@ -425,6 +426,130 @@ test('反代真实 IP：TRUST_PROXY=1 时按 CF-Connecting-IP → X-Real-IP → 
   } finally {
     await off.cleanup();
   }
+});
+
+test('持久化：聊天只更新房间，关闭时等待在途写入并保存最新状态', async ctx => {
+  const t = await startApp('', 'advise', { llm: { enabled: false } });
+  const file = path.join(t.dataDir, 'rooms.json');
+  const write = fs.promises.writeFile;
+  let resume, started = false, active = 0, peak = 0;
+  const gate = new Promise(resolve => { resume = resolve; });
+  ctx.mock.method(fs.promises, 'writeFile', async (dest, ...args) => {
+    if (!String(dest).startsWith(file)) return write(dest, ...args);
+    peak = Math.max(peak, ++active);
+    started = true;
+    try { await gate; return await write(dest, ...args); }
+    finally { active--; }
+  });
+  let closing;
+  try {
+    const { code } = (await t.call('/api/rooms', { name: '房主' }, HOST)).data.room;
+    await t.waitFor(() => started, 2500);
+    await t.act(code, 'chat', { text: '写入期间的新消息' }, HOST);
+    await sleep(600);
+    closing = t.app.close();
+    resume();
+    await closing;
+    assert.equal(peak, 1);
+    assert.ok(JSON.parse(fs.readFileSync(file, 'utf8'))[code].logs.some(l => l.text === '写入期间的新消息'));
+    assert.ok(!fs.existsSync(path.join(t.dataDir, 'profiles.json')));
+    assert.ok(!fs.existsSync(path.join(t.dataDir, 'llm-usage.json')));
+  } finally {
+    resume();
+    await (closing || t.app.close());
+    fs.rmSync(t.dataDir, { recursive: true, force: true });
+  }
+});
+
+test('持久化：单次写入失败自动重试，普通聊天不重写档案和额度', async ctx => {
+  const t = await startApp('', 'advise');
+  const file = path.join(t.dataDir, 'rooms.json');
+  const rename = fs.promises.rename;
+  let attempts = 0;
+  ctx.mock.method(fs.promises, 'rename', async (from, to) => {
+    if (to === file && ++attempts === 1) throw new Error('暂时不可写');
+    return rename(from, to);
+  });
+  try {
+    const { code } = (await t.call('/api/rooms', { name: '房主' }, HOST)).data.room;
+    await t.waitFor(() => fs.existsSync(file), 4000);
+    assert.equal(attempts, 2);
+    const saved = ['profiles.json', 'llm-usage.json'].map(f => path.join(t.dataDir, f));
+    const times = () => saved.map(f => fs.existsSync(f) ? fs.statSync(f).mtimeMs : null);
+    const before = times();
+    await t.act(code, 'chat', { text: '普通聊天' }, HOST);
+    await t.waitFor(() => JSON.parse(fs.readFileSync(file, 'utf8'))[code].logs.some(l => l.text === '普通聊天'));
+    assert.deepEqual(times(), before);
+  } finally { await t.cleanup(); }
+});
+
+test('档案：启动时保留最近更新的两万份档案', async () => {
+  const dataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'mt-profiles-'));
+  const file = path.join(dataDir, 'profiles.json');
+  try {
+    const data = Object.fromEntries(Array.from({ length: 20001 }, (_, i) => ['pf_' + i, { updatedAt: 20001 - i }]));
+    fs.writeFileSync(file, JSON.stringify(data));
+    const app = await createAppServer({ port: 0, host: '127.0.0.1', dataDir, quiet: true, cloudBridge: false, llm: { enabled: false } });
+    await app.close();
+    const saved = JSON.parse(fs.readFileSync(file, 'utf8'));
+    assert.equal(Object.keys(saved).length, 20000);
+    assert.ok(saved.pf_0 && !saved.pf_20000);
+  } finally { fs.rmSync(dataDir, { recursive: true, force: true }); }
+});
+
+test('管理记录：按月份流式下载，跳过其他文件并保持原始内容', async ctx => {
+  const t = await startApp('', 'advise', { llm: { enabled: false } });
+  const dir = path.join(t.dataDir, 'records');
+  const first = '{"text":"第一月"}\n'.repeat(9000);
+  const last = '{"text":"第二月"}\n';
+  const read = fs.readFileSync;
+  ctx.mock.method(fs, 'readFileSync', (file, ...args) => {
+    if (String(file).endsWith('.jsonl')) throw new Error('不能整文件同步读取');
+    return read(file, ...args);
+  });
+  try {
+    fs.writeFileSync(path.join(dir, '2026-02.jsonl'), last);
+    fs.writeFileSync(path.join(dir, '2026-01.jsonl'), first);
+    fs.writeFileSync(path.join(dir, 'notes.txt'), '忽略');
+    const res = await fetch(`http://127.0.0.1:${t.app.port}/api/admin/records`, { headers: { Authorization: 'Bearer admin-secret' } });
+    assert.equal(res.status, 200);
+    assert.match(res.headers.get('content-type'), /ndjson/);
+    const text = await res.text();
+    assert.ok(text === first + last);
+  } finally { await t.cleanup(); }
+});
+
+test('SSE：慢连接只补发一次最新视图，积压超限断开，房间过期结束连接', async () => {
+  const t = await startApp('', 'advise', { llm: { enabled: false } });
+  const base = `http://127.0.0.1:${t.app.port}`;
+  const clients = [];
+  t.app.server.on('request', (req, res) => { if (req.url.endsWith('/events')) clients.push(res); });
+  try {
+    const { code } = (await t.call('/api/rooms', { name: '房主' }, HOST)).data.room;
+    const slow = await openSse(base, code, HOST);
+    const fast = await openSse(base, code, 'guest');
+    const [res, other] = clients;
+    let blocked = true;
+    Object.defineProperty(res, 'writableNeedDrain', { get: () => blocked });
+    const count = res.listenerCount('drain');
+    for (const text of ['第一条', '第二条']) await t.act(code, 'chat', { text }, HOST);
+    await t.waitFor(() => fast.frames.length === 3);
+    assert.equal(slow.frames.length, 1);
+    assert.equal(res.listenerCount('drain'), count + 1);
+    blocked = false;
+    res.emit('drain');
+    await t.waitFor(() => slow.frames.length >= 2);
+    assert.equal(slow.frames.length, 2);
+    assert.ok(slow.frames[1].viewer.isHost && slow.frames[1].logs.some(l => l.text === '第二条'));
+    Object.defineProperty(res, 'writableLength', { get: () => 512 * 1024 + 1 });
+    await t.act(code, 'chat', { text: '断开慢连接' }, HOST);
+    assert.ok(res.destroyed);
+    const now = Date.now() + 25 * 3600e3;
+    setClock(() => now);
+    await t.call('/api/rooms', { name: '另一桌' }, HOST);
+    await t.waitFor(() => !t.app.rooms.has(code), 3000);
+    assert.ok(other.writableEnded || other.destroyed);
+  } finally { setClock(null); await t.cleanup(); }
 });
 
 test('SSE：响应头禁止缓冲与改写、定时注释心跳；断线重连后第一帧就是最新快照；URL 里的令牌被拒绝', async () => {

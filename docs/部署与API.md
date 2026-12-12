@@ -65,7 +65,9 @@ docker run -d --name midnight-town -p 3000:3000 \
 - **请求体**必须是 JSON 对象（格式错误、`null`、数组、数字都返回 400，超过 64 KB 返回 413）；房间接口只接受 `GET` / `POST`，推送流只接受 `GET`，其他方法返回 405。
 - **SSE**：响应头 `Cache-Control: no-cache, no-transform`、`X-Accel-Buffering: no`，每 25 秒一次 `: ping` 注释心跳；前端 60 秒收不到任何字节就断开重连（指数退避 1–15 秒），重连后第一帧是完整快照。
 - **数据目录**：`DATA_DIR` 不可写时启动即失败，并报出当前进程 uid。
-- 房间总数上限 `MAX_ROOMS`（默认 2000），24 小时无活动的房间自动清理。
+- 房间总数上限 `MAX_ROOMS`（默认 2000）。服务端每分钟及合并写盘时清理超过 24 小时无活动的房间，同时关闭该房间的 SSE 连接、停止计时、退订云命令并清除本机的快照重发缓存。
+- 房间、玩家档案和大模型额度分别按变更合并保存。正常退出时先等待在途写入，再同步保存剩余变更。玩家档案最多保留最近更新的 20,000 份，旧档案缺少时间戳时按文件顺序淘汰较早的条目。月度对局记录不受此上限影响。
+- SSE 客户端读取过慢时只补发最新视图，待发送数据超过 512 KiB 时断开，重连后重新获取完整视图。
 - 数据文件先写临时文件再改名，进程中途被杀不会留下损坏的 JSON。
 - 静态文件只开放 `dist/`、根目录的五个门面模块（`core.mjs` `knowledge.mjs` `storyteller.mjs` `engine.mjs` `cloud.mjs`）以及 `core/` `rules/` `ai/` `editions/` 下的 `.mjs`；`server.mjs`、`llm.mjs`、`records.mjs`、`scripts/`、`test/`、`.data/` 不对外。
 - 启动前检查配置：`PORT` 非法、`ADMIN_PASSWORD` 仍是示例里的占位文字时拒绝启动；口令过短、`LLM_MODE` / `LLM_PROVIDER` 无法识别、设置了密钥但大模型未启用等情况给出警告。
@@ -157,7 +159,7 @@ docker run -d --name midnight-town -p 3000:3000 \
 | `GET /api/rooms/:code/events` | SSE 实时推送，令牌同样放在 `X-Player-Token` 头里（浏览器端用 `fetch` 读取流，因为 `EventSource` 不能带请求头） |
 | `POST /api/rooms/:code` | 执行操作 `{ action, ... }`，动作列表见 `rules/actions.mjs` 的 `applyAction` |
 | `GET /api/admin/stats` | 对局统计与大模型用量（`Authorization: Bearer <ADMIN_PASSWORD>`） |
-| `GET /api/admin/records` | 下载全部对局记录 JSONL |
+| `GET /api/admin/records` | 按月份顺序流式下载全部对局记录 JSONL |
 
 常用动作：
 

@@ -5,6 +5,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { createAppServer } from '../server.mjs';
+import { setClock } from '../core.mjs';
 import { createRoomState, getApparentRole, getNightRequiredCount } from '../engine.mjs';
 import {
   MqttRoomBus, sealCommand, openCommand, decodeCloudSnapshotForViewer, cloudTopics, ensureCloudKeys,
@@ -147,6 +148,46 @@ const waitFor = async (fn, ms = 6000) => {
   }
   throw new Error('等待超时');
 };
+
+test('云桥回收：过期即退订，重连只恢复活跃房间，同号可重新建房', { skip: typeof WebSocket === 'undefined' }, async () => {
+  const broker = await miniBroker();
+  const dataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'mt-expire-'));
+  const expired = createRoomState({ code: 'EXPIRED', hostName: '旧房主', hostToken: 'p_expired_host' });
+  expired.updatedAt = Date.now() - 25 * 3600e3;
+  fs.writeFileSync(path.join(dataDir, 'rooms.json'), JSON.stringify({ EXPIRED: expired }));
+  const app = await createAppServer({ port: 0, host: '127.0.0.1', dataDir, cloudBridge: true, cloudNamespace: 'testexpire', mqttUrls: [broker.url], quiet: true, llm: { enabled: false } });
+  const topics = cloudTopics('testexpire');
+  const create = async customCode => {
+    const res = await fetch(`http://127.0.0.1:${app.port}/api/rooms`, {
+      method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ customCode })
+    });
+    assert.equal(res.status, 200);
+    await res.json();
+  };
+  const online = code => broker.hasSubscription(topics.cmd(code)) && broker.hasRetained(topics.state(code));
+  try {
+    assert.ok(!app.rooms.has('EXPIRED'), '启动时不恢复过期房间');
+    await create('OLD');
+    await waitFor(() => online('OLD'));
+    assert.ok(!broker.hasSubscription(topics.cmd('EXPIRED')) && !broker.hasRetained(topics.state('EXPIRED')));
+    const now = Date.now() + 25 * 3600e3;
+    setClock(() => now);
+    await create('LIVE');
+    await waitFor(() => !app.rooms.has('OLD'));
+    await waitFor(() => !broker.hasSubscription(topics.cmd('OLD')), 2000);
+    broker.restart();
+    await waitFor(() => online('LIVE'), 9000);
+    assert.ok(!broker.hasSubscription(topics.cmd('OLD')));
+    assert.ok(!broker.hasRetained(topics.state('OLD')));
+    await create('OLD');
+    await waitFor(() => online('OLD'));
+  } finally {
+    setClock(null);
+    await app.close();
+    await broker.close();
+    fs.rmSync(dataDir, { recursive: true, force: true });
+  }
+});
 
 test('云桥：客座在首夜尚未行动时离房，AI 接管该座并推进到白天', { skip: typeof WebSocket === 'undefined' }, async () => {
   const broker = await miniBroker();

@@ -3,7 +3,7 @@
 <html lang="zh-CN">
 <head>
   <meta charset="utf-8">
-  <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'sha256-JyG95ur2GUSngr5RaLebQyyduYIZqn4T8UMbejmggPw='; style-src 'self' 'unsafe-inline'; img-src 'self' data:; connect-src 'self' http://localhost:3000 http://127.0.0.1:* ws://127.0.0.1:* wss://broker-cn.emqx.io:8084 wss://broker.emqx.io:8084; base-uri 'none'">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'sha256-HhhhvKyOyDyOmqVq4UAP0Vulurqbtco1x6cCEYWYpSY='; style-src 'self' 'unsafe-inline'; img-src 'self' data:; connect-src 'self' http://localhost:3000 http://127.0.0.1:* ws://127.0.0.1:* wss://broker-cn.emqx.io:8084 wss://broker.emqx.io:8084; base-uri 'none'">
   <meta name="viewport" content="width=device-width,initial-scale=1">
   <meta name="theme-color" content="#121316">
   <title>午夜镇 · 血染钟楼（多人联机版）</title>
@@ -9311,12 +9311,13 @@ class MqttRoomBus {
               // 传输层不按 updatedAt 丢包：公共主题上谁都能发包，未经验签的时间戳不可信（伪造一帧极大的 updatedAt
               // 就能让之后的真快照全被丢掉）。真伪与新旧由订阅者验签后判断。
               // 本端自己以 retain 发布的主题，缓存只保留自己发的版本（重连后据此重发，不能换成别人发的包）。
-              if (!this.retainedTopics.has(topic)) this.retainedCache.set(topic, data);
               for (const [subFilter, set] of this.subs.entries()) {
                 if (
                   subFilter === topic ||
                   (subFilter.endsWith('/+') && topic.startsWith(subFilter.slice(0, -1)))
                 ) {
+                  // 退订后仍可能收到在途消息，不能让已回收的主题重新进入缓存。
+                  if (!this.retainedTopics.has(topic)) this.retainedCache.set(topic, data);
                   for (const fn of set) {
                     try { fn(data, topic); } catch {}
                   }
@@ -9385,6 +9386,12 @@ class MqttRoomBus {
   forgetTopic(topic) {
     this.retainedTopics.delete(topic);
     this.retainedCache.delete(topic);
+    if (this.subs.get(topic)?.size === 0) {
+      this.subs.delete(topic);
+      const id = (this.pktId++ & 0x7fff) || 1;
+      const body = [id >> 8, id & 255, ...mqttEncodeStr(topic)];
+      this.publishRaw(new Uint8Array([0xa2, ...mqttEncodeLen(body.length), ...body]));
+    }
   }
 
   publish(topic, obj, retain = false) {

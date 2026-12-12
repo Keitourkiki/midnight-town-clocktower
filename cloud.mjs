@@ -774,12 +774,13 @@ export class MqttRoomBus {
               // 传输层不按 updatedAt 丢包：公共主题上谁都能发包，未经验签的时间戳不可信（伪造一帧极大的 updatedAt
               // 就能让之后的真快照全被丢掉）。真伪与新旧由订阅者验签后判断。
               // 本端自己以 retain 发布的主题，缓存只保留自己发的版本（重连后据此重发，不能换成别人发的包）。
-              if (!this.retainedTopics.has(topic)) this.retainedCache.set(topic, data);
               for (const [subFilter, set] of this.subs.entries()) {
                 if (
                   subFilter === topic ||
                   (subFilter.endsWith('/+') && topic.startsWith(subFilter.slice(0, -1)))
                 ) {
+                  // 退订后仍可能收到在途消息，不能让已回收的主题重新进入缓存。
+                  if (!this.retainedTopics.has(topic)) this.retainedCache.set(topic, data);
                   for (const fn of set) {
                     try { fn(data, topic); } catch {}
                   }
@@ -848,6 +849,12 @@ export class MqttRoomBus {
   forgetTopic(topic) {
     this.retainedTopics.delete(topic);
     this.retainedCache.delete(topic);
+    if (this.subs.get(topic)?.size === 0) {
+      this.subs.delete(topic);
+      const id = (this.pktId++ & 0x7fff) || 1;
+      const body = [id >> 8, id & 255, ...mqttEncodeStr(topic)];
+      this.publishRaw(new Uint8Array([0xa2, ...mqttEncodeLen(body.length), ...body]));
+    }
   }
 
   publish(topic, obj, retain = false) {

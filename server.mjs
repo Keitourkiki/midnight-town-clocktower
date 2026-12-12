@@ -7,6 +7,7 @@ import net from 'node:net';
 import path from 'node:path';
 import os from 'node:os';
 import crypto from 'node:crypto';
+import { pipeline } from 'node:stream/promises';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import {
   randomCode, secureCode, createRoomState, applyAction, sanitizeRoomForViewer, buildGameRecord, applyAdvisorResult, applyLlmTaskResult, llmTasksOf, ensureRoomFields, nextTimerAt, runTimers, addLog
@@ -114,16 +115,25 @@ export function validateConfig(cfg, env = process.env) {
 
 // 限流表的键数上限：令牌可以随意编造，不设上限时换着令牌刷请求能把内存撑大。超出时淘汰最早出现的键。
 const RATE_KEYS_MAX = 50000;
+const PROFILE_LIMIT = 20000;
+const SSE_BUFFER_LIMIT = 512 * 1024;
+const ROOM_TTL_MS = 24 * 60 * 60 * 1000;
+
+function rememberAttempt(map, key, value) {
+  map.delete(key);
+  if (map.size >= RATE_KEYS_MAX) map.delete(map.keys().next().value);
+  map.set(key, value);
+}
 
 function rateLimiter(limit, windowMs) {
   const hits = new Map();
-  const timer = setInterval(() => {
-    const now = Date.now();
-    for (const [k, arr] of hits) if (!arr.length || now - arr[arr.length - 1] > windowMs) hits.delete(k);
-  }, windowMs);
-  timer.unref?.();
+  let nextSweep = Date.now() + windowMs;
   return key => {
     const now = Date.now();
+    if (now >= nextSweep) {
+      for (const [k, times] of hits) if (!times.length || now - times.at(-1) > windowMs) hits.delete(k);
+      nextSweep = now + windowMs;
+    }
     if (!hits.has(key) && hits.size >= RATE_KEYS_MAX) hits.delete(hits.keys().next().value);
     const arr = (hits.get(key) || []).filter(t => now - t < windowMs);
     const ok = arr.length < limit;
@@ -144,6 +154,19 @@ function writeAtomic(file, data) {
   const tmp = `${file}.${process.pid}.tmp`;
   fs.writeFileSync(tmp, data, { mode: 0o600 });
   fs.renameSync(tmp, file);
+}
+
+async function writeAtomicAsync(file, data) {
+  const tmp = `${file}.${process.pid}.tmp`;
+  await fs.promises.writeFile(tmp, data, { mode: 0o600 });
+  await fs.promises.rename(tmp, file);
+}
+
+async function* recordChunks(dir) {
+  const files = await fs.promises.readdir(dir);
+  for (const name of files.filter(f => f.endsWith('.jsonl')).sort()) {
+    yield* fs.createReadStream(path.join(dir, name));
+  }
 }
 
 const pubOnly = jwk => ({ kty: jwk.kty, crv: jwk.crv, x: jwk.x, y: jwk.y });
@@ -176,44 +199,81 @@ export async function createAppServer(options = {}) {
   const rooms = new Map();
   const creatingRooms = new Set();
   const sseClients = new Map();
-  const cmdSubs = new Set();
+  const sseByIp = new Map();
+  const cmdSubs = new Map();
   const acceptCloudCommand = createCloudCommandFilter();
-  const writtenRecords = new Set();
-  const keptRecords = new Set();
+  const attemptedRecords = new WeakMap();
   const dawnTimers = new Map();
   const unlockTries = new Map();
-  const profiles = readJson(PROFILES_FILE, {});
+  // 按最后写入时间排序，旧档案没有时间戳时沿用文件顺序。
+  const profiles = new Map(Object.entries(readJson(PROFILES_FILE, {}))
+    .sort(([, a], [, b]) => (a?.updatedAt || 0) - (b?.updatedAt || 0)));
   const usage = readJson(USAGE_FILE, { day: '', count: 0 });
 
   const llm = cfg.llm.enabled ? new LlmClient({ ...cfg.llm, fetchImpl: options.fetchImpl || globalThis.fetch }) : null;
   const llmInfo = publicLlmInfo(cfg.llm);
-  const inflight = new Set();
+  const inflight = new WeakSet();
   const log = (...a) => options.quiet || console.log(...a);
   const nightMinMs = cfg.nightMinMs ?? (llm && cfg.llm.mode === 'decide' ? DEFAULT_DECIDE_NIGHT_MS : 0);
 
   // ── 持久化 ──
-  let saveTimer = null;
-  function persist() {
-    if (saveTimer) return;
-    saveTimer = setTimeout(flush, 500);
+  const dirty = new Set();
+  let saveTimer = null, flushing = null, closing = false, restoring = true;
+  function serialize(file) {
+    if (file === USAGE_FILE) return JSON.stringify(usage);
+    return JSON.stringify(Object.fromEntries(file === ROOMS_FILE ? rooms : profiles));
   }
-  function flush() {
-    clearTimeout(saveTimer);
-    saveTimer = null;
-    try {
-      const cutoff = clockNow() - 864e5;
-      for (const [k, r] of rooms) {
-        if ((r.updatedAt || 0) >= cutoff) continue;
-        rooms.delete(k);
-        snapshots.evict(k);
-        bus?.forgetTopic(topics.state(k));
-      }
-      writeAtomic(ROOMS_FILE, JSON.stringify(Object.fromEntries(rooms)));
-      writeAtomic(PROFILES_FILE, JSON.stringify(profiles));
-      if (llm) writeAtomic(USAGE_FILE, JSON.stringify(usage));
-    } catch (e) {
-      log('  ⚠ 保存失败：', e.message);
+
+  function scheduleSave() {
+    if (restoring || closing || saveTimer || flushing || !dirty.size) return;
+    saveTimer = setTimeout(() => {
+      saveTimer = null;
+      flushing = flushAsync().finally(() => { flushing = null; scheduleSave(); });
+    }, 500);
+  }
+  function persist(file) {
+    dirty.add(file);
+    scheduleSave();
+  }
+  async function flushAsync() {
+    expireRooms();
+    for (const file of [...dirty]) {
+      // 先取消标记再序列化。等待写盘期间的变化会重新标记，失败也留给下一轮重试。
+      dirty.delete(file);
+      try { await writeAtomicAsync(file, serialize(file)); }
+      catch (e) { dirty.add(file); log('  ⚠ 保存失败：', e.message); }
     }
+  }
+  function flushSync() {
+    expireRooms();
+    for (const file of dirty) {
+      try { writeAtomic(file, serialize(file)); }
+      catch (e) { log('  ⚠ 保存失败：', e.message); }
+    }
+  }
+  function evictRoom(code) {
+    rooms.delete(code);
+    snapshots.evict(code);
+    cmdSubs.get(code)?.();
+    cmdSubs.delete(code);
+    bus?.forgetTopic(topics.cmd(code));
+    bus?.forgetTopic(topics.state(code));
+    clearTimeout(dawnTimers.get(code)?.t);
+    dawnTimers.delete(code);
+    unlockTries.delete(code);
+    for (const client of sseClients.get(code) || []) client.close();
+    dirty.add(ROOMS_FILE);
+  }
+  function expireRooms() {
+    const cutoff = clockNow() - ROOM_TTL_MS;
+    for (const [code, room] of rooms) if ((room.updatedAt || 0) < cutoff) evictRoom(code);
+  }
+  function trimProfiles() {
+    while (profiles.size > PROFILE_LIMIT) profiles.delete(profiles.keys().next().value);
+  }
+  if (profiles.size > PROFILE_LIMIT) {
+    trimProfiles();
+    dirty.add(PROFILES_FILE);
   }
   // 返回是否真的写进了文件（关闭记录或写盘失败时为 false）。
   function appendRecord(obj) {
@@ -232,13 +292,14 @@ export async function createAppServer(options = {}) {
   // 服务端自己有一对长期密钥：公钥公布在（命名空间下的）server_keys 主题，浏览器用它加密"创建房间"命令；
   // 每个房间另有一对密钥，用来解开发给该房间的命令、给快照签名。私钥只存在服务器的 .data 里。
   const serverKeys = readJson(KEYS_FILE, {});
+  let keyTimer;
   const topics = cloudTopics(cfg.cloudNamespace);
   if (cfg.cloudBridge && !topics.ns) {
     log('  ⚠ CLOUD_BRIDGE=1 但没有设置 CLOUD_NAMESPACE（4–32 位字母数字），云桥未启动');
     cfg.cloudBridge = false;
   }
   const bus = cfg.cloudBridge ? new MqttRoomBus((online, url) => {
-    if (!online) return;
+    if (!online || closing) return;
     log(`  ☁ 跨网云同步已连接 (${url})`);
     announceKeys();
     rooms.forEach(snapshots.publish);
@@ -249,8 +310,8 @@ export async function createAppServer(options = {}) {
     await ensureCloudKeys(serverKeys);
     if (!had) writeAtomic(KEYS_FILE, JSON.stringify(serverKeys));
     log(`  ☁ 服务端签名公钥指纹：${await keyFingerprint(serverKeys.cloudKeys.sign.pub)}（单文件版链接加 #s=<指纹> 可固定信任这台服务端）`);
-    const t = setInterval(announceKeys, 60e3);
-    t.unref?.();
+    keyTimer = setInterval(announceKeys, 60e3);
+    keyTimer.unref?.();
   }
   // 公布的公钥带签名与时间戳：客户端拒收未签名、被篡改或过期的公钥（见 cloud.mjs 的 verifyServerKeys）。
   function announceKeys() {
@@ -258,31 +319,86 @@ export async function createAppServer(options = {}) {
     const k = serverKeys.cloudKeys;
     const sign = pubOnly(k.sign.pub);
     signCloudPayload(k.sign.priv, { v: 7, ecdh: pubOnly(k.ecdh.pub), sign, hostKeys: { sign }, at: Date.now() })
-      .then(body => bus.publish(topics.serverKeys, body, true))
+      .then(body => { if (!closing) bus.publish(topics.serverKeys, body, true); })
       .catch(e => log('  ⚠ 公布服务端公钥失败：', e.message));
   }
 
-  function broadcast(room) {
-    persist();
-    snapshots.publish(room);
-    for (const c of sseClients.get(room.code) || []) {
-      try { c.res.write(`data: ${JSON.stringify(sanitizeRoomForViewer(room, c.token))}\n\n`); } catch { sseClients.get(room.code).delete(c); }
+  function attachSse(room, res, token, ip) {
+    const { code } = room;
+    const clients = sseClients.get(code) || new Set();
+    sseClients.set(code, clients);
+    sseByIp.set(ip, (sseByIp.get(ip) || 0) + 1);
+    const client = { send, close };
+    clients.add(client);
+    let waiting = false;
+    const hb = setInterval(() => send(true), heartbeatMs);
+    res.once('close', close);
+    res.once('error', destroy);
+
+    function close() {
+      if (!clients.delete(client)) return;
+      clearInterval(hb);
+      res.off('drain', drain);
+      if (!clients.size) sseClients.delete(code);
+      const left = sseByIp.get(ip) - 1;
+      if (left) sseByIp.set(ip, left);
+      else sseByIp.delete(ip);
+      if (res.writableNeedDrain) res.destroy();
+      else if (!res.writableEnded && !res.destroyed) res.end();
     }
+    function destroy() {
+      res.destroy();
+      close();
+    }
+    function drain() {
+      waiting = false;
+      if (rooms.get(code) === room && clients.has(client)) send();
+    }
+    function send(ping = false) {
+      if (res.writableEnded || res.destroyed) return close();
+      if (res.writableLength > SSE_BUFFER_LIMIT) return destroy();
+      if (waiting) return;
+      if (res.writableNeedDrain) {
+        // 心跳可丢弃。状态帧只标记一次，恢复可写时再生成该玩家的最新视图。
+        if (!ping) {
+          waiting = true;
+          res.once('drain', drain);
+        }
+        return;
+      }
+      try {
+        res.write(ping ? ': ping\n\n' : `data: ${JSON.stringify(sanitizeRoomForViewer(room, token))}\n\n`);
+        if (res.writableLength > SSE_BUFFER_LIMIT) destroy();
+      } catch { destroy(); }
+    }
+    send();
+  }
+
+  const isCurrent = room => !closing && rooms.get(room.code) === room;
+  function broadcast(room) {
+    if (!isCurrent(room)) return;
+    persist(ROOMS_FILE);
+    snapshots.publish(room);
+    for (const client of sseClients.get(room.code) || []) client.send();
   }
 
   // ── 大模型的开关：每日调用上限、房间解锁码、最少真人数 ──
   function budgetOk() {
     const d = new Date().toISOString().slice(0, 10);
-    if (usage.day !== d) Object.assign(usage, { day: d, count: 0 });
+    if (usage.day !== d) {
+      Object.assign(usage, { day: d, count: 0 });
+      persist(USAGE_FILE);
+    }
     return !cfg.llm.dailyLimit || usage.count < cfg.llm.dailyLimit;
   }
-  function llmCall(messages, opts) {
+  function llmCall(room, messages, opts) {
     return llm.complete(messages, {
       ...opts,
       beforeSend() {
+        if (!isCurrent(room)) throw new Error('房间已关闭');
         if (!budgetOk()) throw new Error('今日大模型调用次数已达上限（LLM_DAILY_LIMIT）');
         usage.count++;
-        persist();
+        persist(USAGE_FILE);
       }
     });
   }
@@ -322,6 +438,7 @@ export async function createAppServer(options = {}) {
     try {
       const room = createRoomState({ code, hostName: params.name, hostToken: token, fillBots: params.fillBots !== false, seatCount: params.seatCount, allowPresets: cfg.enablePresets });
       await addRoom(room);
+      if (closing) return { status: 503, error: '服务端正在关闭' };
       return { room };
     } finally {
       creatingRooms.delete(code);
@@ -331,10 +448,11 @@ export async function createAppServer(options = {}) {
   async function addRoom(room) {
     prepareRoom(room);
     if (bus) await ensureCloudKeys(room);
+    if (closing) return;
     rooms.set(room.code, room);
     if (bus && !cmdSubs.has(room.code)) {
-      cmdSubs.add(room.code);
-      bus.subscribe(topics.cmd(room.code), pkt => onCloudPacket(pkt, room.code));
+      const code = room.code;
+      cmdSubs.set(code, bus.subscribe(topics.cmd(code), pkt => onCloudPacket(pkt, code)));
     }
     broadcast(room);
     scheduleDawn(room);
@@ -351,7 +469,7 @@ export async function createAppServer(options = {}) {
     if (at == null) return;
     const t = setTimeout(() => {
       dawnTimers.delete(room.code);
-      if (rooms.get(room.code) !== room) return;
+      if (!isCurrent(room)) return;
       const before = { phase: room.phase, day: room.day };
       if (runTimers(room)) afterChange(room, before);
       else scheduleDawn(room);
@@ -365,14 +483,21 @@ export async function createAppServer(options = {}) {
     room.playerHistory = room.playerHistory || {};
     for (const s of room.seats) {
       if (s.occupantType !== 'human' || !s.profileId) continue;
-      const p = profiles[`pf_${s.profileId}`];
-      if (p) room.playerHistory[`pf_${s.profileId}`] = structuredClone(p);
+      const p = profiles.get(`pf_${s.profileId}`);
+      if (p) {
+        const { updatedAt, ...history } = p;
+        room.playerHistory[`pf_${s.profileId}`] = structuredClone(history);
+      }
     }
   }
   function saveProfiles(room) {
     for (const s of room.seats) {
       const k = `pf_${s.profileId}`;
-      if (s.occupantType === 'human' && s.profileId && room.playerHistory?.[k]) profiles[k] = room.playerHistory[k];
+      if (s.occupantType !== 'human' || !s.profileId || !room.playerHistory?.[k]) continue;
+      profiles.delete(k);
+      profiles.set(k, { ...structuredClone(room.playerHistory[k]), updatedAt: clockNow() });
+      trimProfiles();
+      persist(PROFILES_FILE);
     }
   }
 
@@ -382,10 +507,11 @@ export async function createAppServer(options = {}) {
   }
 
   // 一局只记账一次。标记写在房间上（随 rooms.json 持久化），服务端重启后不会重复写记录、也不会漏收问卷；
-  // 内存里的两个集合只是同一进程内的快速判断。
+  // 写盘失败的记录只在重启后重试，弱引用不延长房间寿命。
   function afterChange(room, before) {
-    if (room.phase === 'end' && room.recordId && !room.recordWritten && !writtenRecords.has(room.recordId)) {
-      writtenRecords.add(room.recordId);
+    if (!isCurrent(room)) return;
+    if (room.phase === 'end' && room.recordId && !room.recordWritten && attemptedRecords.get(room) !== room.recordId) {
+      attemptedRecords.set(room, room.recordId);
       const rec = buildGameRecord(room);
       rec.seats.forEach(s => { s.profileId = anonId(s.profileId); });
       // 玩家档案（历史胜率、身份轮换）也只从够格的对局累积：测试预设局、单人带 AI 秒退的局不算。
@@ -394,7 +520,6 @@ export async function createAppServer(options = {}) {
         if (appendRecord(rec)) {
           room.recordWritten = true;
           room.recordKept = true;
-          keptRecords.add(room.recordId);
         }
         saveProfiles(room);
       } else {
@@ -418,7 +543,7 @@ export async function createAppServer(options = {}) {
     const recent = k => (unlockTries.get(k) || []).filter(t => now - t < 10 * 60e3);
     if (keys.some(k => recent(k).length >= 5)) throw new Error('尝试次数过多，请 10 分钟后再试');
     if (!safeEqual(String(body.code || ''), cfg.llm.roomCode)) {
-      for (const k of keys) unlockTries.set(k, [...recent(k), now]);
+      for (const k of keys) rememberAttempt(unlockTries, k, [...recent(k), now]);
       throw new Error('解锁码错误');
     }
     room.llmUnlocked = true;
@@ -432,7 +557,7 @@ export async function createAppServer(options = {}) {
       if (action === 'start' || (action === 'advance' && room.phase === 'end')) injectProfiles(room);
       applyAction(room, action, body, token);
     }
-    if (action === 'feedback' && (room.recordKept || keptRecords.has(room.recordId)) && JSON.stringify(room.feedback) !== before.feedback) {
+    if (action === 'feedback' && room.recordKept && JSON.stringify(room.feedback) !== before.feedback) {
       const key = Object.entries(room.feedback).sort((a, b) => b[1].at - a[1].at)[0];
       if (key) appendRecord({ type: 'feedback', recordId: room.recordId, ...key[1] });
     }
@@ -443,7 +568,7 @@ export async function createAppServer(options = {}) {
   // 梦殒春宵白天私下请求的大模型任务（艺术家翻译、博学者提议）：时限是任务的 deadline，超时、出错、预算用尽都退回模板。
   function llmTaskTick(room) {
     for (const task of llmTasksOf(room)) {
-      if (inflight.has(task.id)) continue;
+      if (inflight.has(task)) continue;
       const left = task.deadline - Date.now();
       if (left <= 200) continue; // 引擎的定时器会在 deadline 退回模板
       if (room.advisor !== 'llm' || !llmAllowed(room)) {
@@ -451,13 +576,14 @@ export async function createAppServer(options = {}) {
         if (applyLlmTaskResult(room, { id: task.id, error: '大模型当前不可用' })) afterChange(room, before);
         continue;
       }
-      inflight.add(task.id);
+      inflight.add(task);
       Promise.resolve()
-        .then(() => llmCall(buildLlmTaskMessages(room, task), { json: true, maxTokens: 400, temperature: 0.2, deadline: task.deadline }))
+        .then(() => llmCall(room, buildLlmTaskMessages(room, task), { json: true, maxTokens: 400, temperature: 0.2, deadline: task.deadline }))
         .then(text => parseLlmTask(text, room, task))
         .then(r => r, e => ({ error: e.message }))
         .then(r => {
-          inflight.delete(task.id);
+          inflight.delete(task);
+          if (!isCurrent(room)) return;
           if (r.error) log(`  ⚠ 大模型任务失败（房间 ${room.code}，${task.kind}）：${r.error}`);
           const before = { phase: room.phase, day: room.day };
           if (applyLlmTaskResult(room, { id: task.id, result: r.result, error: r.error })) afterChange(room, before);
@@ -468,7 +594,7 @@ export async function createAppServer(options = {}) {
   function llmTick(room) {
     if (llm) llmTaskTick(room);
     const p = room.stPending;
-    if (!llm || !p || p.advice || inflight.has(p.id)) return;
+    if (!llm || !p || p.advice || inflight.has(p)) return;
     const decide = p.awaiting === 'advisor';
     if (!decide && p.awaiting !== 'storyteller') return;
     if (!llmAllowed(room)) {
@@ -482,15 +608,16 @@ export async function createAppServer(options = {}) {
       applyAdvisorResult(room, { pendingId: p.id, error: '本夜大模型用时超出预算' });
       return afterChange(room, before);
     }
-    inflight.add(p.id);
+    inflight.add(p);
     const t0 = Date.now();
     const messages = buildDecisionMessages(room, p, { decide, analysis: analyzeRoom(room) });
     // 白天的私下回复有固定的回复时刻（readyAt）：大模型的时限不超过它，迟到的建议由引擎按统计推荐处理。
-    llmCall(messages, { json: true, maxTokens: 200, temperature: 0.3, deadline: decide ? p.readyAt : null })
+    llmCall(room, messages, { json: true, maxTokens: 200, temperature: 0.3, deadline: decide ? p.readyAt : null })
       .then(text => parseDecision(text, p, { decide }))
       .then(r => r, e => ({ error: e.message }))
       .then(r => {
-        inflight.delete(p.id);
+        inflight.delete(p);
+        if (!isCurrent(room)) return;
         if (room.night) room.night.llmMs = (room.night.llmMs || 0) + (Date.now() - t0);
         if (r.error) log(`  ⚠ 大模型裁定失败（房间 ${room.code}）：${r.error}`);
         const before = { phase: room.phase, day: room.day };
@@ -504,9 +631,9 @@ export async function createAppServer(options = {}) {
     const ex = (room.ledger || []).find(e => e.t === 'death' && e.cause === 'exec' && e.day === room.day - 1);
     const facts = { day: room.day, deaths, executed: ex ? `${ex.seat + 1}号` : null, alive: room.seats.filter(s => s.alive).length };
     const day = room.day;
-    llmCall(buildNarrationMessages(facts), { maxTokens: 150, temperature: 0.9 })
+    llmCall(room, buildNarrationMessages(facts), { maxTokens: 150, temperature: 0.9 })
       .then(text => {
-        if (!text || room.day !== day || room.phase === 'end') return;
+        if (!isCurrent(room) || !text || room.day !== day || room.phase === 'end') return;
         addLog(room, `🕯 ${text.slice(0, 120)}`);
         broadcast(room);
       })
@@ -515,9 +642,9 @@ export async function createAppServer(options = {}) {
 
   function llmSummary(room) {
     const id = room.recordId;
-    llmCall(buildSummaryMessages(room), { maxTokens: 700, temperature: 0.8, timeoutMs: Math.max(cfg.llm.timeoutMs, 20000) })
+    llmCall(room, buildSummaryMessages(room), { maxTokens: 700, temperature: 0.8, timeoutMs: Math.max(cfg.llm.timeoutMs, 20000) })
       .then(text => {
-        if (!text || room.recordId !== id || !room.review) return;
+        if (!isCurrent(room) || !text || room.recordId !== id || !room.review) return;
         room.review.story = text.slice(0, 1200);
         room.updatedAt = clockNow();
         broadcast(room);
@@ -534,6 +661,7 @@ export async function createAppServer(options = {}) {
     const priv = holder?.cloudKeys?.ecdh?.priv;
     if (!priv) return;
     const cmd = await openCommand(priv, pkt);
+    if (closing || (code && rooms.get(code) !== holder)) return;
     if (!cmd?.action || !cmd.playerToken || !acceptCloudCommand(cmd)) return;
     const token = String(cmd.playerToken);
     if (!limitCloud(token)) return;
@@ -562,14 +690,17 @@ export async function createAppServer(options = {}) {
       r.recordWritten = true;
       r.recordKept = recordedIds.has(r.recordId);
     }
-    if (r.recordWritten) writtenRecords.add(r.recordId);
-    if (r.recordKept) keptRecords.add(r.recordId);
   }
   for (const r of Object.values(readJson(ROOMS_FILE, {}))) {
     if (!r?.code) continue;
+    if ((r.updatedAt || 0) < clockNow() - ROOM_TTL_MS) {
+      dirty.add(ROOMS_FILE);
+      continue;
+    }
     restoreRecordFlags(r);
     await addRoom(r).catch(e => log(`  ⚠ 恢复房间失败：${e.message}`));
   }
+  recordedIds = null;
   // 恢复完成后才接收新建房请求，避免抢占尚未载入的房间号。
   if (bus) bus.subscribe(topics.lobby, pkt => onCloudPacket(pkt));
 
@@ -582,7 +713,6 @@ export async function createAppServer(options = {}) {
   const limitIp = rateLimiter(cfg.ipLimitPerMin ?? 6000, 60e3);
   const heartbeatMs = cfg.sseHeartbeatMs ?? SSE_HEARTBEAT_MS;
   const adminFails = new Map();
-  const sseByIp = new Map();
   const cors = { 'Access-Control-Allow-Origin': cfg.corsOrigin, 'Access-Control-Allow-Headers': 'Content-Type, X-Player-Token, Authorization', 'Access-Control-Allow-Methods': 'GET, POST, OPTIONS' };
   const json = (res, status, data) => {
     res.writeHead(status, { 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'no-store', 'X-Content-Type-Options': 'nosniff', ...cors });
@@ -621,7 +751,7 @@ export async function createAppServer(options = {}) {
     if (h.startsWith('Bearer ') && safeEqual(h.slice(7), cfg.adminToken)) { adminFails.delete(ip); return 200; }
     f.n += 1;
     if (f.n >= 5) Object.assign(f, { n: 0, until: now + 10 * 60e3 });
-    adminFails.set(ip, f);
+    rememberAttempt(adminFails, ip, f);
     return 401;
   };
 
@@ -648,8 +778,8 @@ export async function createAppServer(options = {}) {
         if (st !== 200) return json(res, 401, { ok: false, error: '管理口令错误' });
         if (p === '/api/admin/records') {
           res.writeHead(200, { 'Content-Type': 'application/x-ndjson; charset=utf-8', 'Content-Disposition': 'attachment; filename="midnight-town-records.jsonl"', 'Cache-Control': 'no-store' });
-          for (const f of fs.readdirSync(RECORD_DIR).filter(f => f.endsWith('.jsonl')).sort()) res.write(fs.readFileSync(path.join(RECORD_DIR, f)));
-          return res.end();
+          await pipeline(recordChunks(RECORD_DIR), res);
+          return;
         }
         if (p === '/api/admin/stats') return json(res, 200, { ok: true, stats: summarizeGames(joinRecords(readRecordLines(RECORD_DIR))), llmUsage: llm ? { ...usage, limit: cfg.llm.dailyLimit } : null });
         return json(res, 404, { ok: false, error: '未知管理接口' });
@@ -681,7 +811,7 @@ export async function createAppServer(options = {}) {
           const b = await readBody(req);
           const pt = token || String(b.playerToken || '').slice(0, 64);
           if (!limitAction(`${ip}|${pt}`)) return json(res, 429, { ok: false, error: '请求过于频繁，请稍后再试' });
-          if (!room) return json(res, 404, { ok: false, error: `未找到房间 ${code}` });
+          if (!room || !isCurrent(room)) return json(res, 404, { ok: false, error: `未找到房间 ${code}` });
           try {
             runAction(room, b.action, b, pt, ip);
             return json(res, 200, { ok: true, room: sanitizeRoomForViewer(room, pt) });
@@ -693,20 +823,9 @@ export async function createAppServer(options = {}) {
         if (!room) return json(res, 404, { ok: false, error: `未找到房间 ${code}` });
         if (m[2]) {
           if ((sseByIp.get(ip) || 0) >= 60) return json(res, 429, { ok: false, error: '连接数过多' });
-          sseByIp.set(ip, (sseByIp.get(ip) || 0) + 1);
           // no-transform：Cloudflare 与 Caddy 的 encode 都不会压缩/缓冲这条流；X-Accel-Buffering 给 Nginx 类反代。
           res.writeHead(200, { 'Content-Type': 'text/event-stream; charset=utf-8', 'Cache-Control': 'no-cache, no-transform', Connection: 'keep-alive', 'X-Accel-Buffering': 'no', ...cors });
-          const c = { res, token };
-          if (!sseClients.has(code)) sseClients.set(code, new Set());
-          sseClients.get(code).add(c);
-          // 每次（重）连接的第一帧都是该令牌视角的完整快照，断线期间错过的变化由它补齐。
-          res.write(`data: ${JSON.stringify(sanitizeRoomForViewer(room, token))}\n\n`);
-          const hb = setInterval(() => { try { res.write(': ping\n\n'); } catch {} }, heartbeatMs);
-          return req.on('close', () => {
-            clearInterval(hb);
-            sseClients.get(code)?.delete(c);
-            sseByIp.set(ip, Math.max(0, (sseByIp.get(ip) || 1) - 1));
-          });
+          return attachSse(room, res, token, ip);
         }
         return json(res, 200, { ok: true, room: sanitizeRoomForViewer(room, token) });
       }
@@ -734,27 +853,49 @@ export async function createAppServer(options = {}) {
     }
   });
 
-  // 端口被占用、地址不可用等监听错误交给调用方（直接运行时打印原因并退出），不再作为未处理事件崩溃。
+  function stopRoomServices() {
+    closing = true;
+    clearInterval(keyTimer);
+    for (const code of rooms.keys()) snapshots.evict(code);
+    bus?.close();
+    for (const x of dawnTimers.values()) clearTimeout(x.t);
+    dawnTimers.clear();
+    for (const set of sseClients.values()) for (const client of set) client.close();
+  }
+
+  // 监听失败也要释放恢复存档时已经启动的云桥与定时器。
   await new Promise((resolve, reject) => {
     server.once('error', reject);
     server.listen(cfg.port, cfg.host, () => { server.off('error', reject); resolve(); });
-  });
+  }).catch(e => { stopRoomServices(); throw e; });
   const port = server.address().port;
+  restoring = false;
+  scheduleSave();
+  // 即使整站没有新的写入，过期房间也要释放订阅、计时器和连接。
+  const sweepTimer = setInterval(() => {
+    expireRooms();
+    const cutoff = Date.now() - 10 * 60e3;
+    for (const [key, times] of unlockTries) if (times.at(-1) <= cutoff) unlockTries.delete(key);
+    scheduleSave();
+  }, 60e3);
+  sweepTimer.unref();
+  let shutdown;
+  async function close() {
+    clearTimeout(saveTimer);
+    clearInterval(sweepTimer);
+    const stopped = new Promise(resolve => server.close(resolve));
+    stopRoomServices();
+    server.closeAllConnections?.();
+    // 等在途改名结束再同步保存，避免旧快照覆盖关服前的最后一次变更。
+    await Promise.all([stopped, flushing]);
+    flushSync();
+  }
   return {
     server,
     port,
     rooms,
     config: cfg,
-    async close() {
-      flush();
-      for (const code of rooms.keys()) snapshots.evict(code);
-      bus?.close();
-      for (const x of dawnTimers.values()) clearTimeout(x.t);
-      dawnTimers.clear();
-      for (const set of sseClients.values()) for (const c of set) try { c.res.end(); } catch {}
-      server.closeAllConnections?.();
-      await new Promise(r => server.close(r));
-    }
+    close: () => shutdown ??= close()
   };
 }
 

@@ -3,7 +3,7 @@
 <html lang="zh-CN">
 <head>
   <meta charset="utf-8">
-  <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'sha256-HhhhvKyOyDyOmqVq4UAP0Vulurqbtco1x6cCEYWYpSY='; style-src 'self' 'unsafe-inline'; img-src 'self' data:; connect-src 'self' http://localhost:3000 http://127.0.0.1:* ws://127.0.0.1:* wss://broker-cn.emqx.io:8084 wss://broker.emqx.io:8084; base-uri 'none'">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'sha256-dcYqI4TLDSF75oEGFjJyl6JC1LucR/4QfU+Y8XZqWns='; style-src 'self' 'unsafe-inline'; img-src 'self' data:; connect-src 'self' http://localhost:3000 http://127.0.0.1:* ws://127.0.0.1:* wss://broker-cn.emqx.io:8084 wss://broker.emqx.io:8084; base-uri 'none'">
   <meta name="viewport" content="width=device-width,initial-scale=1">
   <meta name="theme-color" content="#121316">
   <title>午夜镇 · 血染钟楼（多人联机版）</title>
@@ -10012,7 +10012,7 @@ function showSkillModal() {
   modal('⚡ 发动公开技能 · 猎手开枪', `<p>${isReal ? '你是真正的【猎手】！若射中恶魔，恶魔将当场死亡（每局仅限一次）。' : '你当前并非猎手，但可公开<b>伪装成【猎手】开枪</b>（公屏将广播你开枪且无事发生，可用于混淆视听或替真猎手挡刀，每局仅限一次）。'}</p><div style="margin-top:12px">${btns}</div>`);
 }
 
-const TAG = (t, cls = '') => `<span class="seattag ${cls}">${t}</span>`;
+const TAG = (t, cls = '') => `<span class="seattag ${cls}">${esc(t)}</span>`;
 
 function seatTag(p, i, phase, st) {
   if (phase === 'lobby') return p.isHostSeat ? TAG('房主', 'ready') : p.occupantType === 'human' ? TAG(p.ready ? '已准备' : '未准备', p.ready ? 'ready' : '') : TAG(p.occupantType === 'bot' ? 'AI 补位' : '点击入座');
@@ -10141,7 +10141,7 @@ function render() {
     const icon = (reveal || p.isMe) && p.roleSymbol ? p.roleSymbol : SEAT_SYMBOLS[i % SEAT_SYMBOLS.length];
     const cls = [p.isMe && 'me', !p.alive && 'dead', selected.includes(i) && 'selected', phase === 'lobby' && p.ready && p.occupantType === 'human' && 'ready', onBlock && 'onblock', picking && pickBlock(v, i) && 'nopick'].filter(Boolean).join(' ');
     return `<button class="seat ${cls}" data-seat="${i}" style="left:${50 + rx * Math.cos(a)}%;top:${50 + ry * Math.sin(a)}%">
-      <span class="token">${icon}${room ? seatTag(p, i, phase, st) : ''}<span class="seatnum">${i + 1}</span></span>
+      <span class="token">${esc(icon)}${room ? seatTag(p, i, phase, st) : ''}<span class="seatnum">${i + 1}</span></span>
       <span class="seatname">${esc(p.name)}${p.isMe ? ' · 你' : ''}</span><span class="seatstatus">${esc(status)}</span></button>`;
   }).join('');
 
@@ -10514,10 +10514,10 @@ function renderAction({ N, seats, v, mySeat, me, st, mgr, phase, dist, need }) {
   }
 
   if (st) {
-    const g = room.grimoire || {}, sn = i => i != null ? `${i + 1}号 ${seats[i]?.name || ''}` : '无';
+    const g = room.grimoire || {}, sn = i => i != null ? `${Number(i) + 1}号 ${seats[i]?.name || ''}` : '无';
     if (room.edition) id.innerHTML = hidden ? '<div class="seal">📖</div><h3>魔典已折叠</h3>' : editionGrimoireHtml(seats, g);
     else id.innerHTML = hidden ? '<div class="seal">📖</div><h3>魔典已折叠</h3>' : `<h3>📖 说书人全知魔典</h3><div class="grimoire-box">${seats.map((s, i) =>
-      `<div class="grimoire-item"><span>${i + 1}号 ${esc(s.name)} ${s.alive ? '' : '💀'}</span><b class="gold">${s.roleSymbol || ''} ${esc(s.roleName || '未知')}${s.nightTargets?.length ? ` → ${s.nightTargets.map(x => Number(x) + 1 + '号').join(',')}` : ''}</b></div>`).join('')}
+      `<div class="grimoire-item"><span>${i + 1}号 ${esc(s.name)} ${s.alive ? '' : '💀'}</span><b class="gold">${esc(s.roleSymbol)} ${esc(s.roleName || '未知')}${s.nightTargets?.length ? ` → ${s.nightTargets.map(x => Number(x) + 1 + '号').join(',')}` : ''}</b></div>`).join('')}
       ${[['🎯 红鲱鱼', sn(g.redHerring)], ['⚗ 中毒', sn(g.poisoned)], ['☸ 僧侣保护', sn(g.monkProtected)], ['🎭 恶魔伪装', (g.bluffs || []).join('、') || '无']]
         .map(([k, x]) => `<div class="grimoire-item"><span>${k}</span><b>${esc(x)}</b></div>`).join('')}</div>`;
   } else if (me?.role && roleRow(me.role)) {
@@ -10548,7 +10548,7 @@ function editionGrimoireHtml(seats, g) {
   const rows = seats.map((s, i) => {
     const extra = [s.ability && `能力【${esc(roleNameOf(s.ability))}】`, s.nightChars?.length && `选【${s.nightChars.map(k => esc(roleNameOf(k))).join('、')}】`, s.keepsAbility && '死后保留能力']
       .filter(Boolean).join(' · ');
-    return `<div class="grimoire-item"><span>${i + 1}号 ${esc(s.name)} ${s.alive ? '' : '💀'}</span><b class="gold">${s.roleSymbol || ''} ${esc(s.roleName || '未知')}${s.nightTargets?.length ? ` → ${s.nightTargets.map(x => Number(x) + 1 + '号').join(',')}` : ''}${extra ? `<small> · ${extra}</small>` : ''}</b></div>`;
+    return `<div class="grimoire-item"><span>${i + 1}号 ${esc(s.name)} ${s.alive ? '' : '💀'}</span><b class="gold">${esc(s.roleSymbol)} ${esc(s.roleName || '未知')}${s.nightTargets?.length ? ` → ${s.nightTargets.map(x => Number(x) + 1 + '号').join(',')}` : ''}${extra ? `<small> · ${extra}</small>` : ''}</b></div>`;
   }).join('');
   const rem = (g.reminders || []).map(r => `<div class="grimoire-item ${r.active ? '' : 'off'}"><span>🔖 ${r.seat != null ? `${Number(r.seat) + 1}号` : '—'}${r.by != null ? `（来自 ${Number(r.by) + 1}号）` : ''}</span><b>${esc(r.text)}${r.active ? '' : '（未生效）'}</b></div>`).join('');
   return `<h3>📖 说书人全知魔典</h3><div class="grimoire-box">${rows}
@@ -10561,7 +10561,7 @@ const TEAM_LABEL = { townsfolk: '镇民', outsider: '外来者', minion: '爪牙
 const pct = p => (p == null ? '—' : `${Math.round(p * 100)}%`);
 const roleOptions = sel => Object.entries(roleGroupsOf()).map(([t, keys]) =>
   `<optgroup label="${TEAM_LABEL[t]}">${keys.map(k => `<option value="${k}" ${k === sel ? 'selected' : ''}>${roleRow(k)[3]} ${roleRow(k)[0]}</option>`).join('')}</optgroup>`).join('');
-const keyOptions = (keys, sel) => keys.map(k => `<option value="${k}" ${k === sel ? 'selected' : ''}>${roleRow(k)[0]}</option>`).join('');
+const keyOptions = (keys, sel) => keys.map(k => `<option value="${esc(k)}" ${k === sel ? 'selected' : ''}>${esc(roleNameOf(k))}</option>`).join('');
 let stSig = '', stDirty = false, stToolsOpen = false, stLogOpen = false, stMoreOpen = false;
 
 function stMeter(p, target, label) {
@@ -10587,8 +10587,8 @@ function stSetupHtml(d) {
   const outTf = G.townsfolk.filter(r => !roles.includes(r));
   const goodSeats = seats.filter(s => roleAlign(roles[s.index]) === 'good');
   const pool = [...G.townsfolk, ...G.outsider].filter(r => r !== 'drunk' && r !== d.drunkAs && !roles.includes(r));
-  const rows = seats.map(s => `<label class="st-seat"><span>${s.index + 1}号 ${esc(s.name)} <small>${s.occupantType === 'human' ? '真人' : 'AI'}</small></span>
-    <select class="mini-select" data-st-setup-role="${s.index}">${roleOptions(roles[s.index])}</select></label>`).join('');
+  const rows = seats.map(s => `<label class="st-seat"><span>${Number(s.index) + 1}号 ${esc(s.name)} <small>${s.occupantType === 'human' ? '真人' : 'AI'}</small></span>
+    <select class="mini-select" data-st-setup-role="${Number(s.index)}">${roleOptions(roles[s.index])}</select></label>`).join('');
   const bluffs = [0, 1, 2].map(k => {
     const cur = d.bluffKeys[k];
     const opts = [cur, ...pool.filter(r => !d.bluffKeys.includes(r))].filter(Boolean);
@@ -10601,8 +10601,8 @@ function stSetupHtml(d) {
     <div class="st-seat-grid">${rows}</div>
     <div class="st-extras">
       ${roles.includes('drunk') ? `<label>🍺 酒鬼以为自己是 <select class="mini-select" data-st-setup="drunkAs">${keyOptions(outTf, d.drunkAs)}</select></label>` : ''}
-      ${roles.includes('fortune') ? `<label>🎯 红鲱鱼 <select class="mini-select" data-st-setup="redHerring">${goodSeats.map(s => `<option value="${s.index}" ${s.index === d.redHerring ? 'selected' : ''}>${s.index + 1}号 ${esc(s.name)}</option>`).join('')}</select></label>` : ''}
-      ${roles.includes('eviltwin') ? `<label>👥 镜像双子的对立双子 <select class="mini-select" data-st-setup="twin">${goodSeats.map(s => `<option value="${s.index}" ${s.index === d.twin ? 'selected' : ''}>${s.index + 1}号 ${esc(s.name)}（${esc(roleNameOf(roles[s.index]))}）</option>`).join('')}</select></label>` : ''}
+      ${roles.includes('fortune') ? `<label>🎯 红鲱鱼 <select class="mini-select" data-st-setup="redHerring">${goodSeats.map(s => `<option value="${Number(s.index)}" ${s.index === d.redHerring ? 'selected' : ''}>${Number(s.index) + 1}号 ${esc(s.name)}</option>`).join('')}</select></label>` : ''}
+      ${roles.includes('eviltwin') ? `<label>👥 镜像双子的对立双子 <select class="mini-select" data-st-setup="twin">${goodSeats.map(s => `<option value="${Number(s.index)}" ${s.index === d.twin ? 'selected' : ''}>${Number(s.index) + 1}号 ${esc(s.name)}（${esc(roleNameOf(roles[s.index]))}）</option>`).join('')}</select></label>` : ''}
       ${seats.length >= 7 ? `<label>🎭 恶魔伪装 ${bluffs}</label>` : ''}
     </div>
     <div class="st-actions">
@@ -10613,7 +10613,7 @@ function stSetupHtml(d) {
 }
 
 function stAnalysisHtml(a) {
-  const sus = a.suspects.map(x => `<span class="st-sus ${x.seat === a.demonSeat ? 'demon' : ''}" title="被视为邪恶的概率 ${pct(x.evil)}">${x.seat + 1}号 ${pct(x.p)}${x.seat === a.demonSeat ? ' ♆' : ''}</span>`).join('');
+  const sus = a.suspects.map(x => `<span class="st-sus ${x.seat === a.demonSeat ? 'demon' : ''}" title="被视为邪恶的概率 ${pct(x.evil)}">${Number(x.seat) + 1}号 ${pct(x.p)}${x.seat === a.demonSeat ? ' ♆' : ''}</span>`).join('');
   return `<div class="st-block">${stMeter(a.pGood, a.target, '实时局势估算')}
     <div class="st-sus-row"><small>按公开信息推断的恶魔嫌疑：</small>${sus}</div>
     <ul class="st-notes">${a.notes.map(n => `<li>${esc(n)}</li>`).join('')}</ul></div>`;
@@ -10625,7 +10625,7 @@ function stPartBadges(c, all) {
   const out = [];
   const add = (key, good, text, title) => {
     const v = c.parts?.[key];
-    if (v != null && (good ? v > 0.0004 : v < -0.0004)) out.push(`<em class="st-tag ${good ? 'ok' : ''}" title="${esc(title)}：${v > 0 ? '+' : ''}${v}">${text}</em>`);
+    if (v != null && (good ? v > 0.0004 : v < -0.0004)) out.push(`<em class="st-tag ${good ? 'ok' : ''}" title="${esc(title)}：${v > 0 ? '+' : ''}${Number(v)}">${text}</em>`);
   };
   if (bal != null && bestBal > -Infinity) {
     const worstBal = Math.min(...all.map(x => x.parts?.balance ?? Infinity));
@@ -10695,7 +10695,7 @@ function stToolsHtml(c = {}) {
   const r = c.rulings || {};
   const ruling = (k, yes, no) => `<select class="mini-select" data-st-ruling="${k}">${[['ai', 'AI 按局势决定'], ['yes', yes], ['no', no]]
     .map(([val, l]) => `<option value="${val}" ${r[k] === val ? 'selected' : ''}>${l}</option>`).join('')}</select>`;
-  const seatOpts = room.seats.map(s => `<option value="${s.index}">${s.index + 1}号 ${esc(s.name)}${s.alive ? '' : '（亡）'}</option>`).join('');
+  const seatOpts = room.seats.map(s => `<option value="${Number(s.index)}">${Number(s.index) + 1}号 ${esc(s.name)}${s.alive ? '' : '（亡）'}</option>`).join('');
   // 白天即时裁定预设（猎手射陌客、间谍提名贞洁者）只属于暗流涌动。
   const tbRulings = !room.edition;
   return `<details class="st-block" data-st-details="tools" ${stToolsOpen ? 'open' : ''}><summary>🧰 魔典工具${tbRulings ? ' · 白天即时裁定预设' : ''}</summary>
@@ -10724,7 +10724,7 @@ function stToolsHtml(c = {}) {
 
 function stLogHtml(log = []) {
   if (!log.length) return '';
-  const rows = [...log].reverse().map(d => `<div class="st-log-item"><small>${d.day ? `第 ${d.day} 天` : '开局'} · ${esc(d.by || '')}${d.followed === false && d.recommended ? ' · 未采纳 AI' : ''}</small>
+  const rows = [...log].reverse().map(d => `<div class="st-log-item"><small>${d.day ? `第 ${Number(d.day)} 天` : '开局'} · ${esc(d.by || '')}${d.followed === false && d.recommended ? ' · 未采纳 AI' : ''}</small>
     <b>${esc(d.title)}</b>：${esc(d.chosen)}${d.pAfter != null ? ` <em>→ 善良约 ${pct(d.pAfter)}</em>` : ''}${d.followed === false && d.recommended ? `<br><small>AI 建议：${esc(d.recommended)}</small>` : ''}</div>`).join('');
   return `<details class="st-block" data-st-details="log" ${stLogOpen ? 'open' : ''}><summary>📜 裁定记录（${log.length}）</summary>${rows}</details>`;
 }
@@ -10732,7 +10732,7 @@ function stLogHtml(log = []) {
 /** 非暗流涌动剧本的说书人控制台附加块：疯狂与举报（可按违反疯狂处决）、呆瓜选人、夜里的唤醒、排队中的白天请求。 */
 function editionStHtml(sv) {
   const ev = sv.edition || {}, parts = [];
-  const who = i => `${Number(i) + 1}号 ${esc(room.seats[i]?.name || '')}`;
+  const who = i => `${Number(i) + 1}号 ${esc(room.seats[Number(i)]?.name || '')}`;
   if (ev.klutz) {
     parts.push(`<div class="st-block snv-urgent">🤡 呆瓜 ${who(ev.klutz.seat)} 已得知自己死亡，正在公开选择一名存活的玩家${ev.klutz.deadline ? `（剩余 <b data-deadline="${Number(ev.klutz.deadline)}"></b> 秒，超时由 AI 代选）` : '（白天结束前没选，由 AI 代选）'}。</div>`);
   }
@@ -10743,13 +10743,13 @@ function editionStHtml(sv) {
     const rows = m.mad.map(x => `<div class="st-actions snv-mad-row ${x.violation ? 'violated' : ''}">
       <span>🌀 ${who(x.seat)} · ${x.kind === 'mutant' ? '畸形秀演员（不能声称自己是外来者）' : `洗脑师要求：疯狂地证明自己是【${esc(roleNameOf(x.role))}】`}</span>
       ${x.violation ? `<em class="st-tag">⚠ 违反：${esc(x.violation)}</em>` : '<em class="st-tag ok">暂未违反</em>'}
-      <button type="button" class="mini-btn ${x.violation ? 'danger' : ''}" data-st-mad="${x.seat}" ${canExec ? '' : 'disabled'}>⚖ 按违反疯狂处决</button></div>`).join('');
-    const reps = m.reports.length ? `<div><small>📮 今天收到的举报：</small>${m.reports.map(r => `${r.by + 1}号 → ${r.x + 1}号`).join('、')}</div>` : '';
+      <button type="button" class="mini-btn ${x.violation ? 'danger' : ''}" data-st-mad="${Number(x.seat)}" ${canExec && room.seats[Number(x.seat)] ? '' : 'disabled'}>⚖ 按违反疯狂处决</button></div>`).join('');
+    const reps = m.reports.length ? `<div><small>📮 今天收到的举报：</small>${m.reports.map(r => `${Number(r.by) + 1}号 → ${Number(r.x) + 1}号`).join('、')}</div>` : '';
     parts.push(`<div class="st-block"><b>🌀 疯狂与举报</b>${rows || '<p class="muted">今天没有被要求疯狂的玩家。</p>'}${reps}
       ${m.executedToday ? '<small class="gold">今天已按违反疯狂处决。</small>' : ''}
       <small class="muted">按违反疯狂处决算作今天的处决，处决后直接入夜（只能在白天自由讨论阶段使用；投票进行中请先结束投票）。</small></div>`);
   }
-  if (sv.queue > 0) parts.push(`<div class="st-block">⏳ 还有 ${sv.queue} 项白天的私下请求在排队，处理完当前裁定后会依次出现。</div>`);
+  if (sv.queue > 0) parts.push(`<div class="st-block">⏳ 还有 ${Number(sv.queue)} 项白天的私下请求在排队，处理完当前裁定后会依次出现。</div>`);
   return parts.join('');
 }
 
@@ -10775,7 +10775,7 @@ function renderStConsole() {
     if (v.analysis) parts.push(stAnalysisHtml(v.analysis));
     if (v.pending) parts.push(stPendingHtml(v.pending, v.llm));
     else if (room.phase === 'night' && v.waiting.length) {
-      parts.push(`<div class="st-block"><b>等待玩家夜间行动：</b>${v.waiting.map(i => `${i + 1}号`).join('、')} <button type="button" class="mini-btn" data-st-tool="skip_night">跳过等待</button></div>`);
+      parts.push(`<div class="st-block"><b>等待玩家夜间行动：</b>${v.waiting.map(i => `${Number(i) + 1}号`).join('、')} <button type="button" class="mini-btn" data-st-tool="skip_night">跳过等待</button></div>`);
     }
     if (room.edition) parts.push(editionStHtml(v));
     if (room.phase !== 'end') parts.push(stToolsHtml(v.config));

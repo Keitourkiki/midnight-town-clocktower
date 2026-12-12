@@ -735,6 +735,28 @@ async function singleMode(cdp) {
     await phaseIs(b, '白天');
     check('AI 说书人结算首夜，两边都进入白天', true);
 
+    // 临时切换说书人视图，只在当前页面渲染，不改动房间存档。
+    const stText = await a.eval(`(() => {
+      const saved = room, label = '甲 & <em>乙</em> "丙"';
+      try {
+        const view = { waiting: ['1'], log: [{ day: 1, title: label, chosen: label }] };
+        room = { ...saved, phase: 'night', viewer: { isStoryteller: true }, storytellerView: view };
+        renderStConsole();
+        const panel = document.getElementById('stConsole');
+        const tag = document.createElement('div');
+        tag.innerHTML = seatTag({ alive: true, roleName: label }, 1, 'day', true);
+        return {
+          waiting: panel.textContent.includes('等待玩家夜间行动：2号'),
+          log: panel.querySelector('.st-log-item b')?.textContent === label,
+          tag: tag.textContent === label && !tag.querySelector('em')
+        };
+      } finally {
+        room = saved;
+        renderStConsole();
+      }
+    })()`);
+    check('说书人控制台按数字显示等待座号，记录和座位标签保留文字原样', stText.waiting && stText.log && stText.tag, JSON.stringify(stText));
+
     const dev = await openPage(cdp, await newContext(cdp), '单文件·?dev=1');
     pages.push(dev);
     await dev.goto(`${url}?dev=1`);

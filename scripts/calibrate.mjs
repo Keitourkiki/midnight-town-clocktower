@@ -306,12 +306,13 @@ if (simN) {
     .map(f => fs.readFileSync(new URL(`../${f}`, import.meta.url), 'utf8')).join('\n')).digest('hex').slice(0, 16);
   let cached = null;
   try { cached = cacheFile && JSON.parse(fs.readFileSync(cacheFile, 'utf8')); } catch {}
-  if (cached?.simN === simN && (cached.seed ?? null) === seed && (cached.agents ?? null) === (agents ?? null) && (cached.model ?? 'v2') === arg('model', 'v2') && (cached.modes ?? null) === (calModes?.join(',') ?? null) && cached.codeVersion === codeVersion && JSON.stringify(cached.features) === JSON.stringify(FEATS)) {
+  // 交叉验证按原始局号分折。未完局保留空位，旧缓存丢过局号时重新生成。
+  let games;
+  if (cached?.simN === simN && cached.games?.length === simN && (cached.seed ?? null) === seed && (cached.agents ?? null) === (agents ?? null) && (cached.model ?? 'v2') === arg('model', 'v2') && (cached.modes ?? null) === (calModes?.join(',') ?? null) && cached.codeVersion === codeVersion && JSON.stringify(cached.features) === JSON.stringify(FEATS)) {
     console.error(`读取自对局缓存 ${cacheFile}（${simN} 局）`);
-    cached.games.forEach(([xs, y, roles, mode], g) => { pushGame(xs, y, false, 100000 + g); if (roles && mode === 'random') simSetups.push({ roles, y, g: 100000 + g }); });
+    games = cached.games;
   } else {
     console.error(`自对局 ${simN} 局${seed != null ? `（种子 ${seed}）` : ''}…`);
-    const games = [];
     // --seed：第 g 局的种子为 `${seed}:cal:${g}`，同一份代码重跑结果相同。没给种子时每次随机取一个。并行执行（scripts/lib/sim-pool.mjs）。
     const base = seed ?? `rand-${crypto.randomBytes(6).toString('hex')}`;
     const jobs = Array.from({ length: simN }, (_, g) => ({
@@ -320,15 +321,16 @@ if (simN) {
       intensity: 0.7, gameSeed: `${base}:cal:${g}`, agents, edition: EDITION
     }));
     const rows = await runPool(jobs, { kind: 'features', model: arg('model', 'v2'), threads: arg('threads') ? Number(arg('threads')) : undefined });
-    rows.forEach((res, g) => {
-      if (!res) return;
-      games.push([res.xs, res.y, res.roles, jobs[g].mode]);
-      pushGame(res.xs, res.y, false, 100000 + g);
-      // 开局强度只用纯随机风格的局：其他风格的说书人会同时"挑偏善良的板"和"在局中帮善良"，两者混在一起会高估角色强度。
-      if (res.roles && jobs[g].mode === 'random') simSetups.push({ roles: res.roles, y: res.y, g: 100000 + g });
-    });
+    games = rows.map((res, g) => res ? [res.xs, res.y, res.roles, jobs[g].mode] : null);
     if (cacheFile) fs.writeFileSync(cacheFile, JSON.stringify({ simN, seed, agents, model: arg('model', 'v2'), modes: calModes?.join(',') ?? null, codeVersion, features: FEATS, games }));
   }
+  games.forEach((game, g) => {
+    if (!game) return;
+    const [xs, y, roles, mode] = game;
+    pushGame(xs, y, false, 100000 + g);
+    // 有目标的局会在局中继续纠偏，混入开局拟合会高估角色强度。
+    if (roles && mode === 'random') simSetups.push({ roles, y, g: 100000 + g });
+  });
 }
 if (stateRows.length) {
   const real = stateRows.filter(r => r.real);

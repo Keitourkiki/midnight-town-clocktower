@@ -43,6 +43,28 @@ function calibrate(args) {
   return { out: r.stdout, err: r.stderr };
 }
 
+test('校准缓存保留未完局的位置，旧缓存缺少局号时重新计算', () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'mt-cal-cache-'));
+  try {
+    const cache = path.join(dir, 'samples.json');
+    const args = ['--edition', 'snv', '--seed', 'cache-gap', '--sim', '3', '--cache', cache];
+    calibrate(args);
+    const samples = JSON.parse(fs.readFileSync(cache, 'utf8'));
+    assert.equal(samples.games.length, 3);
+    const missing = { ...samples, games: [samples.games[0], samples.games[2]] };
+    fs.writeFileSync(cache, JSON.stringify(missing));
+    assert.doesNotMatch(calibrate(args).err, /读取自对局缓存/);
+    assert.deepEqual(JSON.parse(fs.readFileSync(cache, 'utf8')), samples);
+    samples.games[1] = null;
+    fs.writeFileSync(cache, JSON.stringify(samples));
+    const { out, err } = calibrate(args);
+    assert.match(err, /读取自对局缓存/);
+    assert.match(out, /有效开局 2 局/);
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
 test('校准：--edition snv 时识别梦殒春宵的中文角色名 CSV；不足 200 局时明确提示并跳过拟合', () => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'mt-cal-'));
   try {

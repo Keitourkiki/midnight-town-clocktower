@@ -829,6 +829,10 @@ async function cloudMode(cdp) {
     await doNight(friend);
     await phaseIs(friend, '白天', 25000);
     check('云同步下首夜结算完成，朋友进入白天', true);
+    await friend.click('#leaveRoomBtn');
+    await friend.waitFor('currentCode === null && room === null', '云客座退出房间');
+    await host.waitFor(`loadLocal(${JSON.stringify(code)}).seats.filter(s => s.occupantType === 'human').length === 1`, '房主收到云客座离房命令');
+    check('云客座点击离房后，房主将离席玩家交给 AI 托管', true);
     const opened = await Promise.all(stolen.map(p => openCommand(attacker.cloudKeys.ecdh.priv, p)));
     check(`伪造快照骗不走令牌：旁听者收集到 ${stolen.length} 个命令包，一个也解不开`, stolen.length > 0 && opened.every(x => x === null) && !JSON.stringify(stolen).includes(friendToken));
     await tokensNotInUrls(pages);

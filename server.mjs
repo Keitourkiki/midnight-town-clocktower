@@ -13,7 +13,7 @@ import {
 } from './engine.mjs';
 import { clockNow } from './core.mjs';
 import { analyzeRoom } from './storyteller.mjs';
-import { createSnapshotPublisher, MqttRoomBus, ensureCloudKeys, openCommand, cloudTopics, signCloudPayload, keyFingerprint } from './cloud.mjs';
+import { createSnapshotPublisher, createCloudCommandFilter, MqttRoomBus, ensureCloudKeys, openCommand, cloudTopics, signCloudPayload, keyFingerprint } from './cloud.mjs';
 import { LlmClient, LLM_PRESETS, llmConfigFromEnv, publicLlmInfo, buildDecisionMessages, parseDecision, buildNarrationMessages, buildSummaryMessages, buildLlmTaskMessages, parseLlmTask } from './llm.mjs';
 import { readRecordLines, joinRecords, summarizeGames } from './records.mjs';
 
@@ -177,7 +177,7 @@ export async function createAppServer(options = {}) {
   const creatingRooms = new Set();
   const sseClients = new Map();
   const cmdSubs = new Set();
-  const seenCmds = new Set();
+  const acceptCloudCommand = createCloudCommandFilter();
   const writtenRecords = new Set();
   const keptRecords = new Set();
   const dawnTimers = new Map();
@@ -531,10 +531,7 @@ export async function createAppServer(options = {}) {
     const priv = holder?.cloudKeys?.ecdh?.priv;
     if (!priv) return;
     const cmd = await openCommand(priv, pkt);
-    if (!cmd?.action || !cmd.playerToken || !cmd.cid || seenCmds.has(cmd.cid)) return;
-    seenCmds.add(cmd.cid);
-    // 逐个淘汰最旧的命令号（整表清空会在那一瞬间放开两分钟有效期内的全部命令）。
-    while (seenCmds.size > 20000) seenCmds.delete(seenCmds.values().next().value);
+    if (!cmd?.action || !cmd.playerToken || !acceptCloudCommand(cmd)) return;
     const token = String(cmd.playerToken);
     if (!limitCloud(token)) return;
     if (!code) {

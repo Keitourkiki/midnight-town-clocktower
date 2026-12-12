@@ -5,14 +5,54 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { createAppServer } from '../server.mjs';
-import { createRoomState } from '../engine.mjs';
+import { createRoomState, getApparentRole, getNightRequiredCount } from '../engine.mjs';
 import {
   MqttRoomBus, sealCommand, openCommand, decodeCloudSnapshotForViewer, cloudTopics, ensureCloudKeys,
-  verifyPinnedSnapshot, verifyServerKeys, signCloudPayload, sealCommandForSnapshot, createSnapshotPublisher
+  verifyPinnedSnapshot, verifyServerKeys, signCloudPayload, sealCommandForSnapshot, createSnapshotPublisher, createCloudCommandFilter
 } from '../cloud.mjs';
 import { miniBroker } from '../scripts/lib/mini-broker.mjs';
 
 const sleep = ms => new Promise(r => setTimeout(r, ms));
+
+test('云命令：有效窗口内满额拒收新编号，过期后恢复容量，不提前淘汰发送方时钟稍快的命令', () => {
+  let at = 1000000;
+  const accept = createCloudCommandFilter({ now: () => at });
+  const first = { cid: 'first', ts: at + 1000 };
+  assert.ok(accept(first));
+  for (let i = 1; i < 50000; i++) assert.ok(accept({ cid: String(i), ts: at }));
+  const next = { cid: 'next', ts: at + 1 };
+  assert.equal(accept(next), false);
+  at += 120000;
+  assert.equal(accept(next), false);
+  assert.equal(accept(first), false);
+  at++;
+  assert.ok(accept(next));
+  assert.equal(accept(first), false);
+  assert.equal(accept({ cid: 'old', ts: at - 120001 }), false);
+  assert.equal(accept({ cid: 'bad' }), false);
+});
+
+test('云命令：浏览器刷新后仍去重，清理过期编号时保留其他会话数据', () => {
+  const data = new Map([['mt-token', 'test']]);
+  const storage = {
+    get length() { return data.size; },
+    key: i => [...data.keys()][i], getItem: k => data.get(k),
+    setItem: (k, v) => data.set(k, v), removeItem: k => data.delete(k)
+  };
+  let at = 1000000;
+  const load = () => createCloudCommandFilter({ storage, now: () => at });
+  const cmd = { cid: 'test', ts: at };
+  assert.ok(load()(cmd));
+  assert.equal(load()(cmd), false);
+  at += 120001;
+  const accept = load();
+  assert.deepEqual([...data], [['mt-token', 'test']]);
+  assert.ok(accept({ ...cmd, ts: at }));
+  storage.setItem = () => { throw new Error('存储已满'); };
+  const other = { cid: 'other', ts: at };
+  assert.ok(accept(other));
+  assert.equal(accept(other), false);
+});
 
 test('云发布器：入夜与天亮各自完整，连续广播合并为首帧和最新帧', async () => {
   const room = createRoomState({ code: 'DAWN', hostToken: 'p_snapshot_host', hostName: '房主' });
@@ -107,6 +147,46 @@ const waitFor = async (fn, ms = 6000) => {
   }
   throw new Error('等待超时');
 };
+
+test('云桥：客座在首夜尚未行动时离房，AI 接管该座并推进到白天', { skip: typeof WebSocket === 'undefined' }, async () => {
+  const broker = await miniBroker();
+  const dataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'mt-leave-'));
+  const app = await createAppServer({ port: 0, host: '127.0.0.1', dataDir, cloudBridge: true, cloudNamespace: 'testleave', mqttUrls: [broker.url], quiet: true, llm: { enabled: false } });
+  const topics = cloudTopics('testleave');
+  const bus = new MqttRoomBus(null, { urls: [broker.url] });
+  const code = 'LEAVE1', host = 'p_cloud_host_token1', guest = 'p_cloud_guest_token';
+  try {
+    bus.subscribe(topics.serverKeys, () => {});
+    bus.subscribe(topics.state(code), () => {});
+    const keys = await waitFor(() => bus.retainedCache.get(topics.serverKeys));
+    bus.publish(topics.lobby, await sealCommand(keys.ecdh, { code, action: 'create', name: '房主', playerToken: host }));
+    const snap = await waitFor(() => bus.retainedCache.get(topics.state(code)));
+    const send = async (playerToken, action, payload = {}) => {
+      bus.publish(topics.cmd(code), await sealCommand(snap.hostKeys.ecdh, { code, playerToken, action, ...payload }));
+    };
+    const room = app.rooms.get(code);
+    await send(guest, 'join', { name: '客座' });
+    await waitFor(() => room.seats.some(s => s.playerToken === guest));
+    await send(host, 'start');
+    await waitFor(() => room.phase === 'night');
+    const me = room.seats.find(s => s.playerToken === host);
+    const seat = room.seats.findIndex(s => s.playerToken === guest);
+    const need = getNightRequiredCount(getApparentRole(me), room.day);
+    const targets = room.seats.filter(s => s !== me).slice(0, need).map(s => s.index);
+    await send(host, 'night_action', { targets });
+    await waitFor(() => me.nightDone);
+    assert.equal(room.seats[seat].nightDone, false);
+    await send(guest, 'leave');
+    await waitFor(() => bus.retainedCache.get(topics.state(code))?.phase === 'day');
+    assert.equal(room.seats[seat].occupantType, 'bot');
+    assert.equal(room.seats[seat].playerToken, null);
+  } finally {
+    bus.close();
+    await app.close();
+    await broker.close();
+    fs.rmSync(dataDir, { recursive: true, force: true });
+  }
+});
 
 test('云桥：浏览器用服务端公钥加密建房命令；快照带房主签名；明文与重放的命令被忽略', { skip: typeof WebSocket === 'undefined' && '当前 Node 没有内置 WebSocket' }, async () => {
   const broker = await miniBroker();

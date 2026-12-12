@@ -4,7 +4,7 @@ import {
   editionById, allEditions, roleDef, DEFAULT_EDITION
 } from './engine.mjs';
 import {
-  createSnapshotPublisher, decodeCloudSnapshotForViewer, cloudCryptoAvailable, MqttRoomBus,
+  createSnapshotPublisher, createCloudCommandFilter, decodeCloudSnapshotForViewer, cloudCryptoAvailable, MqttRoomBus,
   ensureCloudKeys, sealCommand, openCommand, keyFingerprint, cloudTopics, verifyPinnedSnapshot, verifyServerKeys, sealCommandForSnapshot
 } from './cloud.mjs';
 import { ST_MODES, ST_INTENSITIES } from './storyteller.mjs';
@@ -37,7 +37,10 @@ const PROFILE_ID = (() => {
 })();
 const LS = 'midnight-town-room-';
 const bc = typeof BroadcastChannel !== 'undefined' ? new BroadcastChannel('midnight-town-room-sync') : null;
-const seenCmds = new Set();
+const acceptCloudCommand = (() => {
+  try { return createCloudCommandFilter({ storage: sessionStorage }); }
+  catch { return createCloudCommandFilter(); }
+})();
 let serverOn = false, apiBase = './api', currentCode = null, room = null, selected = [], tab = 'all', hidden = false, streamOk = false;
 // 非暗流涌动剧本：夜里选的角色（洗脑师、哲学家……）。
 let selectedChars = [];
@@ -388,6 +391,8 @@ async function fetchRoom(code) {
 function disconnect() {
   try { sse?.abort(); } catch {}
   unsubs.forEach(u => u());
+  for (const timer of roomTimers.values()) clearTimeout(timer);
+  roomTimers.clear();
   clearInterval(poll);
   sse = null; unsubs = [];
 }
@@ -444,6 +449,9 @@ function openStream(code) {
 
 function connect(code) {
   disconnect();
+  // 退房或切房后，已在解密、轮询中的旧回调也不能再恢复房间或触发自动入座。
+  const subscriptions = unsubs;
+  const active = () => subscriptions === unsubs;
   currentCode = code;
   history.replaceState({}, '', `${pageQuery(code)}${location.hash}`);
   if (serverOn) sse = openStream(code);
@@ -452,15 +460,15 @@ function connect(code) {
   const b = serverOn ? null : getBus();
   if (local?.hostToken === TOKEN && b) {
     (async () => {
-      if (!local.cloudKeys) { await ensureCloudKeys(local); saveLocal(local); }
-      snapshotPublisher.publish(local);
+      if (!local.cloudKeys) {
+        await ensureCloudKeys(local);
+        if (active()) saveLocal(local);
+      } else snapshotPublisher.publish(local);
     })().catch(() => {});
     unsubs.push(b.subscribe(TOPICS.cmd(code), async pkt => {
       const r = loadLocal(code);
       const cmd = r?.cloudKeys ? await openCommand(r.cloudKeys.ecdh.priv, pkt) : null;
-      if (!cmd?.action || !cmd.playerToken || !cmd.cid || seenCmds.has(cmd.cid)) return;
-      seenCmds.add(cmd.cid);
-      while (seenCmds.size > 5000) seenCmds.delete(seenCmds.values().next().value);
+      if (!active() || !cmd?.action || !cmd.playerToken || !acceptCloudCommand(cmd)) return;
       try { setRoom(localAction(code, cmd.action, cmd, String(cmd.playerToken))); } catch {}
     }));
   } else if (b) {
@@ -469,6 +477,7 @@ function connect(code) {
       if (snap?.code !== currentCode) return;
       let v;
       try { v = await decodeSnap(snap); } catch (e) { return toast(e.message); }
+      if (!active()) return;
       setRoom(v);
       if (!rejoined && v.viewer.seat === -1 && !v.viewer.isStoryteller && v.seats.some(s => s.occupantType !== 'human')) {
         rejoined = true;
@@ -479,7 +488,7 @@ function connect(code) {
   // 有服务端推送时只做低频兜底轮询。
   poll = setInterval(async () => {
     if (serverOn && streamOk) return;
-    try { const r = await fetchRoom(currentCode); if (!room || r.updatedAt !== room.updatedAt) setRoom(r); } catch {}
+    try { const r = await fetchRoom(code); if (active() && (!room || r.updatedAt !== room.updatedAt)) setRoom(r); } catch {}
   }, serverOn ? 15000 : 3000);
 }
 
@@ -508,7 +517,10 @@ async function run(action, payload = {}, msg) {
     } catch {}
   }
   try {
-    setRoom(await act(room.code, action, payload));
+    const subscriptions = unsubs;
+    const next = await act(room.code, action, payload);
+    if (subscriptions !== unsubs) return;
+    setRoom(next);
     if (msg) toast(msg);
   } catch (e) { toast(e.message); render(); }
 }
@@ -1545,14 +1557,17 @@ $('copyInviteBtn').onclick = async () => {
   navigator.clipboard?.writeText(`来「午夜镇 · 血染钟楼」同桌开局！房间号 ${room.code}：${u}`).then(() => toast('已复制邀请链接'), () => toast(u));
 };
 $('leaveRoomBtn').onclick = async () => {
+  if (!room) return;
   const code = room.code;
-  if (serverOn) try { await act(code, 'leave'); } catch {}
   disconnect();
   currentCode = room = null;
   selected = [];
   history.replaceState({}, '', `${location.pathname}${pageQuery('')}`);
   render();
   toast(`已离开房间 ${code}`);
+  // 先停掉旧订阅，避免收到自己的离房快照又自动入座。云客座只发命令，不等回包。
+  if (serverOn) await act(code, 'leave').catch(() => {});
+  else if (!loadLocal(code)) await cloudCmd(code, 'leave').catch(() => {});
 };
 
 $('advance').onclick = () => {

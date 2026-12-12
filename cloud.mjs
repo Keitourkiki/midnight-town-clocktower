@@ -213,6 +213,54 @@ export async function sealCommand(hostEcdhPub, cmd) {
   return { v: SNAPSHOT_VERSION, cid, epk: pubOnly(await s.exportKey('jwk', eph.publicKey)), box: await aesSeal(aes, JSON.stringify({ ...cmd, cid, ts: Date.now() })) };
 }
 
+function cloudCommandInWindow(ts, now) {
+  return Number.isSafeInteger(ts) && Math.abs(now - ts) <= COMMAND_MAX_AGE_MS;
+}
+
+// 解密成功后、执行前调用。保留到命令自身失效（发送方时钟可能稍快），满额时不挤掉有效编号。
+export function createCloudCommandFilter({ storage, now = Date.now } = {}) {
+  const seen = new Map();
+  const prefix = 'mt-cloud-cmd:';
+  const limit = 50000;
+  let earliest = Infinity;
+  function remember(cid, ts) {
+    seen.set(cid, ts);
+    earliest = Math.min(earliest, ts + COMMAND_MAX_AGE_MS);
+  }
+  // 浏览器房主刷新时恢复。每次只写一个编号，不重复序列化整张表。
+  if (storage) {
+    const at = now();
+    try {
+      for (let i = storage.length - 1; i >= 0; i--) {
+        const key = storage.key(i);
+        if (!key?.startsWith(prefix)) continue;
+        const ts = Number(storage.getItem(key));
+        if (cloudCommandInWindow(ts, at)) remember(key.slice(prefix.length), ts);
+        else storage.removeItem(key);
+      }
+    } catch { /* 存储受限时仍在内存中去重 */ }
+  }
+  return ({ cid, ts }) => {
+    const at = now();
+    if (!cid || typeof cid !== 'string' || !cloudCommandInWindow(ts, at)) return false;
+    if (at > earliest) {
+      // 时间戳不一定按到达顺序递增，不能只检查队首。
+      earliest = Infinity;
+      for (const [id, sent] of seen) {
+        const expires = sent + COMMAND_MAX_AGE_MS;
+        if (at > expires) {
+          seen.delete(id);
+          try { storage?.removeItem(prefix + id); } catch {}
+        } else earliest = Math.min(earliest, expires);
+      }
+    }
+    if (seen.has(cid) || seen.size >= limit) return false;
+    remember(cid, ts);
+    try { storage?.setItem(prefix + cid, String(ts)); } catch {}
+    return true;
+  };
+}
+
 /** 房主：解开命令。返回 null 表示无法解密、格式错误或已过期。 */
 export async function openCommand(hostEcdhPriv, packet) {
   try {
@@ -222,7 +270,7 @@ export async function openCommand(hostEcdhPriv, packet) {
     const epk = await s.importKey('jwk', pubOnly(packet.epk), ECDH, false, []);
     const aes = await s.deriveKey({ name: 'ECDH', public: epk }, priv, { name: 'AES-GCM', length: 256 }, false, ['decrypt']);
     const cmd = JSON.parse(await aesOpen(aes, packet.box));
-    if (!cmd || cmd.cid !== packet.cid || Math.abs(Date.now() - Number(cmd.ts)) > COMMAND_MAX_AGE_MS) return null;
+    if (!cmd || cmd.cid !== packet.cid || !cloudCommandInWindow(cmd.ts, Date.now())) return null;
     return cmd;
   } catch {
     return null;

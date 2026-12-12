@@ -3,7 +3,7 @@
 <html lang="zh-CN">
 <head>
   <meta charset="utf-8">
-  <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'sha256-ezwtnnOf58EmT9WxEkx3cb1qOTPNqckHepInsTejNjg='; style-src 'self' 'unsafe-inline'; img-src 'self' data:; connect-src 'self' http://localhost:3000 http://127.0.0.1:* ws://127.0.0.1:* wss://broker-cn.emqx.io:8084 wss://broker.emqx.io:8084; base-uri 'none'">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'sha256-i09nkOVSWlSV7afojVbVcf4aHwKGqPeTSpcEoiLZbEw='; style-src 'self' 'unsafe-inline'; img-src 'self' data:; connect-src 'self' http://localhost:3000 http://127.0.0.1:* ws://127.0.0.1:* wss://broker-cn.emqx.io:8084 wss://broker.emqx.io:8084; base-uri 'none'">
   <meta name="viewport" content="width=device-width,initial-scale=1">
   <meta name="theme-color" content="#121316">
   <title>午夜镇 · 血染钟楼（多人联机版）</title>
@@ -8732,6 +8732,54 @@ async function sealCommand(hostEcdhPub, cmd) {
   return { v: SNAPSHOT_VERSION, cid, epk: pubOnly(await s.exportKey('jwk', eph.publicKey)), box: await aesSeal(aes, JSON.stringify({ ...cmd, cid, ts: Date.now() })) };
 }
 
+function cloudCommandInWindow(ts, now) {
+  return Number.isSafeInteger(ts) && Math.abs(now - ts) <= COMMAND_MAX_AGE_MS;
+}
+
+// 解密成功后、执行前调用。保留到命令自身失效（发送方时钟可能稍快），满额时不挤掉有效编号。
+function createCloudCommandFilter({ storage, now = Date.now } = {}) {
+  const seen = new Map();
+  const prefix = 'mt-cloud-cmd:';
+  const limit = 50000;
+  let earliest = Infinity;
+  function remember(cid, ts) {
+    seen.set(cid, ts);
+    earliest = Math.min(earliest, ts + COMMAND_MAX_AGE_MS);
+  }
+  // 浏览器房主刷新时恢复。每次只写一个编号，不重复序列化整张表。
+  if (storage) {
+    const at = now();
+    try {
+      for (let i = storage.length - 1; i >= 0; i--) {
+        const key = storage.key(i);
+        if (!key?.startsWith(prefix)) continue;
+        const ts = Number(storage.getItem(key));
+        if (cloudCommandInWindow(ts, at)) remember(key.slice(prefix.length), ts);
+        else storage.removeItem(key);
+      }
+    } catch { /* 存储受限时仍在内存中去重 */ }
+  }
+  return ({ cid, ts }) => {
+    const at = now();
+    if (!cid || typeof cid !== 'string' || !cloudCommandInWindow(ts, at)) return false;
+    if (at > earliest) {
+      // 时间戳不一定按到达顺序递增，不能只检查队首。
+      earliest = Infinity;
+      for (const [id, sent] of seen) {
+        const expires = sent + COMMAND_MAX_AGE_MS;
+        if (at > expires) {
+          seen.delete(id);
+          try { storage?.removeItem(prefix + id); } catch {}
+        } else earliest = Math.min(earliest, expires);
+      }
+    }
+    if (seen.has(cid) || seen.size >= limit) return false;
+    remember(cid, ts);
+    try { storage?.setItem(prefix + cid, String(ts)); } catch {}
+    return true;
+  };
+}
+
 /** 房主：解开命令。返回 null 表示无法解密、格式错误或已过期。 */
 async function openCommand(hostEcdhPriv, packet) {
   try {
@@ -8741,7 +8789,7 @@ async function openCommand(hostEcdhPriv, packet) {
     const epk = await s.importKey('jwk', pubOnly(packet.epk), ECDH, false, []);
     const aes = await s.deriveKey({ name: 'ECDH', public: epk }, priv, { name: 'AES-GCM', length: 256 }, false, ['decrypt']);
     const cmd = JSON.parse(await aesOpen(aes, packet.box));
-    if (!cmd || cmd.cid !== packet.cid || Math.abs(Date.now() - Number(cmd.ts)) > COMMAND_MAX_AGE_MS) return null;
+    if (!cmd || cmd.cid !== packet.cid || !cloudCommandInWindow(cmd.ts, Date.now())) return null;
     return cmd;
   } catch {
     return null;
@@ -9370,7 +9418,10 @@ const PROFILE_ID = (() => {
 })();
 const LS = 'midnight-town-room-';
 const bc = typeof BroadcastChannel !== 'undefined' ? new BroadcastChannel('midnight-town-room-sync') : null;
-const seenCmds = new Set();
+const acceptCloudCommand = (() => {
+  try { return createCloudCommandFilter({ storage: sessionStorage }); }
+  catch { return createCloudCommandFilter(); }
+})();
 let serverOn = false, apiBase = './api', currentCode = null, room = null, selected = [], tab = 'all', hidden = false, streamOk = false;
 // 非暗流涌动剧本：夜里选的角色（洗脑师、哲学家……）。
 let selectedChars = [];
@@ -9721,6 +9772,8 @@ async function fetchRoom(code) {
 function disconnect() {
   try { sse?.abort(); } catch {}
   unsubs.forEach(u => u());
+  for (const timer of roomTimers.values()) clearTimeout(timer);
+  roomTimers.clear();
   clearInterval(poll);
   sse = null; unsubs = [];
 }
@@ -9777,6 +9830,9 @@ function openStream(code) {
 
 function connect(code) {
   disconnect();
+  // 退房或切房后，已在解密、轮询中的旧回调也不能再恢复房间或触发自动入座。
+  const subscriptions = unsubs;
+  const active = () => subscriptions === unsubs;
   currentCode = code;
   history.replaceState({}, '', `${pageQuery(code)}${location.hash}`);
   if (serverOn) sse = openStream(code);
@@ -9785,15 +9841,15 @@ function connect(code) {
   const b = serverOn ? null : getBus();
   if (local?.hostToken === TOKEN && b) {
     (async () => {
-      if (!local.cloudKeys) { await ensureCloudKeys(local); saveLocal(local); }
-      snapshotPublisher.publish(local);
+      if (!local.cloudKeys) {
+        await ensureCloudKeys(local);
+        if (active()) saveLocal(local);
+      } else snapshotPublisher.publish(local);
     })().catch(() => {});
     unsubs.push(b.subscribe(TOPICS.cmd(code), async pkt => {
       const r = loadLocal(code);
       const cmd = r?.cloudKeys ? await openCommand(r.cloudKeys.ecdh.priv, pkt) : null;
-      if (!cmd?.action || !cmd.playerToken || !cmd.cid || seenCmds.has(cmd.cid)) return;
-      seenCmds.add(cmd.cid);
-      while (seenCmds.size > 5000) seenCmds.delete(seenCmds.values().next().value);
+      if (!active() || !cmd?.action || !cmd.playerToken || !acceptCloudCommand(cmd)) return;
       try { setRoom(localAction(code, cmd.action, cmd, String(cmd.playerToken))); } catch {}
     }));
   } else if (b) {
@@ -9802,6 +9858,7 @@ function connect(code) {
       if (snap?.code !== currentCode) return;
       let v;
       try { v = await decodeSnap(snap); } catch (e) { return toast(e.message); }
+      if (!active()) return;
       setRoom(v);
       if (!rejoined && v.viewer.seat === -1 && !v.viewer.isStoryteller && v.seats.some(s => s.occupantType !== 'human')) {
         rejoined = true;
@@ -9812,7 +9869,7 @@ function connect(code) {
   // 有服务端推送时只做低频兜底轮询。
   poll = setInterval(async () => {
     if (serverOn && streamOk) return;
-    try { const r = await fetchRoom(currentCode); if (!room || r.updatedAt !== room.updatedAt) setRoom(r); } catch {}
+    try { const r = await fetchRoom(code); if (active() && (!room || r.updatedAt !== room.updatedAt)) setRoom(r); } catch {}
   }, serverOn ? 15000 : 3000);
 }
 
@@ -9841,7 +9898,10 @@ async function run(action, payload = {}, msg) {
     } catch {}
   }
   try {
-    setRoom(await act(room.code, action, payload));
+    const subscriptions = unsubs;
+    const next = await act(room.code, action, payload);
+    if (subscriptions !== unsubs) return;
+    setRoom(next);
     if (msg) toast(msg);
   } catch (e) { toast(e.message); render(); }
 }
@@ -10878,14 +10938,17 @@ $('copyInviteBtn').onclick = async () => {
   navigator.clipboard?.writeText(`来「午夜镇 · 血染钟楼」同桌开局！房间号 ${room.code}：${u}`).then(() => toast('已复制邀请链接'), () => toast(u));
 };
 $('leaveRoomBtn').onclick = async () => {
+  if (!room) return;
   const code = room.code;
-  if (serverOn) try { await act(code, 'leave'); } catch {}
   disconnect();
   currentCode = room = null;
   selected = [];
   history.replaceState({}, '', `${location.pathname}${pageQuery('')}`);
   render();
   toast(`已离开房间 ${code}`);
+  // 先停掉旧订阅，避免收到自己的离房快照又自动入座。云客座只发命令，不等回包。
+  if (serverOn) await act(code, 'leave').catch(() => {});
+  else if (!loadLocal(code)) await cloudCmd(code, 'leave').catch(() => {});
 };
 
 $('advance').onclick = () => {

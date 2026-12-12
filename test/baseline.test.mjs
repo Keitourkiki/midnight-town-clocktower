@@ -52,15 +52,48 @@ test('配对比较：旧报表的格子在新报表里缺失、或没有种子�
   assert.match(otherSeeds.missingCells[0], /没有种子相同的对局/);
 });
 
-test('配对比较：零僵局的同一份报表与自己比较通过（含仓库里的两份基线）', () => {
+test('配对比较：零僵局的同一份报表与自己比较通过，仓库基线也可逐局配对', () => {
   const same = report(cell(5, 'balanced', 0.5, alt(60)), cell(5, 'random', null, alt(60)));
   const r = compareReports(same, same, opts);
   assert.equal(r.pass, true);
   assert.deepEqual([r.missingCells, r.emptyCells, r.stalledCells, r.worseCells], [[], [], [], []]);
-  for (const f of ['docs/baseline/tb-v3.json', 'docs/baseline/snv-p4.json']) {
+  for (const f of ['docs/baseline/tb-v3.json', 'docs/baseline/snv-p4.json', 'docs/baseline/snv-p5.json']) {
     const rep = JSON.parse(fs.readFileSync(path.join(ROOT, f), 'utf8'));
     const self = compareReports(rep, rep, opts);
     assert.equal(self.pass, true, f);
     assert.equal(self.cells.length, rep.cells.length);
   }
+});
+
+function checkSnvBaseline(file, modes, games) {
+  const report = JSON.parse(fs.readFileSync(path.join(ROOT, 'docs/baseline', file), 'utf8'));
+  const sizes = [5, 7, 10, 13, 15];
+  assert.equal(report.dirty, false);
+  assert.equal(report.cells.length, sizes.length * modes.length);
+  let total = 0;
+  for (const n of sizes) {
+    const cells = Object.fromEntries(report.cells.filter(c => c.players === n).map(c => [c.mode, c]));
+    for (const key of modes) {
+      const c = cells[key];
+      assert.equal(c.games, games);
+      assert.equal(c.finished + c.stalled, games);
+      assert.ok(c.oracleChecked > 0);
+      assert.equal(c.oracleViolations, 0, `${n} 人 ${key} 合法性`);
+      assert.ok(c.stalled / c.games < 0.01);
+    }
+    const { goodRate, day1Bias } = cells.balanced;
+    assert.ok(goodRate >= 0.42 && goodRate <= 0.58, `${n} 人平衡胜率`);
+    if (modes.includes('newbie')) assert.ok(cells.newbie.goodRate > goodRate && goodRate > cells.hard.goodRate, `${n} 人风格顺序`);
+    assert.ok(Number.isFinite(day1Bias) && Math.abs(day1Bias) <= 0.06, `${n} 人首日偏差`);
+    total += Math.abs(day1Bias);
+  }
+  assert.ok(total / sizes.length <= 0.04 + Number.EPSILON, '五组平均绝对偏差');
+  return report;
+}
+
+test('梦殒春宵 P5 主基线与独立样本分别验收五组首日偏差和合法性', () => {
+  const main = checkSnvBaseline('snv-p5.json', ['random', 'newbie', 'balanced', 'hard'], 300);
+  const holdout = checkSnvBaseline('snv-p5-holdout.json', ['balanced'], 600);
+  assert.equal(holdout.commit, main.commit);
+  assert.ok(holdout.seeds.every(seed => !main.seeds.includes(seed)));
 });

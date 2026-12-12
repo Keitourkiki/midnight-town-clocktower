@@ -586,7 +586,58 @@ P4 收尾最有价值的发现不是某个系数，而是两个方法问题：�
 - 《梦殒春宵》的实时胜率模型（`SNV_WIN_COEF`）与开局强度都是用这些标签的自对局拟合的。修正后，平衡局第一天预测在 13 人局比实际高 13 个百分点，说明模型高估善良。有目标的风格按这个模型纠偏，这很可能也是新手友好在 13、15 人局低于平衡的原因，要等重新拟合后验证。
 - 《暗流涌动》没有镜像双子与呆瓜，不受影响。
 
-按修正后的标签重新拟合胜率模型与开局强度会改变 AI 的裁定，作为单独的后续事项处理（需要新的黄金对照录制、新的基线报表与同机性能对比），不与这次标签修正混在一起。
+第 12.10 节单独记录修正标签后的模型拟合、场景核对和基线验收。
+
+### 12.10 修正胜负标签后的重新拟合（M-17）
+
+**验收口径**。平衡局在 5、7、10、13、15 人五组分别计算首日平均预测减去实际善良胜率。每组的绝对值不得超过 6 个百分点，五组绝对值的算术平均不得超过 4 个百分点。每组平衡局善良胜率须在 42%–58% 之间，三种风格的善良胜率须满足新手友好 > 平衡 > 高难。独立合法性检查要求零违规，每格僵局率低于 1%，同机 15 人局单次裁定 p95 低于 300 ms。
+
+**训练与选模**。全程只用纯随机风格的简单档模拟玩家。分折按原始局号取模，同局样本始终在同一折。未完局在缓存里保留空位，避免读回缓存后改变后续局号。下文的 Brier 分数越低越好，各轮的前后分数只在同一批样本内比较。
+
+1. 在 `210f06c` 上用 `m17train` 的 8,797 局完局选择实时模型的分组收缩参数 λ = 2，五折交叉验证 Brier 从 0.2331 降至 0.2058。开局角色强度向先验收缩的 λ = 20。全局、分段、按人数段缩放三种方案的分数分别为 0.235940、0.236060、0.235913。缩放方案仅小幅领先，不能据此断言它在真人桌上更好。5–7、8–11、12–15 人分别将角色强度总和乘以 0.93、1.17、1.01，再加上各人数的偏置。恶魔多样性比例仍为 30%。
+2. 开局模型改变了实时模型的 `setupZ` 和 `setupLogit` 输入。用另一批 `m17state` 的 4,398 局完局重新估计实时系数，Brier 从 0.2222 降至 0.2052。首轮提交 `cbabd1c` 在验收种子上恢复了三种风格的次序，但 13 人组偏差为 −6.8 个百分点，五组平均绝对偏差为 4.3 个百分点，均未达标。
+3. 保持开局模型和 λ 不变，用 `m17full` 的 13,197 局完局重新估计实时系数。五折交叉验证 Brier 从上一版的 0.2038 降至 0.2024，按局配对的差值 95% 区间为 −0.00222 至 −0.00048。
+
+**同种子前后对照**。用 `m17a`、`m17b` 两个种子，各人数和风格每个种子 150 局，共 6,000 局。修改前为 `47d7271`，扩样后的系数来自 `df99210`，最终报表来自修复理发师交互后的 `ae8510c`，见 [P5 报表](baseline/snv-p5.md)。表中三种风格都列善良胜率。偏差单位为百分点，正值表示预测偏高，直接取报表的 `day1Bias`，先计算偏差再舍入。
+
+| 人数 | 新手友好 | 平衡 | 高难 | 平衡局首日预测 | 修改前偏差 | 首轮偏差 | 扩样后偏差 |
+|---|---|---|---|---|---|---|---|
+| 5 | 51.0% | 48.0% | 35.0% | 52.8% | +4.0 | +2.5 | +4.8 |
+| 7 | 61.3% | 48.7% | 39.0% | 49.4% | +4.6 | +5.8 | +0.7 |
+| 10 | 58.3% | 47.3% | 43.7% | 49.6% | +9.7 | −4.3 | +2.2 |
+| 13 | 63.7% | 51.8% | 35.7% | 48.6% | +11.7 | −6.8 | −3.2 |
+| 15 | 55.3% | 51.7% | 37.1% | 56.1% | +12.5 | −2.1 | +4.4 |
+
+五组平均绝对偏差从 8.5 经 4.3 降至 3.06 个百分点，扩样后的最大绝对偏差为 4.8。5 人组略有退步，其余各组相对修改前均改善。五组均恢复预期的风格顺序。这里比较的是样本点估计，部分胜率区间重叠。独立检查 42,882 次，零违规。13 人平衡局和 15 人高难局各有 1 局僵局，单格最高 1/300。相同种子逐局配对，合并目标误差平均变化 −2.69 个百分点，95% 上界 −0.80。五组纯随机局的配板和结局完全一致。
+
+**历史对照与局限**。用 `snv-p4` 的原种子逐局配对，合并目标误差平均变化 −2.6 个百分点，95% 上界 −0.9，通过配对检查。但旧种子的 15 人平衡局首日预测约 56%，实际约 46%，超出单组偏差线。目标误差与首日预测偏差是两项不同指标。P5 种子没有参与系数拟合，但曾用于判断是否扩大训练样本。
+
+**独立样本与规则复核**。模型确定后，另用 `m17holdout` 每组 600 局平衡局做[独立复验](baseline/snv-p5-holdout.md)。没有用这批结果调整系数。首次检查发现 15 人组第 445 号对局的终局无法从账本推出。哲学家先获得呆瓜能力，麻脸巫婆将一名玩家变成呆瓜，理发师随后交换了呆瓜和女巫的角色。醉酒标记错误地留在原座位，导致新的邪恶呆瓜触发了胜负判定。
+
+`ae8510c` 按[哲学家](https://wiki.bloodontheclocktower.com/Philosopher)对所选角色的持续影响和[理发师](https://wiki.bloodontheclocktower.com/Barber)交换角色时保留阵营的规则处理这次交互。引擎只移动对应的哲学家醉酒标记，独立检查器用账本重建角色持有者，测试同时核对原错误终局会被拒绝。重跑 3,000 局，配板全部相同，仅上述一局胜方从善良变为邪恶。独立检查 21,723 次，零违规，15 人局有 1 局僵局。
+
+| 人数 | 5 | 7 | 10 | 13 | 15 |
+|---|---|---|---|---|---|
+| 平衡局善良胜率 | 52.2% | 47.8% | 51.7% | 52.5% | 50.8% |
+| 首日预测偏差（百分点） | +0.6 | +1.2 | −2.1 | −3.7 | +5.6 |
+
+独立样本的平均绝对偏差为 2.64 个百分点，最大 5.6，单独通过两条预测验收线。15 人组仍有高估倾向，接近 6 个百分点的上限。结果只适用于简单档模拟玩家，后续应结合真人对局复核。
+
+**性能与场景检查**。同一台 i7-14650HX、Windows、Node 26.13.0，种子 `m17perf`，每组 12 局、3 次重复。15 人局单次裁定 p95 从 23.013 ms 变为 18.061 ms，低于 300 ms。两次运行分别有 297 和 423 次裁定，局面与候选数量会随模型改变，耗时差不能直接解释为算法提速。详见 [P5 性能数据](baseline/snv-p5-perf.json)。
+
+首次重录的 13 个场景中，9 个首先改变角色或配板草案，3 个首先改变开局估值，另 1 个只改变复盘分数。6 人局中模拟玩家举报自己，原规则拒绝该请求。扩样后再次逐场审计，步数和结局均不变，变化集中在估值、推荐排序和 15 人局贤者消息中的第二个候选。两次均从干净提交重录，保留《暗流涌动》原有录制。理发师修复后，13 个场景均与扩样后的录制一致。
+
+**复算方法**。以下命令按顺序用于相应的代码版本。只用纯随机自对局拟合，换版本后重新生成特征。训练时使用 `--modes random`，报表使用全部四种风格。
+
+| 代码版本 | 用途 | 命令 |
+|---|---|---|
+| `210f06c` | 选实时系数的 λ | `node scripts/calibrate.mjs --edition snv --sim 8800 --seed m17train --modes random --no-setup` |
+| `210f06c` | 选择开局模型 | `node scripts/calibrate.mjs --edition snv --sim 8800 --seed m17train --modes random --group-lambda 2` |
+| 新开局参数和首轮 m17train 实时系数 | 更新实时模型 | `node scripts/calibrate.mjs --edition snv --sim 4400 --seed m17state --modes random --group-lambda 2 --no-setup` |
+| `288a3a1` | 扩大实时训练样本 | `node scripts/calibrate.mjs --edition snv --sim 13200 --seed m17full --modes random --group-lambda 2 --no-setup` |
+| `47d7271`、`cbabd1c`、`df99210`、`ae8510c` | 逐局对照 | `node scripts/baseline.mjs --edition snv --sizes 5,7,10,13,15 --seeds m17a,m17b --games 150 --calibrate 0 --out .data/snv-p5` |
+| `47d7271`、`ae8510c` | 同机性能 | `node scripts/baseline.mjs --perf --edition snv --seed m17perf --out .data/snv-p5-perf` |
+| `ae8510c` | 独立样本 | `node scripts/baseline.mjs --edition snv --sizes 5,7,10,13,15 --modes balanced --seed m17holdout --games 600 --calibrate 0 --out .data/snv-p5-holdout` |
 
 ---
 
@@ -597,7 +648,7 @@ P4 收尾最有价值的发现不是某个系数，而是两个方法问题：�
 3. Brier, G. W. (1950). Verification of forecasts expressed in terms of probability. *Monthly Weather Review*, 78(1), 1–3.
 4. Holm, S. (1979). A simple sequentially rejective multiple test procedure. *Scandinavian Journal of Statistics*, 6(2), 65–70.
 5. Efron, B., & Tibshirani, R. J. (1993). *An Introduction to the Bootstrap*. Chapman & Hall.
-6. 项目内文档：`docs/AI说书人技术论文.md`（第一阶段）、`docs/玩法指南.md`、`docs/部署与API.md`、`docs/社区经验与真实数据.md`；终态报表 `docs/baseline/tb-v3.*`、`docs/baseline/snv-p4.*`。
+6. 项目内文档包括 `docs/AI说书人技术论文.md`（第一阶段）、`docs/玩法指南.md`、`docs/部署与API.md` 和 `docs/社区经验与真实数据.md`。当前报表为 `docs/baseline/tb-v3.*`、`docs/baseline/snv-p5.*`，另保留 `snv-p4` 供历史比较。
 
 ---
 
@@ -617,7 +668,7 @@ P4 收尾最有价值的发现不是某个系数，而是两个方法问题：�
 | 第 12.5、12.6 节单次裁定耗时 | `node scripts/baseline.mjs --perf --edition snv --sizes 5,7,10,13,15 --games 8 --reps 2 --seeds p4perf --out docs/baseline/snv-p4-perf`；暗流涌动 `node scripts/baseline.mjs --perf --sizes 5,7,10,13,15 --games 12 --reps 3 --seeds v1 --out docs/baseline/tb-v3-perf` |
 | 第 12.2 节的实时模型拟合与复验 | `node scripts/calibrate.mjs --edition snv --sim 8800 --seed snvp4r3 --no-setup`；`node scripts/calibrate.mjs --edition snv --sim 4400 --seed snvp4r4 --no-setup` |
 | 第 12.3 节的开局结构比较 | `node scripts/calibrate.mjs --edition snv --sim 8800 --seed snvp4r2` |
-| 与终态逐局配对比较 | `node scripts/baseline.mjs --compare docs/baseline/tb-v3.json`；`node scripts/baseline.mjs --compare docs/baseline/snv-p4.json` |
+| 与当前版本逐局配对比较 | `node scripts/baseline.mjs --compare docs/baseline/tb-v3.json` 和 `node scripts/baseline.mjs --compare docs/baseline/snv-p5.json` |
 
 自对局按 CPU 核数并行，结果与串行逐局相同。
 

@@ -110,7 +110,7 @@ docs/                 技术报告、部署与 API、玩法指南、数据与校
 | [docs/部署与API.md](docs/部署与API.md) | 部署到个人网站、安全设置、大模型接入与费用护栏、HTTP 接口 |
 | [docs/玩法指南.md](docs/玩法指南.md) | 规则与每个角色的玩法提示（由 `scripts/guide.mjs` 生成） |
 | [docs/社区经验与真实数据.md](docs/社区经验与真实数据.md) | 社区经验与真实数据、问卷说明、校准命令与所需局数 |
-| [docs/baseline/](docs/baseline/) | 当前版本的基线报表：暗流涌动 `tb-v3`、梦殒春宵 `snv-p4`（胜率、预测偏差、合法性检查、单次裁定耗时），之后的改动用 `--compare` 与它们逐局配对比较 |
+| [docs/baseline/](docs/baseline/) | 当前使用《暗流涌动》`tb-v3` 和《梦殒春宵》`snv-p5` 报表，含胜率、预测偏差、合法性检查与单次裁定耗时。用 `--compare` 逐局配对比较 |
 | [CHANGELOG.md](CHANGELOG.md) | 版本变更记录 |
 | [.env.example](.env.example) | 全部环境变量 |
 

@@ -2,7 +2,7 @@
 //
 //   node scripts/baseline.mjs                                   # 5/7/10/13 人 × 4 种风格 × 每格每个种子 300 局，另跑 1650 局校准
 //   node scripts/baseline.mjs --seeds v1,v1b,v1c --out docs/baseline/tb-v3        # 重新生成当前版本的暗流涌动报表
-//   node scripts/baseline.mjs --compare docs/baseline/tb-v3.json   # 用同样的种子跑当前代码，与报表逐局配对比较（梦殒春宵：docs/baseline/snv-p4.json）
+//   node scripts/baseline.mjs --compare docs/baseline/tb-v3.json   # 用同样的种子跑当前代码，与报表逐局配对比较（梦殒春宵用 docs/baseline/snv-p5.json）
 //   不给 --out 时写到 .data/（不进仓库），避免误覆盖 docs/baseline/ 里的报表
 //   node scripts/baseline.mjs --perf                            # 只测单次裁定耗时（请在机器空闲时单独运行）
 //

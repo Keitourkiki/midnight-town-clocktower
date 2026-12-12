@@ -342,23 +342,25 @@ export function claimSeatState(room, { playerToken, targetSeat, name }) {
 }
 
 export function claimStorytellerState(room, { playerToken, name, leave = false }) {
+  // 入座和离席都是明确请求，重复入座不能把正在等待真人的裁定交给 AI。
+  const seated = isStorytellerToken(room, playerToken);
+  if (seated && leave !== true) return;
+  if (!seated && leave === true) return;
   const curIdx = findSeatByToken(room, playerToken);
   const cleanName = cleanPlayerName(
     name || (curIdx !== -1 ? room.seats[curIdx].name : room.storyteller?.playerToken === playerToken ? room.storyteller.name : ''),
     '说书人'
   );
 
-  if (leave || isStorytellerToken(room, playerToken)) {
-    if (isStorytellerToken(room, playerToken)) {
-      const oldName = room.storyteller.name;
-      room.storyteller = null;
-      addLog(room, `📖 「${oldName}」离开了说书人席位（转为自动说书人模式）。`);
-      if (room.phase === 'lobby' && findSeatByToken(room, playerToken) === -1) {
-        joinRoomState(room, { name: cleanName, playerToken });
-      }
-      resumeAutoStoryteller(room);
-      room.updatedAt = clockNow();
+  if (leave === true) {
+    const oldName = room.storyteller.name;
+    room.storyteller = null;
+    addLog(room, `📖 「${oldName}」离开了说书人席位（转为自动说书人模式）。`);
+    if (room.phase === 'lobby' && curIdx === -1) {
+      joinRoomState(room, { name: cleanName, playerToken });
     }
+    resumeAutoStoryteller(room);
+    room.updatedAt = clockNow();
     return;
   }
 

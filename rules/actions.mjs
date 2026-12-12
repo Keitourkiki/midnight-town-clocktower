@@ -23,7 +23,7 @@ export function applyAction(room, action, b = {}, playerToken) {
     const idx = findSeatByToken(room, playerToken);
     if (idx !== -1 && room.phase === 'lobby') room.seats[idx].profileId = profileId;
   }
-  const p = { ...b, playerToken, targetSeat: Number(b.targetSeat), seatCount: Number(b.seatCount), leave: Boolean(b.leave), yes: Boolean(b.yes), force: Boolean(b.force), senderName: b.name };
+  const p = { ...b, playerToken, targetSeat: Number(b.targetSeat), seatCount: Number(b.seatCount), yes: Boolean(b.yes), force: Boolean(b.force), senderName: b.name };
   const fn = {
     join: joinRoomState, leave: leaveRoomState, claim_seat: claimSeatState, claim_storyteller: claimStorytellerState,
     set_seat_count: setSeatCountState, ready: toggleReadyState, toggle_bots: toggleFillBotsState, claim_host: claimHostState,

@@ -161,7 +161,7 @@ docker run -d --name midnight-town -p 3000:3000 \
 
 常用动作：
 
-- 房间：`join`、`leave`、`claim_seat`、`claim_storyteller`、`claim_host`、`set_seat_count`、`ready`、`toggle_bots`、`start`、`join_request`（房主批准/拒绝中途接管：`{ requestId, seat, approve }`）。
+- 房间：`join`、`leave`、`claim_seat`、`claim_storyteller`（申请说书人席，重复申请保持原状；本人传 `{ "leave": true }` 才离席）、`claim_host`、`set_seat_count`、`ready`、`toggle_bots`、`start`、`join_request`（房主批准/拒绝中途接管：`{ requestId, seat, approve }`）。
 - 说书人：`st_config`（`mode` / `intensity` / `rulings` / `pause` / `seating` / `rotation`）、`st_setup`（`regen` / `update` / `confirm`）、`st_decide`（选项 key 或自定义文本）、`st_auto`（本夜剩余采纳 AI）、`st_tool`（`info` / `kill` / `revive` / `poison` / `role` / `skip_night` / `end`）。
 - 大模型：`llm_unlock`（房主输入解锁码：`{ code }`，仅服务端）。
 - 终局问卷：`feedback`（`suspense` / `agency` / `natural` / `shared` 0…2，`fun` 1…5，`balance` -2…2，可分题提交）。

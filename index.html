@@ -3,7 +3,7 @@
 <html lang="zh-CN">
 <head>
   <meta charset="utf-8">
-  <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'sha256-i09nkOVSWlSV7afojVbVcf4aHwKGqPeTSpcEoiLZbEw='; style-src 'self' 'unsafe-inline'; img-src 'self' data:; connect-src 'self' http://localhost:3000 http://127.0.0.1:* ws://127.0.0.1:* wss://broker-cn.emqx.io:8084 wss://broker.emqx.io:8084; base-uri 'none'">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'sha256-TUpzFW548s4eYUQpoDv+Vj8Jz5iyxb9hnMdKromkMuM='; style-src 'self' 'unsafe-inline'; img-src 'self' data:; connect-src 'self' http://localhost:3000 http://127.0.0.1:* ws://127.0.0.1:* wss://broker-cn.emqx.io:8084 wss://broker.emqx.io:8084; base-uri 'none'">
   <meta name="viewport" content="width=device-width,initial-scale=1">
   <meta name="theme-color" content="#121316">
   <title>午夜镇 · 血染钟楼（多人联机版）</title>
@@ -4707,23 +4707,25 @@ function claimSeatState(room, { playerToken, targetSeat, name }) {
 }
 
 function claimStorytellerState(room, { playerToken, name, leave = false }) {
+  // 入座和离席都是明确请求，重复入座不能把正在等待真人的裁定交给 AI。
+  const seated = isStorytellerToken(room, playerToken);
+  if (seated && leave !== true) return;
+  if (!seated && leave === true) return;
   const curIdx = findSeatByToken(room, playerToken);
   const cleanName = cleanPlayerName(
     name || (curIdx !== -1 ? room.seats[curIdx].name : room.storyteller?.playerToken === playerToken ? room.storyteller.name : ''),
     '说书人'
   );
 
-  if (leave || isStorytellerToken(room, playerToken)) {
-    if (isStorytellerToken(room, playerToken)) {
-      const oldName = room.storyteller.name;
-      room.storyteller = null;
-      addLog(room, `📖 「${oldName}」离开了说书人席位（转为自动说书人模式）。`);
-      if (room.phase === 'lobby' && findSeatByToken(room, playerToken) === -1) {
-        joinRoomState(room, { name: cleanName, playerToken });
-      }
-      resumeAutoStoryteller(room);
-      room.updatedAt = clockNow();
+  if (leave === true) {
+    const oldName = room.storyteller.name;
+    room.storyteller = null;
+    addLog(room, `📖 「${oldName}」离开了说书人席位（转为自动说书人模式）。`);
+    if (room.phase === 'lobby' && curIdx === -1) {
+      joinRoomState(room, { name: cleanName, playerToken });
     }
+    resumeAutoStoryteller(room);
+    room.updatedAt = clockNow();
     return;
   }
 
@@ -8194,7 +8196,7 @@ function applyAction(room, action, b = {}, playerToken) {
     const idx = findSeatByToken(room, playerToken);
     if (idx !== -1 && room.phase === 'lobby') room.seats[idx].profileId = profileId;
   }
-  const p = { ...b, playerToken, targetSeat: Number(b.targetSeat), seatCount: Number(b.seatCount), leave: Boolean(b.leave), yes: Boolean(b.yes), force: Boolean(b.force), senderName: b.name };
+  const p = { ...b, playerToken, targetSeat: Number(b.targetSeat), seatCount: Number(b.seatCount), yes: Boolean(b.yes), force: Boolean(b.force), senderName: b.name };
   const fn = {
     join: joinRoomState, leave: leaveRoomState, claim_seat: claimSeatState, claim_storyteller: claimStorytellerState,
     set_seat_count: setSeatCountState, ready: toggleReadyState, toggle_bots: toggleFillBotsState, claim_host: claimHostState,

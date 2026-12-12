@@ -191,6 +191,25 @@ test('真人说书人：夜晚逐条裁定，可自定义信息，也可一键�
   assert.ok(log.text.startsWith(p.prefix), '沿用该角色的信息格式');
 });
 
+test('说书人席：重复入座保持原状，只有布尔值 true 才表示离席', () => {
+  const room = createRoomState({ code: 'RETRY', hostName: '房主', hostToken: tok(0) });
+  applyAction(room, 'claim_storyteller', { name: '说书人' }, 'st');
+  const before = structuredClone(room);
+  for (const leave of [undefined, false, 'false', 'true', 1]) {
+    applyAction(room, 'claim_storyteller', { name: '重试', leave }, 'st');
+    assert.deepEqual(room.storyteller, before.storyteller);
+    assert.deepEqual(room, before);
+  }
+  applyAction(room, 'claim_storyteller', { leave: true }, tok(0));
+  assert.deepEqual(room, before);
+  applyAction(room, 'claim_storyteller', { leave: true }, 'st');
+  assert.equal(room.storyteller, null);
+  assert.equal(room.seats.filter(s => s.playerToken === 'st').length, 1);
+  const left = structuredClone(room);
+  applyAction(room, 'claim_storyteller', { leave: true }, 'st');
+  assert.deepEqual(room, left);
+});
+
 test('真人说书人离席时，挂起的裁定由 AI 接手', () => {
   const room = fullRoom(9, { storyteller: true });
   applyAction(room, 'st_config', { pause: 'all' }, 'st'); // 每条信息都停下来，保证测试里一定有待裁定项
@@ -199,6 +218,9 @@ test('真人说书人离席时，挂起的裁定由 AI 接手', () => {
   applyAction(room, 'st_setup', { op: 'confirm' }, 'st');
   finishNightActions(room);
   assert.ok(room.stPending);
+  const pending = structuredClone(room.stPending);
+  applyAction(room, 'claim_storyteller', {}, 'st');
+  assert.deepEqual(room.stPending, pending, '重复入座不会把待裁定事项转交 AI');
   applyAction(room, 'claim_storyteller', { leave: true }, 'st');
   assert.equal(room.phase, 'day');
 });

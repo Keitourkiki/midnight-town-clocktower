@@ -60,7 +60,7 @@ docker run -d --name midnight-town -p 3000:3000 \
 - **房主**：房主在场时其他人不能接管房主；对局中途接手的房主（包括房主离开后自动移交）终局前不能入座说书人席。
 - **限流**按"令牌 + IP"计（同一校园网/NAT 后的多名玩家互不影响）：创建房间 6 次/分钟，房间操作 240 次/分钟，读取 600 次/分钟；另有宽松的单 IP 总上限（创建 30 次/分钟、全部接口 6000 次/分钟、SSE 同时 60 个）。令牌只认 `X-Player-Token` 请求头（没有请求头时才用请求体里的 `playerToken`），限流与执行操作用的是同一个令牌。
 - **管理口令**只认 `Authorization: Bearer` 头，常量时间比较；同一 IP 连续错 5 次锁 10 分钟。
-- **大模型解锁码**：同一房间或同一 IP 10 分钟内错 5 次即锁定（换着自建房间试也一样；经云桥发来的命令没有 IP，共用一个计数）。云桥建房另有全站 30 次/分钟的总上限。
+- **大模型解锁码**按房间累计错误次数，HTTP 另按来源 IP 累计，云桥另按房主令牌累计。任一计数在最近 10 分钟内达到 5 次，就会暂停该房间或该来源的解锁。不同令牌的房主在不同云房间互不影响。令牌由客户端生成，更换令牌和房间会削弱跨房间限制，建议使用长随机解锁码。云桥建房仍有全站每分钟 30 次的上限。
 - **令牌不进 URL**：`/api/` 下带 `token`、`key`、`auth`、`pass`、`secret` 这类参数的请求直接返回 400。
 - **请求体**必须是 JSON 对象（格式错误、`null`、数组、数字都返回 400，超过 64 KB 返回 413）；房间接口只接受 `GET` / `POST`，推送流只接受 `GET`，其他方法返回 405。
 - **SSE**：响应头 `Cache-Control: no-cache, no-transform`、`X-Accel-Buffering: no`，每 25 秒一次 `: ping` 注释心跳；前端 60 秒收不到任何字节就断开重连（指数退避 1–15 秒），重连后第一帧是完整快照。
@@ -134,7 +134,7 @@ docker run -d --name midnight-town -p 3000:3000 \
 | 变量 | 默认 | 作用 |
 |---|---|---|
 | `LLM_DAILY_LIMIT` | 2000 | 每天最多发送多少次（0 = 不限）。降级重试单独计次，排队未发送不计次。用完后当天自动退回统计推荐 |
-| `LLM_ROOM_CODE` | 不设 | 设置后，只有房主在房间里输入过这个解锁码的房间才用大模型（适合只给朋友用） |
+| `LLM_ROOM_CODE` | 不设 | 设置后，只有房主输入过这个解锁码的房间才用大模型。建议使用至少 16 个字符的随机串，短于 16 个字符时启动会警告 |
 | `LLM_MIN_HUMANS` | 4 | 没设解锁码时，房间里至少要有这么多名真人（含真人说书人）才启用，防止单人反复开局刷接口。输入过解锁码的房间不受此限 |
 
 管理接口 `/api/admin/stats` 会返回当天已用次数。
@@ -165,5 +165,5 @@ docker run -d --name midnight-town -p 3000:3000 \
 
 - 房间：`join`、`leave`、`claim_seat`、`claim_storyteller`（申请说书人席，重复申请保持原状；本人传 `{ "leave": true }` 才离席）、`claim_host`、`set_seat_count`、`ready`、`toggle_bots`、`start`、`join_request`（房主批准/拒绝中途接管：`{ requestId, seat, approve }`）。
 - 说书人：`st_config`（`mode` / `intensity` / `rulings` / `pause` / `seating` / `rotation`）、`st_setup`（`regen` / `update` / `confirm`）、`st_decide`（选项 key 或自定义文本）、`st_auto`（本夜剩余采纳 AI）、`st_tool`（`info` / `kill` / `revive` / `poison` / `role` / `skip_night` / `end`）。
-- 大模型：`llm_unlock`（房主输入解锁码：`{ code }`，仅服务端）。
+- 服务端房主用 `llm_unlock` 解锁大模型。HTTP 请求体用 `code` 传解锁码。云桥加密命令中的 `code` 是房间号，解锁码单独放在 `unlockCode`。
 - 终局问卷：`feedback`（`suspense` / `agency` / `natural` / `shared` 0…2，`fun` 1…5，`balance` -2…2，可分题提交）。

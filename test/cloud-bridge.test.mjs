@@ -138,6 +138,61 @@ test('云桥建房：同号只成功一次，剩余名额只能分配给一个�
   }
 });
 
+test('房主解锁命令区分房间号和解锁码，HTTP 失败时不切换通道', async () => {
+  const src = fs.readFileSync(new URL('../dist/app.js', import.meta.url), 'utf8');
+  const load = new Function('api', 'publish', `
+    const serverOn = true, TOKEN = 'test-host', PROFILE_ID = 'test-profile', myName = () => '房主';
+    const getBus = () => ({ publish }), TOPICS = { cmd: code => code };
+    const waitSnap = () => ({ hostKeys: { ecdh: {} } }), getPin = () => '', setPin = () => {};
+    const sealCommandForSnapshot = (snap, pin, packet) => ({ packet });
+    const loadLocal = () => null, trustedSnaps = new Map();
+    ${src.slice(src.indexOf('async function cloudCmd('), src.indexOf('async function checkServer('))}
+    ${src.slice(src.indexOf('async function act('), src.indexOf('async function fetchRoom('))}
+    return { cloudCmd, act };
+  `);
+  const sent = [];
+  const { cloudCmd, act } = load(() => ({ res: { status: 404 }, data: { error: '房间不存在' } }),
+    (topic, cmd) => sent.push([topic, cmd.code, cmd.unlockCode]));
+  const payload = { code: 'test-unlock-code' };
+  await cloudCmd('ONE', 'llm_unlock', payload);
+  assert.deepEqual(sent, [['ONE', 'ONE', payload.code]]);
+  await assert.rejects(act('ONE', 'llm_unlock', payload), /房间不存在/);
+  assert.equal(sent.length, 1);
+});
+
+test('云桥解锁按房间和房主令牌分别累计，其他房主仍可解锁', { skip: typeof WebSocket === 'undefined' }, async t => {
+  // 直接等待订阅回调完成，不连接外部服务，也不依赖消息到达时间。
+  const handlers = new Map(), topics = cloudTopics('testunlock');
+  t.mock.method(MqttRoomBus.prototype, 'connectOne', () => {});
+  t.mock.method(MqttRoomBus.prototype, 'subscribe', (topic, fn) => {
+    handlers.set(topic, fn);
+    return () => handlers.delete(topic);
+  });
+  const dataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'mt-unlock-'));
+  const roomCode = 'test-unlock-code';
+  const host = 'p_cloud_host_alpha', other = 'p_cloud_host_beta';
+  const rooms = [['ONE', host], ['TWO', host], ['THREE', other]].map(([code, hostToken]) =>
+    createRoomState({ code, hostToken, hostName: '房主' }));
+  fs.writeFileSync(path.join(dataDir, 'rooms.json'), JSON.stringify(rooms));
+  const app = await createAppServer({ port: 0, host: '127.0.0.1', dataDir, cloudBridge: true, cloudNamespace: 'testunlock', quiet: true, llm: { enabled: false, roomCode } });
+  try {
+    const unlock = async (code, unlockCode) => {
+      const room = app.rooms.get(code);
+      const cmd = { action: 'llm_unlock', code, unlockCode, playerToken: room.hostToken };
+      await handlers.get(topics.cmd(code))(await sealCommand(room.cloudKeys.ecdh.pub, cmd));
+      return Boolean(room.llmUnlocked);
+    };
+    for (let i = 0; i < 5; i++) assert.equal(await unlock('ONE', 'incorrect'), false);
+    assert.equal(await unlock('THREE', roomCode), true, '独立房间的其他房主可正常解锁');
+    assert.equal(await unlock('TWO', roomCode), false, '同一令牌跨房间累计');
+    app.rooms.get('ONE').hostToken = other;
+    assert.equal(await unlock('ONE', roomCode), false, '更换房主后仍保留房间计数');
+  } finally {
+    await app.close();
+    fs.rmSync(dataDir, { recursive: true, force: true });
+  }
+});
+
 const pubOnly = jwk => ({ kty: jwk.kty, crv: jwk.crv, x: jwk.x, y: jwk.y });
 const waitFor = async (fn, ms = 6000) => {
   const t0 = Date.now();

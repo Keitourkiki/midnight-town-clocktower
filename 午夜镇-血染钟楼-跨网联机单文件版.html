@@ -3,7 +3,7 @@
 <html lang="zh-CN">
 <head>
   <meta charset="utf-8">
-  <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'sha256-dcYqI4TLDSF75oEGFjJyl6JC1LucR/4QfU+Y8XZqWns='; style-src 'self' 'unsafe-inline'; img-src 'self' data:; connect-src 'self' http://localhost:3000 http://127.0.0.1:* ws://127.0.0.1:* wss://broker-cn.emqx.io:8084 wss://broker.emqx.io:8084; base-uri 'none'">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'sha256-Yv6nqMTroPbuuG7uEV+TboD3BowChrpiDiJKIDk09g0='; style-src 'self' 'unsafe-inline'; img-src 'self' data:; connect-src 'self' http://localhost:3000 http://127.0.0.1:* ws://127.0.0.1:* wss://broker-cn.emqx.io:8084 wss://broker.emqx.io:8084; base-uri 'none'">
   <meta name="viewport" content="width=device-width,initial-scale=1">
   <meta name="theme-color" content="#121316">
   <title>午夜镇 · 血染钟楼（多人联机版）</title>
@@ -9703,7 +9703,8 @@ function waitSnap(code, ms = 3200, minTs = 0) {
 async function cloudCmd(code, action, payload = {}) {
   const b = getBus();
   if (!b) throw new Error('当前环境无法使用跨网云同步（需 HTTPS 或本地文件）');
-  const cmd = { ...payload, code, action, playerToken: TOKEN, profileId: PROFILE_ID, name: myName() };
+  const fields = action === 'llm_unlock' ? { unlockCode: payload.code } : payload;
+  const cmd = { ...fields, code, action, playerToken: TOKEN, profileId: PROFILE_ID, name: myName() };
   if (action === 'create') {
     // 服务端每分钟重发一次公钥；5 分钟没更新说明服务端已下线，直接改为本机开房。
     // 只有带了 ?ns= 的页面才会去找服务端云桥（服务端必须设置同一个 CLOUD_NAMESPACE）。
@@ -9772,8 +9773,11 @@ async function act(code, action, payload = {}) {
     try {
       const { res, data } = await api(`/rooms/${encodeURIComponent(code)}`, { ...payload, action });
       if (res.ok && data.ok) return data.room;
-      if (res.status !== 404) throw new Error(data.error || '请求失败');
-    } catch (e) { if (!/fetch|JSON/i.test(e.message)) throw e; }
+      if (action === 'llm_unlock' || res.status !== 404) throw new Error(data.error || '请求失败');
+    } catch (e) {
+      // 解锁码只交给当前服务端，请求失败时不能转发到同号云房间。
+      if (action === 'llm_unlock' || !/fetch|JSON/i.test(e.message)) throw e;
+    }
   }
   if (loadLocal(code)) return localAction(code, action, { ...payload, name: myName(), profileId: PROFILE_ID });
   const b = getBus();

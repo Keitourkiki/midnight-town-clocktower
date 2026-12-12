@@ -297,7 +297,8 @@ function waitSnap(code, ms = 3200, minTs = 0) {
 async function cloudCmd(code, action, payload = {}) {
   const b = getBus();
   if (!b) throw new Error('当前环境无法使用跨网云同步（需 HTTPS 或本地文件）');
-  const cmd = { ...payload, code, action, playerToken: TOKEN, profileId: PROFILE_ID, name: myName() };
+  const fields = action === 'llm_unlock' ? { unlockCode: payload.code } : payload;
+  const cmd = { ...fields, code, action, playerToken: TOKEN, profileId: PROFILE_ID, name: myName() };
   if (action === 'create') {
     // 服务端每分钟重发一次公钥；5 分钟没更新说明服务端已下线，直接改为本机开房。
     // 只有带了 ?ns= 的页面才会去找服务端云桥（服务端必须设置同一个 CLOUD_NAMESPACE）。
@@ -366,8 +367,11 @@ async function act(code, action, payload = {}) {
     try {
       const { res, data } = await api(`/rooms/${encodeURIComponent(code)}`, { ...payload, action });
       if (res.ok && data.ok) return data.room;
-      if (res.status !== 404) throw new Error(data.error || '请求失败');
-    } catch (e) { if (!/fetch|JSON/i.test(e.message)) throw e; }
+      if (action === 'llm_unlock' || res.status !== 404) throw new Error(data.error || '请求失败');
+    } catch (e) {
+      // 解锁码只交给当前服务端，请求失败时不能转发到同号云房间。
+      if (action === 'llm_unlock' || !/fetch|JSON/i.test(e.message)) throw e;
+    }
   }
   if (loadLocal(code)) return localAction(code, action, { ...payload, name: myName(), profileId: PROFILE_ID });
   const b = getBus();

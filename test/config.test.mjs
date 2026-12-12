@@ -28,6 +28,19 @@ test('配置检查：默认配置没有错误和警告；非法端口、示例�
   assert.deepEqual(check({ LLM_PROVIDER: 'deepseek', LLM_API_KEY: 'k', LLM_MODE: 'decide' }), { errors: [], warnings: [] });
 });
 
+test('大模型解锁码不足 16 个字符只警告，不显示解锁码原文', () => {
+  const check = code => {
+    const env = { LLM_ROOM_CODE: code };
+    return validateConfig(configFromEnv(env), env);
+  };
+  const short = 'a'.repeat(15);
+  const { errors, warnings } = check(short);
+  assert.deepEqual(errors, []);
+  assert.match(warnings.join(), /LLM_ROOM_CODE.*16/);
+  assert.ok(!warnings.join().includes(short));
+  for (const code of ['', 'a'.repeat(16)]) assert.deepEqual(check(code), { errors: [], warnings: [] });
+});
+
 test('云桥自检：检查原始命名空间，不清洗非法字符或截断；仅启用时要求 WebSocket', () => {
   const check = ns => {
     const env = { CLOUD_BRIDGE: '1', CLOUD_NAMESPACE: ns };

@@ -111,6 +111,7 @@ export function validateConfig(cfg, env = process.env) {
     warnings.push(`LLM_PROVIDER=${env.LLM_PROVIDER} 不是内置预设（${Object.keys(LLM_PRESETS).join(' / ')}），请同时设置 LLM_BASE_URL 与 LLM_MODEL`);
   }
   if (env.LLM_API_KEY && !cfg.llm.enabled) warnings.push('设置了 LLM_API_KEY，但缺少接口地址或模型名，大模型未启用');
+  if (cfg.llm.roomCode && [...cfg.llm.roomCode].length < 16) warnings.push('LLM_ROOM_CODE 少于 16 个字符，建议使用至少 16 个字符的随机串');
   if (cfg.cloudBridge) {
     if (typeof WebSocket !== 'function') errors.push(CLOUD_RUNTIME_ERROR);
     if (!validCloudNamespace(cfg.cloudNamespace)) warnings.push(CLOUD_NAMESPACE_WARNING);
@@ -543,15 +544,17 @@ export async function createAppServer(options = {}) {
     llmTick(room);
   }
 
-  // 解锁码错误次数：按房间计，同时按来源 IP 计（换着自建房间爆破也会被拦下）；云桥来的命令没有 IP，共用一个计数。
-  function unlockLlm(room, body, token, ip = 'cloud') {
+  // 房间计数跨通道共享。HTTP 另按 IP 累计，云桥没有 IP，另按房主令牌累计。
+  function unlockLlm(room, body, token, ip) {
     if (room.hostToken !== token) throw new Error('只有房主可以解锁大模型');
     if (!cfg.llm.roomCode) throw new Error('本站未设置大模型解锁码');
     const now = Date.now();
-    const keys = [room.code, `ip:${ip}`];
+    const keys = [room.code, ip == null ? `cloud:${token}` : `ip:${ip}`];
     const recent = k => (unlockTries.get(k) || []).filter(t => now - t < 10 * 60e3);
     if (keys.some(k => recent(k).length >= 5)) throw new Error('尝试次数过多，请 10 分钟后再试');
-    if (!safeEqual(String(body.code || ''), cfg.llm.roomCode)) {
+    // 云命令的 code 已用于房间号，不能把它当成解锁码。
+    const entered = ip == null ? body.unlockCode : body.code;
+    if (!safeEqual(String(entered || ''), cfg.llm.roomCode)) {
       for (const k of keys) rememberAttempt(unlockTries, k, [...recent(k), now]);
       throw new Error('解锁码错误');
     }

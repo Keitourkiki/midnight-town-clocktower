@@ -4,7 +4,7 @@ import {
   editionById, allEditions, roleDef, DEFAULT_EDITION
 } from './engine.mjs';
 import {
-  createCloudSnapshot, decodeCloudSnapshotForViewer, cloudCryptoAvailable, MqttRoomBus,
+  createSnapshotPublisher, decodeCloudSnapshotForViewer, cloudCryptoAvailable, MqttRoomBus,
   ensureCloudKeys, sealCommand, openCommand, keyFingerprint, cloudTopics, verifyPinnedSnapshot, verifyServerKeys, sealCommandForSnapshot
 } from './cloud.mjs';
 import { ST_MODES, ST_INTENSITIES } from './storyteller.mjs';
@@ -233,14 +233,11 @@ async function decodeSnap(snap) {
   return v;
 }
 
-const publish = r => {
-  const b = getBus();
-  if (b && r.cloudKeys) createCloudSnapshot(r).then(s => b.publish(TOPICS.state(r.code), s, true)).catch(() => {});
-};
+const snapshotPublisher = createSnapshotPublisher(getBus, TOPICS.state);
 const loadLocal = code => { try { return JSON.parse(localStorage.getItem(LS + code)); } catch { return null; } };
 function saveLocal(r) {
   try { localStorage.setItem(LS + r.code, JSON.stringify(r)); bc?.postMessage({ code: r.code }); } catch {}
-  publish(r);
+  snapshotPublisher.publish(r);
   scheduleRoomTimers(r);
 }
 
@@ -456,7 +453,7 @@ function connect(code) {
   if (local?.hostToken === TOKEN && b) {
     (async () => {
       if (!local.cloudKeys) { await ensureCloudKeys(local); saveLocal(local); }
-      publish(local);
+      snapshotPublisher.publish(local);
     })().catch(() => {});
     unsubs.push(b.subscribe(TOPICS.cmd(code), async pkt => {
       const r = loadLocal(code);

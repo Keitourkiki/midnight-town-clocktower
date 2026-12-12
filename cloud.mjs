@@ -308,6 +308,49 @@ const padTo = (s, n) => s + ' '.repeat(Math.max(0, n - byteLen(s)));
 const logEntry = l => ({ ...publicLogFields(l), at: l.at ?? null });
 const isPublicLog = l => l.kind !== 'private' && l.kind !== 'whisper';
 
+// 同一房间只加密一帧，积压时只保留最新的完整状态。不同房间互不等待。
+export function createSnapshotPublisher(getBus, stateTopic) {
+  const active = new Map();
+
+  async function drain(code, slot) {
+    while (slot.next && active.get(code) === slot) {
+      const { bus, copy } = slot.next;
+      slot.next = null;
+      try {
+        const snap = await createCloudSnapshot(copy);
+        // 房间可能在加密期间被回收，甚至已用同一房间号重新建房。
+        if (active.get(code) === slot) bus.publish(stateTopic(code), snap, true);
+      } catch {
+        // 单帧失败不阻塞下一帧，也不影响本地对局。
+      }
+    }
+    if (active.get(code) === slot) active.delete(code);
+  }
+
+  function publish(room) {
+    if (!room.cloudKeys) return;
+    const bus = getBus();
+    if (!bus) return;
+    const { code } = room;
+    // 在首次 await 之前固定整帧，避免逐座加密期间混入下一次广播的字段。
+    const next = { bus, copy: structuredClone(room) };
+    const current = active.get(code);
+    if (current) {
+      current.next = next;
+      return current.done;
+    }
+    const slot = { next };
+    active.set(code, slot);
+    slot.done = drain(code, slot);
+    return slot.done;
+  }
+
+  function evict(code) {
+    active.delete(code);
+  }
+  return { publish, evict };
+}
+
 export async function createCloudSnapshot(room) {
   const keys = room.cloudKeys;
   if (!keys?.sign?.priv) throw new Error('房间缺少云同步密钥（请先调用 ensureCloudKeys 并保存房间）');
@@ -754,6 +797,11 @@ export class MqttRoomBus {
     };
   }
 
+  forgetTopic(topic) {
+    this.retainedTopics.delete(topic);
+    this.retainedCache.delete(topic);
+  }
+
   publish(topic, obj, retain = false) {
     const str = JSON.stringify(obj);
     if (retain) {
@@ -761,7 +809,8 @@ export class MqttRoomBus {
       this.retainedTopics.add(topic);
     }
     const pkt = mqttPubPacket(topic, str, retain);
-    if (!this.publishRaw(pkt)) {
+    // retain 主题重连时已按 retainedCache 重发最新帧，不能再从离线队列补发旧帧。
+    if (!this.publishRaw(pkt) && !retain) {
       this.outbox.push({ pkt });
       if (this.outbox.length > 50) this.outbox.shift();
     }

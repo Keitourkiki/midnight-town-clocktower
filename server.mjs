@@ -13,7 +13,7 @@ import {
 } from './engine.mjs';
 import { clockNow } from './core.mjs';
 import { analyzeRoom } from './storyteller.mjs';
-import { createCloudSnapshot, MqttRoomBus, ensureCloudKeys, openCommand, cloudTopics, signCloudPayload, keyFingerprint } from './cloud.mjs';
+import { createSnapshotPublisher, MqttRoomBus, ensureCloudKeys, openCommand, cloudTopics, signCloudPayload, keyFingerprint } from './cloud.mjs';
 import { LlmClient, LLM_PRESETS, llmConfigFromEnv, publicLlmInfo, buildDecisionMessages, parseDecision, buildNarrationMessages, buildSummaryMessages, buildLlmTaskMessages, parseLlmTask } from './llm.mjs';
 import { readRecordLines, joinRecords, summarizeGames } from './records.mjs';
 
@@ -174,6 +174,7 @@ export async function createAppServer(options = {}) {
   const anonId = id => (id ? crypto.createHmac('sha256', secret).update(String(id)).digest('base64url').slice(0, 16) : null);
 
   const rooms = new Map();
+  const creatingRooms = new Set();
   const sseClients = new Map();
   const cmdSubs = new Set();
   const seenCmds = new Set();
@@ -201,7 +202,12 @@ export async function createAppServer(options = {}) {
     saveTimer = null;
     try {
       const cutoff = clockNow() - 864e5;
-      for (const [k, r] of rooms) if ((r.updatedAt || 0) < cutoff) rooms.delete(k);
+      for (const [k, r] of rooms) {
+        if ((r.updatedAt || 0) >= cutoff) continue;
+        rooms.delete(k);
+        snapshots.evict(k);
+        bus?.forgetTopic(topics.state(k));
+      }
       writeAtomic(ROOMS_FILE, JSON.stringify(Object.fromEntries(rooms)));
       writeAtomic(PROFILES_FILE, JSON.stringify(profiles));
       if (llm) writeAtomic(USAGE_FILE, JSON.stringify(usage));
@@ -235,8 +241,9 @@ export async function createAppServer(options = {}) {
     if (!online) return;
     log(`  ☁ 跨网云同步已连接 (${url})`);
     announceKeys();
-    rooms.forEach(publish);
+    rooms.forEach(snapshots.publish);
   }, { urls: options.mqttUrls }) : null;
+  const snapshots = createSnapshotPublisher(() => bus, topics.state);
   if (bus) {
     const had = Boolean(serverKeys.cloudKeys);
     await ensureCloudKeys(serverKeys);
@@ -254,14 +261,10 @@ export async function createAppServer(options = {}) {
       .then(body => bus.publish(topics.serverKeys, body, true))
       .catch(e => log('  ⚠ 公布服务端公钥失败：', e.message));
   }
-  const publish = r => {
-    if (!bus || !r.cloudKeys) return;
-    createCloudSnapshot(r).then(s => bus.publish(topics.state(r.code), s, true)).catch(() => {});
-  };
 
   function broadcast(room) {
     persist();
-    publish(room);
+    snapshots.publish(room);
     for (const c of sseClients.get(room.code) || []) {
       try { c.res.write(`data: ${JSON.stringify(sanitizeRoomForViewer(room, c.token))}\n\n`); } catch { sseClients.get(room.code).delete(c); }
     }
@@ -300,6 +303,25 @@ export async function createAppServer(options = {}) {
     ensureRoomFields(room);
     room.nightMinMs = nightMinMs;
     refreshLlm(room);
+  }
+
+  // HTTP 与云桥共用同一份占位。生成密钥会让出执行权，期间房间号和名额都已占用。
+  const codeTaken = code => rooms.has(code) || creatingRooms.has(code);
+  async function createNewRoom(custom, params, token) {
+    if (custom.length >= 2 && codeTaken(custom)) return { status: 409, error: `房间号 ${custom} 已被占用` };
+    if (rooms.size + creatingRooms.size >= cfg.maxRooms) return { status: 503, error: '服务器房间已满，请稍后再试' };
+    let code = custom;
+    if (code.length < 2) {
+      do { code = randomCode(6); } while (codeTaken(code));
+    }
+    creatingRooms.add(code);
+    try {
+      const room = createRoomState({ code, hostName: params.name, hostToken: token, fillBots: params.fillBots !== false, seatCount: params.seatCount, allowPresets: cfg.enablePresets });
+      await addRoom(room);
+      return { room };
+    } finally {
+      creatingRooms.delete(code);
+    }
   }
 
   async function addRoom(room) {
@@ -519,9 +541,9 @@ export async function createAppServer(options = {}) {
       if (cmd.action !== 'create') return;
       if (!limitCloudCreate('global')) return;
       const c = String(cmd.code || '').toUpperCase().replace(/[^A-Z0-9_-]/g, '').slice(0, 10);
-      if (c.length < 2 || rooms.has(c) || rooms.size >= cfg.maxRooms) return;
-      const room = createRoomState({ code: c, hostName: cmd.name, hostToken: token, fillBots: cmd.fillBots !== false, seatCount: cmd.seatCount, allowPresets: cfg.enablePresets });
-      await addRoom(room);
+      if (c.length < 2) return;
+      const { room } = await createNewRoom(c, cmd, token);
+      if (!room) return;
       if (cmd.profileId) try { runAction(room, 'join', { name: cmd.name, profileId: cmd.profileId }, token); } catch {}
       return;
     }
@@ -529,8 +551,6 @@ export async function createAppServer(options = {}) {
     if (!room || cmd.action === 'create' || String(cmd.code || code).toUpperCase() !== code) return;
     try { runAction(room, cmd.action, cmd, token); } catch {}
   }
-
-  if (bus) bus.subscribe(topics.lobby, pkt => onCloudPacket(pkt));
 
   // 恢复已终局房间的记账状态。旧版存档没有 recordWritten / recordKept：房间是在终局记账之后才落盘的，
   // 所以一律当作已经处理过，再按记录目录里有没有这一局判断是否收问卷。
@@ -550,6 +570,8 @@ export async function createAppServer(options = {}) {
     restoreRecordFlags(r);
     await addRoom(r).catch(e => log(`  ⚠ 恢复房间失败：${e.message}`));
   }
+  // 恢复完成后才接收新建房请求，避免抢占尚未载入的房间号。
+  if (bus) bus.subscribe(topics.lobby, pkt => onCloudPacket(pkt));
 
   // ── HTTP ──
   // 限流按"令牌 + IP"计：同一校园网/NAT 后面的多名玩家互不影响；再加一个宽松的单 IP 总上限。
@@ -639,13 +661,9 @@ export async function createAppServer(options = {}) {
         const b = await readBody(req);
         const pt = token || String(b.playerToken || '').slice(0, 64) || secureCode(16);
         if (!limitCreateIp(ip) || !limitCreate(`${ip}|${pt}`)) return json(res, 429, { ok: false, error: '创建房间过于频繁，请稍后再试' });
-        if (rooms.size >= cfg.maxRooms) return json(res, 503, { ok: false, error: '服务器房间已满，请稍后再试' });
         const custom = String(b.customCode || '').trim().toUpperCase().replace(/[^A-Z0-9_-]/g, '').slice(0, 10);
-        if (custom.length >= 2 && rooms.has(custom)) return json(res, 409, { ok: false, error: `房间号 ${custom} 已被占用` });
-        let code = custom.length >= 2 ? custom : randomCode(6);
-        if (!custom) while (rooms.has(code)) code = randomCode(6);
-        const room = createRoomState({ code, hostName: b.name, hostToken: pt, fillBots: b.fillBots !== false, seatCount: b.seatCount, allowPresets: cfg.enablePresets });
-        await addRoom(room);
+        const { room, status, error } = await createNewRoom(custom, b, pt);
+        if (!room) return json(res, status, { ok: false, error });
         if (b.profileId) runAction(room, 'join', { name: b.name, profileId: b.profileId }, pt);
         return json(res, 200, { ok: true, room: sanitizeRoomForViewer(room, pt) });
       }
@@ -729,6 +747,7 @@ export async function createAppServer(options = {}) {
     config: cfg,
     async close() {
       flush();
+      for (const code of rooms.keys()) snapshots.evict(code);
       bus?.close();
       for (const x of dawnTimers.values()) clearTimeout(x.t);
       dawnTimers.clear();

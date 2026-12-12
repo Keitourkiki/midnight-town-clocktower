@@ -5,13 +5,98 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { createAppServer } from '../server.mjs';
+import { createRoomState } from '../engine.mjs';
 import {
   MqttRoomBus, sealCommand, openCommand, decodeCloudSnapshotForViewer, cloudTopics, ensureCloudKeys,
-  verifyPinnedSnapshot, verifyServerKeys, signCloudPayload, sealCommandForSnapshot
+  verifyPinnedSnapshot, verifyServerKeys, signCloudPayload, sealCommandForSnapshot, createSnapshotPublisher
 } from '../cloud.mjs';
 import { miniBroker } from '../scripts/lib/mini-broker.mjs';
 
 const sleep = ms => new Promise(r => setTimeout(r, ms));
+
+test('云发布器：入夜与天亮各自完整，连续广播合并为首帧和最新帧', async () => {
+  const room = createRoomState({ code: 'DAWN', hostToken: 'p_snapshot_host', hostName: '房主' });
+  await ensureCloudKeys(room);
+  const frames = [];
+  const bus = { publish: (topic, snap, retain) => frames.push({ topic, snap, retain }) };
+  const topics = cloudTopics('testframes');
+  const { publish } = createSnapshotPublisher(() => bus, topics.state);
+  room.phase = 'night';
+  room.night = { aliveAtStart: room.seats.map(() => true) };
+  const done = publish(room);
+  room.seats[1].alive = false;
+  publish(room);
+  room.night = null;
+  room.phase = 'day';
+  publish(room);
+  room.seats[1].alive = true; // 后续修改也不能影响排队中的天亮帧。
+  await done;
+  assert.deepEqual(frames.map(({ snap }) => [snap.phase, snap.resolving, snap.seats[1].alive]), [
+    ['night', true, true], ['day', false, false]
+  ]);
+  const pin = await verifyPinnedSnapshot(frames[0].snap);
+  assert.ok(pin);
+  for (const { topic, snap, retain } of frames) {
+    assert.equal(topic, topics.state(room.code));
+    assert.equal(retain, true);
+    assert.equal(await verifyPinnedSnapshot(snap, pin), pin);
+  }
+});
+
+test('云发布器：回收后丢弃在途帧和待发帧，同号新房及其他房间照常发布', async () => {
+  const room = createRoomState({ code: 'OLD', hostToken: 'p_snapshot_host', hostName: '房主' });
+  await ensureCloudKeys(room);
+  const frames = [];
+  const bus = { publish: (topic, snap) => frames.push([topic, snap.day]) };
+  const { publish, evict } = createSnapshotPublisher(() => bus, code => code);
+  room.day = 1;
+  const old = publish(room);
+  publish(room);
+  const other = publish({ ...room, code: 'OTHER' });
+  evict(room.code);
+  room.day = 2;
+  await Promise.all([old, other, publish(room)]);
+  assert.deepEqual(frames.sort(), [['OLD', 2], ['OTHER', 1]]);
+});
+
+test('云发布器：加密失败不阻塞后续帧，离线时保留帧不重复入队', async t => {
+  const room = createRoomState({ code: 'QUEUE', hostToken: 'p_snapshot_host', hostName: '房主' });
+  await ensureCloudKeys(room);
+  t.mock.method(MqttRoomBus.prototype, 'connectOne', () => {});
+  const bus = new MqttRoomBus(null);
+  try {
+    const { publish } = createSnapshotPublisher(() => bus, code => code);
+    publish({ ...room, cloudKeys: {} });
+    await publish(room);
+    assert.equal(bus.retainedCache.get(room.code).phase, room.phase);
+    assert.equal(bus.outbox.length, 0);
+    bus.publish('cmd', {});
+    assert.equal(bus.outbox.length, 1);
+    bus.forgetTopic(room.code);
+    assert.ok(!bus.retainedCache.has(room.code) && !bus.retainedTopics.has(room.code));
+  } finally {
+    bus.close();
+  }
+});
+
+test('云桥建房：同号只成功一次，剩余名额只能分配给一个房间', { skip: typeof WebSocket === 'undefined' }, async () => {
+  const broker = await miniBroker();
+  const dataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'mt-create-'));
+  const app = await createAppServer({ port: 0, host: '127.0.0.1', dataDir, maxRooms: 2, cloudBridge: true, cloudNamespace: 'testcreate', mqttUrls: [broker.url], quiet: true, llm: { enabled: false } });
+  try {
+    const create = async customCode => (await fetch(`http://127.0.0.1:${app.port}/api/rooms`, {
+      method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ customCode, name: '房主' })
+    })).status;
+    assert.deepEqual((await Promise.all([create('ROOM1'), create('room1')])).sort(), [200, 409]);
+    assert.deepEqual((await Promise.all([create('ROOM2'), create('ROOM3')])).sort(), [200, 503]);
+    assert.equal(app.rooms.size, 2);
+  } finally {
+    await app.close();
+    await broker.close();
+    fs.rmSync(dataDir, { recursive: true, force: true });
+  }
+});
+
 const pubOnly = jwk => ({ kty: jwk.kty, crv: jwk.crv, x: jwk.x, y: jwk.y });
 const waitFor = async (fn, ms = 6000) => {
   const t0 = Date.now();

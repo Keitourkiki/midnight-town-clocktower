@@ -3,7 +3,7 @@
 <html lang="zh-CN">
 <head>
   <meta charset="utf-8">
-  <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'sha256-Yv6nqMTroPbuuG7uEV+TboD3BowChrpiDiJKIDk09g0='; style-src 'self' 'unsafe-inline'; img-src 'self' data:; connect-src 'self' http://localhost:3000 http://127.0.0.1:* ws://127.0.0.1:* wss://broker-cn.emqx.io:8084 wss://broker.emqx.io:8084; base-uri 'none'">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'sha256-SxGZA7/YRzF3R4Nkej07drDsCxnjFGr/r9JLqChSUzk='; style-src 'self' 'unsafe-inline'; img-src 'self' data:; connect-src 'self' http://localhost:3000 http://127.0.0.1:* ws://127.0.0.1:* wss://broker-cn.emqx.io:8084 wss://broker.emqx.io:8084; base-uri 'none'">
   <meta name="viewport" content="width=device-width,initial-scale=1">
   <meta name="theme-color" content="#121316">
   <title>午夜镇 · 血染钟楼（多人联机版）</title>
@@ -6802,8 +6802,8 @@ function snvViewerExtras(room, i) {
 // ── editions/snv/knowledge.mjs ──
 // 梦殒春宵的开局知识：每个角色在场时对善良胜率的影响（对数几率，正 = 偏善良）与各人数的胜率偏置。
 // SNV_ROLE_PRIOR 是按社区经验给的先验（信息强的镇民、舞蛇人偏善良；镜像双子、涡流、诺-达鲺偏邪恶）；
-// SNV_ROLE_STRENGTH / SNV_SETUP_BIAS 用两个独立种子（snvv3a/snvv3b）的 4399 局纯随机自对局合并后向先验收缩拟合（λ=10，λ 本身也按交叉验证选择）。
-// 人数分段在两批数据上都没有改善交叉验证（第二批 Brier 0.2216 → 0.2218），所以先只采纳全局强度；分段结构保留给真实对局或更大的新种子样本。
+// 在修正胜负标签后的 8797 局纯随机自对局上拟合（种子 m17train，λ=20）。
+// 按整局分组的五折交叉验证 Brier 分别为全局 0.235940、分段 0.236060、缩放 0.235913，采用按人数段缩放。
 // 模拟玩家不会伪装、不会利用心上人或理发师之类的角色，真实对局积累后应再用 calibrate --records --edition snv 校准（见 docs/社区经验与真实数据.md）。
 
 const SNV_ROLE_PRIOR = {
@@ -6814,8 +6814,8 @@ const SNV_ROLE_PRIOR = {
   fanggu: 0.1, vigormortis: 0, nodashii: -0.15, vortox: -0.2
 };
 
-// 全局开局强度（两份独立种子的 4399 局纯随机自对局合并校准，λ=10，单位：善良胜率的对数几率；和 TB 的角色强度不同）。λ 由交叉验证选出，过强的收缩会把恶魔差异抹平。它仍是各分段缺失时的回退值。
-const SNV_ROLE_STRENGTH = { clockmaker: 0.21, dreamer: 0.37, snakecharmer: -0.27, mathematician: -0.02, flowergirl: 0.41, towncrier: -0.06, oracle: 0.04, savant: 0.06, seamstress: 0.03, philosopher: 0.17, artist: 0.13, juggler: 0.08, sage: 0.27, mutant: -0.11, sweetheart: 0.06, barber: -0.15, klutz: -0.26, eviltwin: 0.23, witch: -0.35, cerenovus: -0.36, pithag: -0.37, fanggu: 0.01, vigormortis: 0.22, nodashii: -0.02, vortox: -0.46 };
+// 全局强度与人数偏置共同决定开局胜率。没有分段系数时使用全局强度。
+const SNV_ROLE_STRENGTH = { clockmaker: 0.35, dreamer: 0.25, snakecharmer: -0.18, mathematician: 0.17, flowergirl: 0.34, towncrier: 0.05, oracle: 0.1, savant: 0.07, seamstress: 0, philosopher: 0.07, artist: 0.07, juggler: 0.03, sage: 0.23, mutant: -0.2, sweetheart: -0.05, barber: -0.11, klutz: -0.24, eviltwin: -0.72, witch: -0.08, cerenovus: -0.05, pithag: 0.01, fanggu: 0.14, vigormortis: 0.12, nodashii: -0.02, vortox: -0.49 };
 
 /** 配板强度的人数分段：角色信息密度、外来者代价与恶魔骚扰能力都随人数变化。 */
 const SNV_SETUP_GROUPS = [['small', 5, 7], ['mid', 8, 11], ['big', 12, 15]];
@@ -6827,6 +6827,9 @@ const SNV_ROLE_STRENGTH_BY_SIZE = {
   mid: {},
   big: {}
 };
+
+/** 人数段对角色强度总和的缩放，偏置单独拟合。 */
+const SNV_SETUP_SCALE = { small: 0.93, mid: 1.17, big: 1.01 };
 
 /** 恶魔出场权重只影响候选顺序与多样性抽取；恶魔角色本身的强度仍在 SNV_ROLE_STRENGTH 中参与胜率估算。 */
 const SNV_DEMON_WEIGHT = { fanggu: 1, vigormortis: 1, nodashii: 1, vortox: 1 };
@@ -6847,7 +6850,7 @@ const SNV_ROLE_ACTIVITY = {
 };
 
 /** 各人数的胜率偏置（对数几率）。 */
-const SNV_SETUP_BIAS = { 5: -0.11, 6: 0.17, 7: 0.12, 8: 0.12, 9: 0.46, 10: 0.26, 11: 0.59, 12: 0.52, 13: 0.58, 14: 0.59, 15: 0.74 };
+const SNV_SETUP_BIAS = { 5: -0.16, 6: -0.14, 7: -0.16, 8: -0.37, 9: 0.11, 10: -0.53, 11: -0.18, 12: -0.15, 13: -0.39, 14: -0.55, 15: -0.32 };
 
 // ── editions/snv/setup.mjs ──
 // 梦殒春宵的开局：配板（方古 +1 外来者、亡骨魔 −1 外来者）、镜像双子的对立双子、三个伪装身份，以及按风格选板。
@@ -6906,7 +6909,7 @@ function snvSampleBag(N, rand, demon = pickSnvDemon(N, rand)) {
 const snvRoleStrength = (role, n) => SNV_ROLE_STRENGTH_BY_SIZE[snvSetupGroupOf(n)]?.[role] ?? SNV_ROLE_STRENGTH[role] ?? 0;
 
 /** 开局强度（对数几率，正 = 偏善良）与估计的善良胜率。 */
-const snvSetupScore = roles => roles.reduce((a, r) => a + snvRoleStrength(r, roles.length), 0);
+const snvSetupScore = roles => SNV_SETUP_SCALE[snvSetupGroupOf(roles.length)] * roles.reduce((a, r) => a + snvRoleStrength(r, roles.length), 0);
 const snvSetupChance = roles => logistic((SNV_SETUP_BIAS[roles.length] ?? 0) + snvSetupScore(roles));
 
 // 同人数随机配板强度的均值与标准差：用固定种子的内部随机数抽 600 个角色袋，不消耗引擎的随机流。
@@ -7097,13 +7100,13 @@ const SNV_WIN_SIGN = {
 /** 持续产出信息的能力（存活时每晚或每天都有新信息）。 */
 const SNV_ONGOING_INFO = new Set(['dreamer', 'mathematician', 'flowergirl', 'towncrier', 'oracle', 'savant', 'snakecharmer', 'juggler']);
 
-// 由 `node scripts/calibrate.mjs --edition snv --sim 8800 --seed snvp4r3 --modes random` 拟合（分组 λ=2；按整局分组的 5 折交叉验证 Brier 0.2032 → 0.2025）。只用纯随机风格的局：
-// 有目标的局里说书人之后还会持续纠偏，混在一起拟合时纠偏的效果会被记到配板特征上（v3 的系数在 13 人平衡局第一天把善良低估约 16 个百分点）。
-// 独立种子 snvp4r4（4400 局）复验：当前 0.2112、重拟合 0.2098，差值 95% 区间 −0.0081 ~ +0.0026，没有证据表明需要再改，保留这组系数。
+// 修正胜负标签后先以 m17train 选择分组 λ=2，再更新开局强度。setupLogit 和 setupZ 随之改变，
+// 在另一批纯随机自对局上重新估计实时系数（m17state，4398 局）。按整局分组的五折交叉验证
+// Brier 从 0.2222 降至 0.2052，差值的 95% 区间为 −0.02141 至 −0.01255。
 const SNV_WIN_COEF = {
-  small: [0.14, 1.95, 0.57, 0.11, 0.11, 1.18, 0.32, -0.16, -0.01, 0.63, -0.69, -0.02, -0.07, 0.49, 0.19, -0.03, 0.07, -0.13, -0.01, -0.22, 0.06, 0.78, -0.01, -0.23, 0.11, -0.13, 0.07, -0.26, 0.43],
-  mid: [0.33, 2.64, -0.05, -0.25, 0.02, 0.6, 0.74, -0.33, -1.08, -0.37, -0.46, -0.31, -0.04, 0.19, 0.31, 0.03, 0.32, 0.09, 0.28, 0.36, 0.24, -0.4, 0.04, 0.22, 0.11, -0.31, 0.17, -0.42, 1.17],
-  big: [-0.07, 2.35, -0.18, 0.13, 0.08, -0.29, 0.11, -0.17, -0.45, -0.23, -0.11, -0.54, 0.01, 0.06, 0.03, -0.31, -0.01, -0.01, -0.03, 0.16, 0.46, 0.08, -0.01, -0.08, 0.32, -0.36, 0.05, -0.41, 1.29]
+  small: [-0.25, 1.67, 0.43, 0.23, -0.02, 1.12, 0.39, -0.4, -0.42, 0.43, -0.46, -0.04, -0.04, 0.48, -0.39, -0.04, 0.21, 0.15, 0, -0.08, -0.2, 0.46, 0.18, -0.26, -0.26, -0.42, -0.05, -0.13, 0.56],
+  mid: [0.02, 1.79, -0.05, 0.07, 0.11, 0.88, 0.4, -0.1, -0.71, -0.16, -0.35, -0.29, -0.07, 0.13, 0.08, 0.27, 0.34, 0.1, 0.19, 0.45, -0.82, -0.08, -0.04, -0.15, 0.51, -0.46, 0.17, -0.23, 1.07],
+  big: [-0.58, 2.05, -0.15, 0.19, 0.05, 0.34, 0.02, -0.12, -0.21, -0.07, 0.01, -0.53, 0.01, -0.07, -0.01, -0.27, 0.25, 0.07, -0.11, 0.19, -0.66, 0.17, 0.04, -0.16, 0.37, -0.48, 0.15, -0.9, 1.21]
 };
 
 const SNV_WIN_GROUPS = [['small', 5, 6], ['mid', 7, 9], ['big', 10, 15]];

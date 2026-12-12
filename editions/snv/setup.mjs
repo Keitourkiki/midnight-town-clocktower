@@ -12,7 +12,7 @@ import { pick, setupRand, shuffle } from '../../core/random.mjs';
 import { getBaseSetup } from '../../rules/setup-counts.mjs';
 import { roleAlign, roleName, roleTeam } from '../../rules/registry.mjs';
 import { addReminder, clearReminders } from '../../rules/reminders.mjs';
-import { SNV_ROLE_STRENGTH, SNV_ROLE_STRENGTH_BY_SIZE, SNV_SETUP_BIAS, SNV_DEMON_WEIGHT, SNV_DEMON_VARIETY_RATE, SNV_ROLE_ACTIVITY, snvSetupGroupOf } from './knowledge.mjs';
+import { SNV_ROLE_STRENGTH, SNV_ROLE_STRENGTH_BY_SIZE, SNV_SETUP_BIAS, SNV_SETUP_SCALE, SNV_DEMON_WEIGHT, SNV_DEMON_VARIETY_RATE, SNV_ROLE_ACTIVITY, snvSetupGroupOf } from './knowledge.mjs';
 import { SNV_GROUPS, SNV_OUTSIDER_MOD } from './roles.mjs';
 
 /** 某个恶魔下的标准配比。 */
@@ -63,7 +63,7 @@ function snvSampleBag(N, rand, demon = pickSnvDemon(N, rand)) {
 export const snvRoleStrength = (role, n) => SNV_ROLE_STRENGTH_BY_SIZE[snvSetupGroupOf(n)]?.[role] ?? SNV_ROLE_STRENGTH[role] ?? 0;
 
 /** 开局强度（对数几率，正 = 偏善良）与估计的善良胜率。 */
-export const snvSetupScore = roles => roles.reduce((a, r) => a + snvRoleStrength(r, roles.length), 0);
+export const snvSetupScore = roles => SNV_SETUP_SCALE[snvSetupGroupOf(roles.length)] * roles.reduce((a, r) => a + snvRoleStrength(r, roles.length), 0);
 export const snvSetupChance = roles => logistic((SNV_SETUP_BIAS[roles.length] ?? 0) + snvSetupScore(roles));
 
 // 同人数随机配板强度的均值与标准差：用固定种子的内部随机数抽 600 个角色袋，不消耗引擎的随机流。

@@ -3,8 +3,8 @@ import assert from 'node:assert/strict';
 import { createRoomState, applyAction, buildGameRecord } from '../engine.mjs';
 import { gameTarget, rankCandidates } from '../ai/policy.mjs';
 import { evilKnows, playGame, seedGame, unseedGame } from '../scripts/simulate.mjs';
-import { snvAssignRoles, snvRoleStrength } from '../editions/snv/setup.mjs';
-import { SNV_ROLE_STRENGTH, SNV_ROLE_STRENGTH_BY_SIZE, SNV_ROLE_ACTIVITY } from '../editions/snv/knowledge.mjs';
+import { snvAssignRoles, snvRoleStrength, snvSetupScore, snvSetupChance } from '../editions/snv/setup.mjs';
+import { SNV_ROLE_STRENGTH, SNV_ROLE_STRENGTH_BY_SIZE, SNV_ROLE_ACTIVITY, SNV_SETUP_BIAS } from '../editions/snv/knowledge.mjs';
 import { SNV_WIN_FEATURES } from '../editions/snv/winmodel.mjs';
 
 const tok = i => `p_v3test${String(i).padStart(3, '0')}`;
@@ -24,6 +24,16 @@ test('模拟玩家遵守小局邪恶互不认识：5–6 人局不按真实阵�
   assert.equal(evilKnows({ seats: seats.slice(0, 6) }, 0, 1), false, '6 人局恶魔不知道爪牙');
   assert.equal(evilKnows({ seats }, 0, 1), true, '7 人局恶魔认识爪牙');
   assert.equal(evilKnows({ seats: seats.slice(0, 5) }, 0, 0), true, '任何人数都知道自己是邪恶');
+});
+
+test('SNV 开局缩放只作用于角色强度总和，人数偏置单独相加', () => {
+  for (const [n, scale] of [[5, 0.93], [7, 0.93], [8, 1.17], [11, 1.17], [12, 1.01], [15, 1.01]]) {
+    const roles = Object.keys(SNV_ROLE_STRENGTH).slice(0, n);
+    const score = roles.reduce((s, role) => s + snvRoleStrength(role, n), 0) * scale;
+    assert.ok(Math.abs(snvSetupScore(roles) - score) < 1e-10, `${n} 人强度`);
+    const p = 1 / (1 + Math.exp(-(SNV_SETUP_BIAS[n] + score)));
+    assert.ok(Math.abs(snvSetupChance(roles) - p) < 1e-10, `${n} 人胜率`);
+  }
 });
 
 test('SNV 配板强度按人数分段读取，缺项回退到全局校准值', () => {

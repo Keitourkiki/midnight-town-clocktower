@@ -1,7 +1,7 @@
 // 梦殒春宵的开局知识：每个角色在场时对善良胜率的影响（对数几率，正 = 偏善良）与各人数的胜率偏置。
 // SNV_ROLE_PRIOR 是按社区经验给的先验（信息强的镇民、舞蛇人偏善良；镜像双子、涡流、诺-达鲺偏邪恶）；
-// SNV_ROLE_STRENGTH / SNV_SETUP_BIAS 用两个独立种子（snvv3a/snvv3b）的 4399 局纯随机自对局合并后向先验收缩拟合（λ=10，λ 本身也按交叉验证选择）。
-// 人数分段在两批数据上都没有改善交叉验证（第二批 Brier 0.2216 → 0.2218），所以先只采纳全局强度；分段结构保留给真实对局或更大的新种子样本。
+// 在修正胜负标签后的 8797 局纯随机自对局上拟合（种子 m17train，λ=20）。
+// 按整局分组的五折交叉验证 Brier 分别为全局 0.235940、分段 0.236060、缩放 0.235913，采用按人数段缩放。
 // 模拟玩家不会伪装、不会利用心上人或理发师之类的角色，真实对局积累后应再用 calibrate --records --edition snv 校准（见 docs/社区经验与真实数据.md）。
 
 export const SNV_ROLE_PRIOR = {
@@ -12,8 +12,8 @@ export const SNV_ROLE_PRIOR = {
   fanggu: 0.1, vigormortis: 0, nodashii: -0.15, vortox: -0.2
 };
 
-// 全局开局强度（两份独立种子的 4399 局纯随机自对局合并校准，λ=10，单位：善良胜率的对数几率；和 TB 的角色强度不同）。λ 由交叉验证选出，过强的收缩会把恶魔差异抹平。它仍是各分段缺失时的回退值。
-export const SNV_ROLE_STRENGTH = { clockmaker: 0.21, dreamer: 0.37, snakecharmer: -0.27, mathematician: -0.02, flowergirl: 0.41, towncrier: -0.06, oracle: 0.04, savant: 0.06, seamstress: 0.03, philosopher: 0.17, artist: 0.13, juggler: 0.08, sage: 0.27, mutant: -0.11, sweetheart: 0.06, barber: -0.15, klutz: -0.26, eviltwin: 0.23, witch: -0.35, cerenovus: -0.36, pithag: -0.37, fanggu: 0.01, vigormortis: 0.22, nodashii: -0.02, vortox: -0.46 };
+// 全局强度与人数偏置共同决定开局胜率。没有分段系数时使用全局强度。
+export const SNV_ROLE_STRENGTH = { clockmaker: 0.35, dreamer: 0.25, snakecharmer: -0.18, mathematician: 0.17, flowergirl: 0.34, towncrier: 0.05, oracle: 0.1, savant: 0.07, seamstress: 0, philosopher: 0.07, artist: 0.07, juggler: 0.03, sage: 0.23, mutant: -0.2, sweetheart: -0.05, barber: -0.11, klutz: -0.24, eviltwin: -0.72, witch: -0.08, cerenovus: -0.05, pithag: 0.01, fanggu: 0.14, vigormortis: 0.12, nodashii: -0.02, vortox: -0.49 };
 
 /** 配板强度的人数分段：角色信息密度、外来者代价与恶魔骚扰能力都随人数变化。 */
 export const SNV_SETUP_GROUPS = [['small', 5, 7], ['mid', 8, 11], ['big', 12, 15]];
@@ -25,6 +25,9 @@ export const SNV_ROLE_STRENGTH_BY_SIZE = {
   mid: {},
   big: {}
 };
+
+/** 人数段对角色强度总和的缩放，偏置单独拟合。 */
+export const SNV_SETUP_SCALE = { small: 0.93, mid: 1.17, big: 1.01 };
 
 /** 恶魔出场权重只影响候选顺序与多样性抽取；恶魔角色本身的强度仍在 SNV_ROLE_STRENGTH 中参与胜率估算。 */
 export const SNV_DEMON_WEIGHT = { fanggu: 1, vigormortis: 1, nodashii: 1, vortox: 1 };
@@ -45,4 +48,4 @@ export const SNV_ROLE_ACTIVITY = {
 };
 
 /** 各人数的胜率偏置（对数几率）。 */
-export const SNV_SETUP_BIAS = { 5: -0.11, 6: 0.17, 7: 0.12, 8: 0.12, 9: 0.46, 10: 0.26, 11: 0.59, 12: 0.52, 13: 0.58, 14: 0.59, 15: 0.74 };
+export const SNV_SETUP_BIAS = { 5: -0.16, 6: -0.14, 7: -0.16, 8: -0.37, 9: 0.11, 10: -0.53, 11: -0.18, 12: -0.15, 13: -0.39, 14: -0.55, 15: -0.32 };

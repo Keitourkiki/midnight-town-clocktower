@@ -82,6 +82,9 @@ export function abnormalSinceDawn(room, exclude = -1) {
   return seats.size;
 }
 
+/** 大模型翻译失败只限制本局该座位的后续自由提问，真人判断和结构化问题不受影响。 */
+export const snvArtistTranslationLimited = seat => (seat.artistFreeFails || 0) >= 3;
+
 /** 每局一次的能力是否已经用过。 */
 export const abilityUsed = (room, seat, role) => reminders(room).some(r => r.key === 'used' && r.seat === seat && r.role === role);
 export const markUsed = (room, seat, role) => addReminder(room, { key: 'used', seat, role, while: 'always' });

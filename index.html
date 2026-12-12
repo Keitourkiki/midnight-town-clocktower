@@ -3,7 +3,7 @@
 <html lang="zh-CN">
 <head>
   <meta charset="utf-8">
-  <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'sha256-TUpzFW548s4eYUQpoDv+Vj8Jz5iyxb9hnMdKromkMuM='; style-src 'self' 'unsafe-inline'; img-src 'self' data:; connect-src 'self' http://localhost:3000 http://127.0.0.1:* ws://127.0.0.1:* wss://broker-cn.emqx.io:8084 wss://broker.emqx.io:8084; base-uri 'none'">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'sha256-JyG95ur2GUSngr5RaLebQyyduYIZqn4T8UMbejmggPw='; style-src 'self' 'unsafe-inline'; img-src 'self' data:; connect-src 'self' http://localhost:3000 http://127.0.0.1:* ws://127.0.0.1:* wss://broker-cn.emqx.io:8084 wss://broker.emqx.io:8084; base-uri 'none'">
   <meta name="viewport" content="width=device-width,initial-scale=1">
   <meta name="theme-color" content="#121316">
   <title>午夜镇 · 血染钟楼（多人联机版）</title>
@@ -3722,7 +3722,7 @@ function startGameState(room, { playerToken, clientHistory }) {
       virginUsed: false, slayerUsed: false, slayerHit: false, nightDone: false, nightTargets: [], dayEndReady: false,
       // 剧本写在座位上的单局状态（哲学家获得的能力、亡骨魔留下的死后能力、夜里选的角色、博学者与杂耍艺人的使用记录）：
       // 同房再开一局、换剧本时不清掉，上一局的能力会盖过新身份、死人还能在夜里行动、白天能力被判为"已经用过"。
-      ability: null, abilityFrom: null, keepsAbility: false, nightChars: [], nightRole: null, savantDay: null, juggle: null
+      ability: null, abilityFrom: null, keepsAbility: false, nightChars: [], nightRole: null, savantDay: null, artistFreeFails: 0, juggle: null
     });
   });
   Object.assign(room, {
@@ -5021,6 +5021,15 @@ function resumeAutoStoryteller(room) {
   resolvePending(room, room.stPending.recommended, null, 'AI');
 }
 
+// 到达白天回复时刻后，无论定时器和顾问回调谁先执行，都只采用此前保存的选择或统计推荐。
+function resolveTimedDecision(room) {
+  const p = room.stPending;
+  const late = p.awaiting === 'advisor';
+  resolvePending(room, p.held?.key ?? p.recommended, null, p.held?.by ?? 'AI', p.held?.note ?? (late ? '大模型超时，采用统计推荐' : null));
+  room.updatedAt = clockNow();
+  return true;
+}
+
 /**
  * 服务端大模型顾问的回调（不经过玩家令牌，只由服务端调用）。
  * awaiting = 'advisor'：代为裁定，只接受 advisorKeys 里的 key，否则退回统计推荐。
@@ -5030,13 +5039,15 @@ function applyAdvisorResult(room, { pendingId, key = null, reason = '', model = 
   ensureRoomFields(room);
   const p = room.stPending;
   if (!p || p.id !== pendingId) return false;
+  if (p.awaiting === 'timer') return false;
+  if (p.awaiting === 'advisor' && p.readyAt != null && clockNow() >= p.readyAt) return resolveTimedDecision(room);
   const valid = key != null && Boolean(findCandidate(p, key));
   if (p.awaiting === 'advisor') {
     const allowed = valid && p.advisorKeys.includes(key);
     const note = allowed ? `大模型（${model}）：${reason}`.slice(0, 160) : `大模型${error ? '不可用' : '建议越界'}，采用统计推荐`;
     p.advice = allowed ? { key, reason, model } : { error: error || '建议不在允许范围内', model };
     const choice = { key: allowed ? key : p.recommended, by: allowed ? 'AI（大模型）' : 'AI', note };
-    if (p.readyAt != null && clockNow() < p.readyAt) {
+    if (p.readyAt != null) {
       // 白天的私下回复：结果先存着，到 readyAt 再发出（runTimers）。
       p.held = choice;
       p.awaiting = 'timer';
@@ -5055,12 +5066,13 @@ const llmTasksOf = room => (Array.isArray(room.llmTasks) ? room.llmTasks : []);
 
 /**
  * 服务端大模型任务的回调（不经过玩家令牌）：result 为解析、校验后的结果，error 为失败原因。
- * 任务已过期或不存在时返回 false；剧本负责在失败时退回模板。
+ * 任务已处理或不存在时返回 false；超时未处理的任务由剧本按失败退回。
  */
 function applyLlmTaskResult(room, { id, result = null, error = '' }) {
   ensureRoomFields(room);
   const task = llmTasksOf(room).find(t => t.id === id);
   if (!task) return false;
+  if (!error && task.deadline != null && clockNow() >= task.deadline) error = '大模型没有在时限内完成';
   room.llmTasks = llmTasksOf(room).filter(t => t !== task);
   editionOf(room).applyLlmTask?.(room, task, error ? null : result, error);
   room.updatedAt = clockNow();
@@ -5385,10 +5397,7 @@ function runTimers(room) {
   // 大模型顾问在回复时刻之前给出的选择存在 p.held；到点还没给出时按统计推荐回复。
   const p = room.stPending;
   if (p?.readyAt != null && (p.awaiting === 'timer' || p.awaiting === 'advisor') && clockNow() >= p.readyAt) {
-    const late = p.awaiting === 'advisor';
-    resolvePending(room, p.held?.key ?? p.recommended, null, p.held?.by ?? 'AI', p.held?.note ?? (late ? '大模型超时，采用统计推荐' : null));
-    room.updatedAt = clockNow();
-    return true;
+    return resolveTimedDecision(room);
   }
   const n = room.night;
   if (!n) return false;
@@ -5550,6 +5559,9 @@ function abnormalSinceDawn(room, exclude = -1) {
   for (const e of room.ledger.slice(start)) if (e.t === 'abnormal' && e.seat !== exclude) seats.add(e.seat);
   return seats.size;
 }
+
+/** 大模型翻译失败只限制本局该座位的后续自由提问，真人判断和结构化问题不受影响。 */
+const snvArtistTranslationLimited = seat => (seat.artistFreeFails || 0) >= 3;
 
 /** 每局一次的能力是否已经用过。 */
 const abilityUsed = (room, seat, role) => reminders(room).some(r => r.key === 'used' && r.seat === seat && r.role === role);
@@ -6465,7 +6477,9 @@ function snvApplyLlmTask(room, task, result, error = '') {
     if (!s.alive || abilityOf(s) !== 'artist' || abilityUsed(room, idx, 'artist')) return;
     const q = !error && result?.statement ? normalizeStatement(room, result.statement) : null;
     if (q) return artistAnswer(room, idx, q, task.text, delayMs, task.readyAt);
-    addLog(room, '🎨 说书人没能把你的问题对应到能用规则判断的是非问题，艺术家的能力没有消耗。请换个说法，或改用结构化提问。', { seat: idx });
+    s.artistFreeFails = (s.artistFreeFails || 0) + 1;
+    const hint = snvArtistTranslationLimited(s) ? '本局自由提问已退回三次，请改用结构化提问。' : '请换个说法，或改用结构化提问。';
+    addLog(room, `🎨 说书人没能把你的问题对应到能用规则判断的是非问题，艺术家的能力没有消耗。${hint}`, { seat: idx });
     return;
   }
   if (task.kind === 'savant') {
@@ -6567,6 +6581,7 @@ function artistAsk(room, idx, { question, text }) {
   if (question && !q) throw new Error('无法识别这个问题，请重新选择');
   const free = !q && String(text || '').trim().slice(0, 200);
   if (!q && !free) throw new Error('请提出一个问题');
+  if (free && !room.storyteller && snvArtistTranslationLimited(room.seats[idx])) throw new Error('自由提问多次未能识别，请改用上方的结构化提问（能力尚未消耗）');
   if (free && !room.storyteller && !room.advisor) throw new Error('没有真人说书人或大模型时，只能用结构化提问');
   addLog(room, `🎨 你私下问说书人："${q ? `${statementText(q)}？` : free}"，请稍候……`, { seat: idx });
   if (free && !room.storyteller) {
@@ -6765,7 +6780,8 @@ function snvDayAbilitiesFor(room, i) {
   if (role === 'artist' && !abilityUsed(room, i, 'artist')) {
     // free：自由提问由谁理解（storyteller 真人说书人判断；llm 大模型先翻译成结构化问题，翻译不了不消耗能力）。
     const waiting = (room.llmTasks || []).some(t => t.seat === i && t.kind === 'artist');
-    out.push({ key: 'artist', label: '🎨 向说书人提问（艺术家：每局一次）', kinds: Object.keys(STATEMENT_KINDS), free: room.storyteller ? 'storyteller' : room.advisor ? 'llm' : false, ...(waiting ? { waiting: true } : {}) });
+    const free = room.storyteller ? 'storyteller' : room.advisor && !snvArtistTranslationLimited(s) ? 'llm' : false;
+    out.push({ key: 'artist', label: '🎨 向说书人提问（艺术家：每局一次）', kinds: Object.keys(STATEMENT_KINDS), free, ...(waiting ? { waiting: true } : {}) });
   }
   if (role === 'juggler' && (s.abilityFrom || 1) === room.day && !s.juggle) out.push({ key: 'juggler', label: '🤹 公开猜测角色（杂耍艺人：最多 5 个）', max: 5 });
   return out;

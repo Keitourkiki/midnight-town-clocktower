@@ -10,7 +10,7 @@ import { STATEMENT_KINDS, normalizeStatement, sampleStatements, statementText, s
 import { checkWin } from '../../rules/win.mjs';
 import { clockNow } from '../../core/clock.mjs';
 import { WAKE_MS, checkNightComplete } from '../../rules/night.mjs';
-import { abilityUsed, filterByMode, markUsed, snvInfo, truthMode } from './common.mjs';
+import { abilityUsed, filterByMode, markUsed, snvArtistTranslationLimited, snvInfo, truthMode } from './common.mjs';
 
 /** AI 说书人回复白天私下请求的延迟：4–8 秒随机。 */
 export const replyDelay = () => 4000 + Math.floor(miscRand() * 4000);
@@ -55,7 +55,9 @@ export function snvApplyLlmTask(room, task, result, error = '') {
     if (!s.alive || abilityOf(s) !== 'artist' || abilityUsed(room, idx, 'artist')) return;
     const q = !error && result?.statement ? normalizeStatement(room, result.statement) : null;
     if (q) return artistAnswer(room, idx, q, task.text, delayMs, task.readyAt);
-    addLog(room, '🎨 说书人没能把你的问题对应到能用规则判断的是非问题，艺术家的能力没有消耗。请换个说法，或改用结构化提问。', { seat: idx });
+    s.artistFreeFails = (s.artistFreeFails || 0) + 1;
+    const hint = snvArtistTranslationLimited(s) ? '本局自由提问已退回三次，请改用结构化提问。' : '请换个说法，或改用结构化提问。';
+    addLog(room, `🎨 说书人没能把你的问题对应到能用规则判断的是非问题，艺术家的能力没有消耗。${hint}`, { seat: idx });
     return;
   }
   if (task.kind === 'savant') {
@@ -157,6 +159,7 @@ function artistAsk(room, idx, { question, text }) {
   if (question && !q) throw new Error('无法识别这个问题，请重新选择');
   const free = !q && String(text || '').trim().slice(0, 200);
   if (!q && !free) throw new Error('请提出一个问题');
+  if (free && !room.storyteller && snvArtistTranslationLimited(room.seats[idx])) throw new Error('自由提问多次未能识别，请改用上方的结构化提问（能力尚未消耗）');
   if (free && !room.storyteller && !room.advisor) throw new Error('没有真人说书人或大模型时，只能用结构化提问');
   addLog(room, `🎨 你私下问说书人："${q ? `${statementText(q)}？` : free}"，请稍候……`, { seat: idx });
   if (free && !room.storyteller) {

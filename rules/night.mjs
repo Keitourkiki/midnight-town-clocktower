@@ -2,7 +2,7 @@
 
 import { clockNow } from '../core/clock.mjs';
 import { miscRand, pick, shuffle } from '../core/random.mjs';
-import { resolvePending, settleDecision } from './decision.mjs';
+import { resolveTimedDecision, settleDecision } from './decision.mjs';
 import { recordForecast } from './history.mjs';
 import { addLog } from './log.mjs';
 import { editionOf, getNightRequiredCount, nightOrder, roleDef, roleName, scriptRoles } from './registry.mjs';
@@ -308,10 +308,7 @@ export function runTimers(room) {
   // 大模型顾问在回复时刻之前给出的选择存在 p.held；到点还没给出时按统计推荐回复。
   const p = room.stPending;
   if (p?.readyAt != null && (p.awaiting === 'timer' || p.awaiting === 'advisor') && clockNow() >= p.readyAt) {
-    const late = p.awaiting === 'advisor';
-    resolvePending(room, p.held?.key ?? p.recommended, null, p.held?.by ?? 'AI', p.held?.note ?? (late ? '大模型超时，采用统计推荐' : null));
-    room.updatedAt = clockNow();
-    return true;
+    return resolveTimedDecision(room);
   }
   const n = room.night;
   if (!n) return false;

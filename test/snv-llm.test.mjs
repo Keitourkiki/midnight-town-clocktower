@@ -5,8 +5,8 @@ import http from 'node:http';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { applyAction, applyAdvisorResult, applyLlmTaskResult, llmTasksOf } from '../engine.mjs';
-import { roleName } from '../core.mjs';
+import { applyAction, applyAdvisorResult, applyLlmTaskResult, llmTasksOf, runTimers, sanitizeRoomForViewer } from '../engine.mjs';
+import { roleName, setClock } from '../core.mjs';
 import { statementTrue } from '../rules/statements.mjs';
 import { abilityUsed } from '../editions/snv/common.mjs';
 import { LlmClient, buildDecisionMessages, buildLlmTaskMessages, parseLlmTask } from '../llm.mjs';
@@ -87,6 +87,55 @@ function llmRoom(roles = ART, code = 'LLMT') {
   return room;
 }
 
+test('艺术家截止时刻：迟到的有效翻译和定时器无论谁先执行都只退回一次', () => {
+  for (const delta of [0, 1]) for (const timerFirst of [false, true]) {
+    try {
+      const room = llmRoom();
+      applyAction(room, 'day_ability', { ability: 'artist', text: '6号是邪恶的吗？' }, tok(0));
+      const [task] = llmTasksOf(room);
+      setClock(() => task.deadline + delta);
+      if (timerFirst) assert.ok(runTimers(room));
+      const result = { statement: { k: 'align_is', seat: 5, align: 'evil' } };
+      assert.equal(applyLlmTaskResult(room, { id: task.id, result }), !timerFirst);
+      assert.equal(runTimers(room), false);
+      assert.equal(abilityUsed(room, 0, 'artist'), false);
+      assert.equal(privateOf(room, 0).filter(t => t.includes(REFUND)).length, 1);
+      assert.equal(room.seats[0].artistFreeFails, 1);
+    } finally {
+      cleanup();
+    }
+  }
+});
+
+test('博学者截止时刻：迟到的提议和顾问选择与定时器先执行得到相同结果', () => {
+  function answer(timerFirst, delta) {
+    try {
+      const room = llmRoom();
+      applyAction(room, 'day_ability', { ability: 'savant' }, tok(1));
+      const [task] = llmTasksOf(room);
+      setClock(() => task.deadline + delta);
+      if (timerFirst) assert.ok(runTimers(room));
+      const statements = [{ k: 'align_is', seat: 5, align: 'evil' }, { k: 'outsider_count', n: 3 }, { k: 'same_align', a: 1, b: 2 }];
+      assert.equal(applyLlmTaskResult(room, { id: task.id, result: { statements } }), !timerFirst);
+      const p = room.stPending;
+      assert.equal(p.awaiting, 'advisor');
+      assert.ok(allCands(p).every(c => !/大模型提议/.test(c.tag)));
+      const key = p.advisorKeys.find(k => k !== p.recommended);
+      assert.ok(key);
+      setClock(() => p.readyAt + delta);
+      if (timerFirst) assert.ok(runTimers(room));
+      assert.equal(applyAdvisorResult(room, { pendingId: p.id, key, model: 'fake' }), !timerFirst);
+      assert.equal(runTimers(room), false);
+      const log = room.stLog.at(-1);
+      assert.deepEqual([log.by, log.followed, log.note, log.advice], ['AI', true, '大模型超时，采用统计推荐', null]);
+      return lastInfo(room, 1).ev;
+    } finally {
+      cleanup();
+    }
+  }
+  for (const delta of [0, 1]) assert.deepEqual(answer(false, delta), answer(true, delta));
+});
+
 test('艺术家自由提问：大模型翻译成结构化陈述后按规则求真假；回复时刻仍在 4–8 秒窗口末尾', () => {
   try {
     const room = llmRoom();
@@ -136,6 +185,13 @@ test('艺术家自由提问：翻译失败、超时、陈述不合法时不消�
     const t3 = ask('42号是涡流吗？');
     applyLlmTaskResult(room, { id: t3.id, result: { statement: { k: 'role_is', seat: 41, role: 'vortox' } } });
     assert.equal(privateOf(room, 0).filter(t => t.includes(REFUND)).length, 3, '引擎再校验一遍：越界座位不接受');
+    assert.throws(() => ask('再问一次'), /改用.*结构化提问/);
+    assert.equal(llmTasksOf(room).length, 0);
+    const free = () => sanitizeRoomForViewer(room, tok(0)).viewer.dayAbilities.find(a => a.key === 'artist').free;
+    assert.equal(free(), false);
+    room.storyteller = { playerToken: 'st', name: '说书人' };
+    assert.equal(free(), 'storyteller', '真人说书人的自由判断不受翻译次数限制');
+    room.storyteller = null;
 
     applyAction(room, 'day_ability', { ability: 'artist', question: { k: 'align_is', seat: 5, align: 'evil' } }, tok(0));
     assert.equal(abilityUsed(room, 0, 'artist'), true, '失败几次之后仍能正常提问');
@@ -389,7 +445,8 @@ test('服务端故障注入：非法 JSON、越界陈述、超时都退回且不
   }
   room.seats.forEach((s, i) => { s.name = NAMES[i]; });
   const dataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'mt-snvllm-'));
-  fs.writeFileSync(path.join(dataDir, 'rooms.json'), JSON.stringify({ [room.code]: room }));
+  const fresh = { ...room, code: 'FRESH' };
+  fs.writeFileSync(path.join(dataDir, 'rooms.json'), JSON.stringify({ [room.code]: room, [fresh.code]: fresh }));
   const llm = await fakeLlm();
   const app = await createAppServer({
     port: 0, host: '127.0.0.1', dataDir, cloudBridge: false, quiet: true, nightMinMs: 0, recordMinHumans: 99,
@@ -433,6 +490,9 @@ test('服务端故障注入：非法 JSON、越界陈述、超时都退回且不
     assert.equal(abilityUsed(live(), 0, 'artist'), false);
 
     llm.state.mode = 'ok';
+    await assert.rejects(ask('再试一次'), /改用.*结构化提问/);
+    assert.equal(llm.calls.length, 3);
+    room = fresh; // 另一桌仍能翻译，两个房间共用服务端每日额度。
     const t1 = Date.now();
     await ask(`${NAMES[5]}是邪恶的吗？`);
     await waitFor(() => lastInfo(live(), 0));

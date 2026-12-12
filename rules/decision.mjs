@@ -175,6 +175,15 @@ export function resumeAutoStoryteller(room) {
   resolvePending(room, room.stPending.recommended, null, 'AI');
 }
 
+// 到达白天回复时刻后，无论定时器和顾问回调谁先执行，都只采用此前保存的选择或统计推荐。
+export function resolveTimedDecision(room) {
+  const p = room.stPending;
+  const late = p.awaiting === 'advisor';
+  resolvePending(room, p.held?.key ?? p.recommended, null, p.held?.by ?? 'AI', p.held?.note ?? (late ? '大模型超时，采用统计推荐' : null));
+  room.updatedAt = clockNow();
+  return true;
+}
+
 /**
  * 服务端大模型顾问的回调（不经过玩家令牌，只由服务端调用）。
  * awaiting = 'advisor'：代为裁定，只接受 advisorKeys 里的 key，否则退回统计推荐。
@@ -184,13 +193,15 @@ export function applyAdvisorResult(room, { pendingId, key = null, reason = '', m
   ensureRoomFields(room);
   const p = room.stPending;
   if (!p || p.id !== pendingId) return false;
+  if (p.awaiting === 'timer') return false;
+  if (p.awaiting === 'advisor' && p.readyAt != null && clockNow() >= p.readyAt) return resolveTimedDecision(room);
   const valid = key != null && Boolean(findCandidate(p, key));
   if (p.awaiting === 'advisor') {
     const allowed = valid && p.advisorKeys.includes(key);
     const note = allowed ? `大模型（${model}）：${reason}`.slice(0, 160) : `大模型${error ? '不可用' : '建议越界'}，采用统计推荐`;
     p.advice = allowed ? { key, reason, model } : { error: error || '建议不在允许范围内', model };
     const choice = { key: allowed ? key : p.recommended, by: allowed ? 'AI（大模型）' : 'AI', note };
-    if (p.readyAt != null && clockNow() < p.readyAt) {
+    if (p.readyAt != null) {
       // 白天的私下回复：结果先存着，到 readyAt 再发出（runTimers）。
       p.held = choice;
       p.awaiting = 'timer';
@@ -209,12 +220,13 @@ export const llmTasksOf = room => (Array.isArray(room.llmTasks) ? room.llmTasks 
 
 /**
  * 服务端大模型任务的回调（不经过玩家令牌）：result 为解析、校验后的结果，error 为失败原因。
- * 任务已过期或不存在时返回 false；剧本负责在失败时退回模板。
+ * 任务已处理或不存在时返回 false；超时未处理的任务由剧本按失败退回。
  */
 export function applyLlmTaskResult(room, { id, result = null, error = '' }) {
   ensureRoomFields(room);
   const task = llmTasksOf(room).find(t => t.id === id);
   if (!task) return false;
+  if (!error && task.deadline != null && clockNow() >= task.deadline) error = '大模型没有在时限内完成';
   room.llmTasks = llmTasksOf(room).filter(t => t !== task);
   editionOf(room).applyLlmTask?.(room, task, error ? null : result, error);
   room.updatedAt = clockNow();

@@ -139,6 +139,7 @@ async function contractViews(room, where) {
 function contractNoResidue(room, fresh, where) {
   for (const s of room.seats) {
     for (const [k, v] of Object.entries(s)) if (!fresh.seat.has(k)) assert.ok(isEmpty(v), `${where}：${s.index} 号座位留着上一局的 ${k}=${JSON.stringify(v)}`);
+    assert.equal(s.artistFreeFails, 0, `${where}：艺术家自由提问退回次数未重置`);
     assert.deepEqual([s.ability ?? null, Boolean(s.keepsAbility), s.juggle ?? null, s.savantDay ?? null, s.nightRole ?? null], [null, false, null, null, null], `${where}：${s.index} 号`);
   }
   for (const [k, v] of Object.entries(room)) if (!fresh.room.has(k) && !CROSS_GAME_KEYS.has(k)) assert.ok(isEmpty(v), `${where}：房间留着上一局的 ${k}`);
@@ -197,6 +198,7 @@ async function contractGame(ed, seed, players) {
     assert.equal(room.phase, 'end');
     await contractViews(room, '终局');
 
+    room.seats[0].artistFreeFails = 3;
     room = JSON.parse(JSON.stringify(room)); // 服务端重启
     contractStart(room);
     contractNoResidue(room, fresh, '同房第二局');

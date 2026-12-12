@@ -59,40 +59,54 @@ export class LlmClient {
     this.jsonUnsupported = false;
   }
 
-  async #slot() {
+  async #slot(deadline) {
+    const waitMs = deadline - Date.now() - 150;
+    if (waitMs <= 0) throw new Error('大模型排队超时');
     if (this.active < this.maxConcurrent) {
       this.active++;
       return;
     }
-    await new Promise(r => this.queue.push(r));
-    this.active++;
+    if (this.queue.length >= 32) throw new Error('大模型排队已满');
+    await new Promise((resolve, reject) => {
+      const grant = () => { clearTimeout(timer); resolve(); };
+      const timer = setTimeout(() => {
+        this.queue.splice(this.queue.indexOf(grant), 1);
+        reject(new Error('大模型排队超时'));
+      }, waitMs);
+      this.queue.push(grant);
+    });
   }
 
   #release() {
-    this.active--;
-    this.queue.shift()?.();
+    // 直接把当前名额交给队首，避免新请求在队首恢复执行前抢占名额。
+    const next = this.queue.shift();
+    if (next) next();
+    else this.active--;
   }
 
-  async complete(messages, { json = false, maxTokens = 400, temperature = 0.5, timeoutMs = this.timeoutMs } = {}) {
-    await this.#slot();
+  async complete(messages, { json = false, maxTokens = 400, temperature = 0.5, timeoutMs = this.timeoutMs, deadline, beforeSend } = {}) {
+    const end = Math.min(deadline ?? Infinity, Date.now() + timeoutMs);
+    await this.#slot(end);
     try {
       const send = async useJson => {
+        const body = JSON.stringify({
+          model: this.model, messages, temperature, max_tokens: maxTokens,
+          ...(useJson ? { response_format: { type: 'json_object' } } : {})
+        });
+        const remaining = end - Date.now();
+        if (remaining <= 150) throw new Error('大模型排队超时');
         const ctrl = new AbortController();
-        const timer = setTimeout(() => ctrl.abort(), timeoutMs);
+        const timer = setTimeout(() => ctrl.abort(), remaining);
         try {
+          beforeSend?.();
           const res = await this.fetchImpl(`${this.baseUrl}/chat/completions`, {
             method: 'POST',
             headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${this.apiKey}` },
-            body: JSON.stringify({
-              model: this.model,
-              messages,
-              temperature,
-              max_tokens: maxTokens,
-              ...(useJson ? { response_format: { type: 'json_object' } } : {})
-            }),
+            body,
             signal: ctrl.signal
           });
           const text = await res.text();
+          if (Date.now() >= end) throw new Error('大模型超时');
           if (!res.ok) {
             const err = new Error(`大模型接口返回 ${res.status}：${text.slice(0, 160)}`);
             err.status = res.status;
@@ -101,7 +115,7 @@ export class LlmClient {
           const data = JSON.parse(text);
           return String(data.choices?.[0]?.message?.content || '').trim();
         } catch (e) {
-          if (e.name === 'AbortError') throw new Error(`大模型超时（>${timeoutMs}ms）`);
+          if (e.name === 'AbortError') throw new Error('大模型超时');
           throw e;
         } finally {
           clearTimeout(timer);
@@ -112,7 +126,7 @@ export class LlmClient {
         return await send(wantJson);
       } catch (e) {
         // 部分服务商不支持 response_format，自动降级重试一次。
-        if (wantJson && e.status === 400) {
+        if (wantJson && e.status === 400 && /response_format|json_object/i.test(e.message)) {
           this.jsonUnsupported = true;
           return await send(false);
         }
@@ -128,11 +142,23 @@ export class LlmClient {
 
 const pct = p => (p == null ? '—' : `${Math.round(p * 100)}%`);
 
+// 日志和玩家原话里可能仍是托管前的昵称。长名先替换，避免同名前缀留下半截。
+function promptNames(room) {
+  const names = [];
+  room.seats.forEach((s, i) => {
+    if (!s.name) return;
+    const base = s.name.replace(/\((?:托管|AI补位)\)$/, '');
+    names.push([s.name, `${i + 1}号`]);
+    if (base !== s.name) names.push([base, `${i + 1}号`]);
+  });
+  names.push([room.storyteller?.name, '说书人']);
+  return names.filter(([n]) => n?.length >= 2).sort((a, b) => b[0].length - a[0].length);
+}
+
 /** 去掉文本里所有玩家与说书人的昵称（「」包裹的、复盘里【3号 昵称】格式的、以及裸露的昵称），只留座位号。 */
 function stripNames(text, room) {
   let t = scrubNames(String(text)).replace(/【(\d+)号 [^】]*】/g, '【$1号】');
-  const names = [...room.seats.map(s => s.name), room.storyteller?.name].filter(n => n && n.length >= 2);
-  for (const n of names.sort((a, b) => b.length - a.length)) t = t.split(n).join('');
+  for (const [n] of promptNames(room)) t = t.split(n).join('');
   return t;
 }
 
@@ -267,10 +293,7 @@ function snvGrimoireText(room) {
 /** 玩家原话里的昵称换成座位号（艺术家可能直接写"小明是恶魔吗"），说书人的昵称换成"说书人"。 */
 function seatifyNames(text, room) {
   let t = String(text);
-  const names = room.seats.map((s, i) => [s.name, `${i + 1}号`]).filter(([n]) => n && n.length >= 2);
-  for (const [n, seat] of names.sort((a, b) => b[0].length - a[0].length)) t = t.split(n).join(seat);
-  const st = room.storyteller?.name;
-  if (st && st.length >= 2) t = t.split(st).join('说书人');
+  for (const [n, seat] of promptNames(room)) t = t.split(n).join(seat);
   return t;
 }
 

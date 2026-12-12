@@ -277,10 +277,14 @@ export async function createAppServer(options = {}) {
     return !cfg.llm.dailyLimit || usage.count < cfg.llm.dailyLimit;
   }
   function llmCall(messages, opts) {
-    if (!budgetOk()) return Promise.reject(new Error('今日大模型调用次数已达上限（LLM_DAILY_LIMIT）'));
-    usage.count++;
-    persist();
-    return llm.complete(messages, opts);
+    return llm.complete(messages, {
+      ...opts,
+      beforeSend() {
+        if (!budgetOk()) throw new Error('今日大模型调用次数已达上限（LLM_DAILY_LIMIT）');
+        usage.count++;
+        persist();
+      }
+    });
   }
   const peopleIn = room => room.seats.filter(s => s.occupantType === 'human').length + (room.storyteller ? 1 : 0);
   function llmAllowed(room) {
@@ -449,7 +453,7 @@ export async function createAppServer(options = {}) {
       }
       inflight.add(task.id);
       Promise.resolve()
-        .then(() => llmCall(buildLlmTaskMessages(room, task), { json: true, maxTokens: 400, temperature: 0.2, timeoutMs: Math.min(cfg.llm.timeoutMs, left) }))
+        .then(() => llmCall(buildLlmTaskMessages(room, task), { json: true, maxTokens: 400, temperature: 0.2, deadline: task.deadline }))
         .then(text => parseLlmTask(text, room, task))
         .then(r => r, e => ({ error: e.message }))
         .then(r => {
@@ -482,8 +486,7 @@ export async function createAppServer(options = {}) {
     const t0 = Date.now();
     const messages = buildDecisionMessages(room, p, { decide, analysis: analyzeRoom(room) });
     // 白天的私下回复有固定的回复时刻（readyAt）：大模型的时限不超过它，迟到的建议由引擎按统计推荐处理。
-    const timeoutMs = decide && p.readyAt != null ? Math.max(200, Math.min(cfg.llm.timeoutMs, p.readyAt - Date.now())) : cfg.llm.timeoutMs;
-    llmCall(messages, { json: true, maxTokens: 200, temperature: 0.3, timeoutMs })
+    llmCall(messages, { json: true, maxTokens: 200, temperature: 0.3, deadline: decide ? p.readyAt : null })
       .then(text => parseDecision(text, p, { decide }))
       .then(r => r, e => ({ error: e.message }))
       .then(r => {

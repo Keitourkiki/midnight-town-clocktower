@@ -9,13 +9,74 @@ import { applyAction, applyAdvisorResult, applyLlmTaskResult, llmTasksOf } from 
 import { roleName } from '../core.mjs';
 import { statementTrue } from '../rules/statements.mjs';
 import { abilityUsed } from '../editions/snv/common.mjs';
-import { buildDecisionMessages, buildLlmTaskMessages, parseLlmTask } from '../llm.mjs';
+import { LlmClient, buildDecisionMessages, buildLlmTaskMessages, parseLlmTask } from '../llm.mjs';
 import { createAppServer } from '../server.mjs';
 import { allCands, cleanup, dawn, dusk, fastForward, lastInfo, ledgerOf, privateOf, snvRoom, tok } from './lib/snv.mjs';
 
 const ART = ['artist', 'savant', 'dreamer', 'nodashii', 'oracle', 'witch', 'mathematician', 'seamstress'];
 const NAMES = ['青柠', '海盐', '松果', '鹿角', '月见', '白桃', '雾凇', '琥珀'];
 const REFUND = '能力没有消耗';
+
+const modelReply = () => Response.json({ choices: [{ message: { content: 'ok' } }] });
+
+test('大模型队列：满额立即拒绝，排队超时释放位置且不扣次数', async () => {
+  let release, calls = 0, charges = 0;
+  const hold = new Promise(resolve => { release = resolve; });
+  const client = new LlmClient({ maxConcurrent: 1, fetchImpl: async () => {
+    calls++;
+    await hold;
+    return modelReply();
+  } });
+  const beforeSend = () => charges++;
+  const first = client.complete([], { beforeSend });
+  const expiring = client.complete([], { beforeSend, timeoutMs: 300 });
+  const waiting = Array.from({ length: 31 }, () => client.complete([], { beforeSend }));
+  const overflow = client.complete([], { beforeSend });
+  const checks = Promise.all([
+    assert.rejects(expiring, /排队超时/),
+    assert.rejects(overflow, /排队已满/)
+  ]);
+  const fallback = setTimeout(release, 1200);
+  try {
+    await checks;
+    assert.deepEqual([calls, charges, client.queue.length], [1, 1, 31]);
+  } finally {
+    clearTimeout(fallback);
+    release();
+    await Promise.all([first, ...waiting]);
+  }
+  assert.deepEqual([calls, charges, client.active, client.queue.length], [32, 32, 0, 0]);
+});
+
+test('大模型 JSON 降级：普通 400 不重试，格式不支持才重试且每次发送都计费', async () => {
+  const formats = [];
+  let charges = 0;
+  const client = new LlmClient({ fetchImpl: async (_, opts) => {
+    formats.push(Boolean(JSON.parse(opts.body).response_format));
+    if (formats.length === 1) return new Response('bad content', { status: 400 });
+    if (formats.length === 2) return new Response('unsupported response_format', { status: 400 });
+    return modelReply();
+  } });
+  const send = () => client.complete([], { json: true, beforeSend: () => charges++ });
+  await assert.rejects(send(), /bad content/);
+  assert.equal(client.jsonUnsupported, false);
+  assert.equal(await send(), 'ok');
+  assert.equal(await send(), 'ok');
+  assert.deepEqual(formats, [true, true, false, false]);
+  assert.equal(charges, 4);
+});
+
+test('大模型 JSON 降级：重试沿用原截止时刻，剩余时间不足不再发送', async t => {
+  let at = Date.now(), calls = 0;
+  t.mock.method(Date, 'now', () => at);
+  const client = new LlmClient({ fetchImpl: async () => {
+    calls++;
+    at += 900;
+    return new Response('unsupported json_object', { status: 400 });
+  } });
+  await assert.rejects(client.complete([], { json: true, timeoutMs: 1000 }), /超时/);
+  assert.equal(calls, 1);
+});
 
 /** AI 说书人局、服务端以 decide 模式接入大模型（测试里直接设置房间字段）。 */
 function llmRoom(roles = ART, code = 'LLMT') {
@@ -195,6 +256,21 @@ test('白天结束时还在等大模型的请求退回模板：博学者照常�
   }
 });
 
+test('大模型提示词：托管和 AI 补位前后的昵称都脱敏', () => {
+  try {
+    const room = llmRoom();
+    room.seats[1].name = '张三丰(托管)';
+    room.seats[2].name = '张三(AI补位)';
+    const text = '张三丰和张三(AI补位)、张三和张三丰(托管)';
+    const artist = buildLlmTaskMessages(room, { kind: 'artist', seat: 0, text });
+    assert.match(artist[1].content, /2号和3号、3号和2号/);
+    const decision = buildDecisionMessages(room, { title: text, candidates: [], advisorKeys: [] });
+    assert.doesNotMatch(JSON.stringify(decision), /张三|AI补位|托管/);
+  } finally {
+    cleanup();
+  }
+});
+
 test('大模型提示词：昵称换成座位号、不出现任何昵称；回复按剧本校验', () => {
   try {
     const room = llmRoom(ART, 'LLMP');
@@ -263,6 +339,45 @@ async function fakeLlm() {
 }
 
 const sleep = ms => new Promise(r => setTimeout(r, ms));
+
+test('服务端每日额度：排队过期不计次，JSON 降级重试受剩余额度限制', async () => {
+  for (const dailyLimit of [1, 2, 3]) {
+    const dataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'mt-llm-usage-'));
+    let app;
+    try {
+      const room = llmRoom();
+      applyAction(room, 'day_ability', { ability: 'artist', text: '6号是邪恶的吗？' }, tok(0));
+      const other = structuredClone(room);
+      other.code = 'WAIT';
+      other.llmTasks[0].id += '-wait';
+      other.llmTasks[0].deadline = Date.now() + 600;
+      fs.writeFileSync(path.join(dataDir, 'rooms.json'), JSON.stringify({ LLMT: room, WAIT: other }));
+      let calls = 0;
+      app = await createAppServer({
+        port: 0, host: '127.0.0.1', quiet: true, dataDir, cloudBridge: false,
+        llm: { enabled: true, mode: 'decide', minHumans: 0, roomCode: '', timeoutMs: 3000, maxConcurrent: 1, dailyLimit },
+        fetchImpl: async () => {
+          if (++calls === 1) {
+            await sleep(700);
+            return new Response('unsupported response_format', { status: 400 });
+          }
+          return modelReply();
+        }
+      });
+      for (let i = 0; i < 100 && [...app.rooms.values()].some(r => llmTasksOf(r).length); i++) await sleep(30);
+      for (const r of app.rooms.values()) assert.equal(llmTasksOf(r).length, 0);
+      await app.close();
+      app = null;
+      const usage = JSON.parse(fs.readFileSync(path.join(dataDir, 'llm-usage.json'), 'utf8'));
+      assert.equal(calls, Math.min(dailyLimit, 2));
+      assert.equal(usage.count, calls);
+    } finally {
+      cleanup();
+      await app?.close();
+      fs.rmSync(dataDir, { recursive: true, force: true });
+    }
+  }
+});
 
 test('服务端故障注入：非法 JSON、越界陈述、超时都退回且不消耗能力；成功时按规则作答；预算用尽时退回统计推荐；提示词不含昵称', async () => {
   let room;

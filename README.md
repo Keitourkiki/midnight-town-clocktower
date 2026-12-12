@@ -52,7 +52,8 @@ node server.mjs            # 或 npm start；Windows 可双击 start-windows.bat
 
 ```bash
 # 直接运行（放在 Nginx / Caddy 后面时加 TRUST_PROXY=1）
-DATA_DIR=/var/lib/midnight-town ADMIN_PASSWORD=换成32位以上随机串 node server.mjs
+# 默认关闭管理接口。如需使用，请事先用环境变量 ADMIN_PASSWORD 提供至少 32 位的随机口令。
+DATA_DIR=/var/lib/midnight-town node server.mjs
 
 # Docker（数据在 /data，请挂载持久卷；镜像以非 root 用户运行，自带健康检查 /health）
 docker build -t midnight-town .

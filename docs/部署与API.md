@@ -2,13 +2,12 @@
 
 ## 一、部署
 
-服务端零依赖，需要 Node.js 20+（跨网云桥需要内置 WebSocket，即 Node 22+）。全部配置走环境变量，说明见根目录 `.env.example`。
+服务端零依赖，需要 Node.js 20+。设置 `CLOUD_BRIDGE=1` 时，如果运行环境缺少内置 WebSocket，服务端会拒绝启动，请改用 Node.js 22+ 或关闭云桥。全部配置走环境变量，说明见根目录 `.env.example`。
 
 ### 方式 A：直接运行（配合 Nginx / Caddy 反向代理）
 
 ```bash
 DATA_DIR=/var/lib/midnight-town CLOUD_BRIDGE=0 TRUST_PROXY=1 \
-ADMIN_PASSWORD=换成长随机串 \
 LLM_PROVIDER=deepseek LLM_API_KEY=sk-xxx LLM_MODE=advise LLM_DAILY_LIMIT=2000 \
 node server.mjs
 ```
@@ -49,6 +48,7 @@ docker run -d --name midnight-town -p 3000:3000 \
 | 配置 | 建议值 | 原因 |
 |---|---|---|
 | `CLOUD_BRIDGE` | `0`（默认） | 公网网站人人可直连，不需要公共 MQTT 中转。开启后命令虽然加密、快照有签名，但房间号仍会出现在公共主题上，知道房间号的陌生人可以加入空位。开启时必须同时设置 `CLOUD_NAMESPACE` |
+| `CLOUD_NAMESPACE` | 每个部署使用独立的值 | 只允许 4–32 位英文字母、数字、下划线或连字符。缺失或不合法时给出警告并关闭云桥，HTTP 服务仍可使用 |
 | `TRUST_PROXY` | 在反向代理后面时为 `1` | 否则所有人共享代理的 IP。开启后依次取 `CF-Connecting-IP` → `X-Real-IP` → `X-Forwarded-For` 第一段（非法值跳过）；只在服务端不直接暴露公网时开启，并让反代覆盖这些头 |
 | `ADMIN_PASSWORD` | 32 位以上随机串 | 开启统计与记录下载接口（旧名 `ADMIN_TOKEN` 仍可用） |
 | `CORS_ORIGIN` | 你的域名 | 只给自己的网站用时收紧 |
@@ -153,7 +153,7 @@ docker run -d --name midnight-town -p 3000:3000 \
 
 | 方法与路径 | 说明 |
 |---|---|
-| `GET /health`、`GET /api/health` | 健康检查（不计入限流）：房间数、是否接入大模型、云桥状态 |
+| `GET /health`、`GET /api/health` | 健康检查（不计入限流）：房间数、是否接入大模型、云桥是否启用（`cloudBridge`）、当前是否已连接至少一个 MQTT 服务器（`cloudConnected`） |
 | `POST /api/rooms` | 创建房间 `{ name, seatCount, fillBots, customCode, profileId }` |
 | `GET /api/rooms/:code` | 按令牌视角获取房间（请求头 `X-Player-Token`） |
 | `GET /api/rooms/:code/events` | SSE 实时推送，令牌同样放在 `X-Player-Token` 头里（浏览器端用 `fetch` 读取流，因为 `EventSource` 不能带请求头） |

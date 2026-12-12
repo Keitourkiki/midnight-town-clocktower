@@ -38,13 +38,18 @@ jobs:
         run: |
           docker run -d --name mt -p 3000:3000 -v mt-data:/data midnight-town:ci
           for i in $(seq 1 30); do
-            if curl -fsS http://127.0.0.1:3000/health; then echo; docker logs mt; exit 0; fi
+            if curl -fsS http://127.0.0.1:3000/health; then
+              echo
+              docker logs mt
+              docker exec mt sh -ec 'test ! -e /app/scripts && test ! -e /app/.kiro'
+              exit 0
+            fi
             sleep 1
           done
           docker logs mt
           exit 1
 
-  # 浏览器端到端（runner 自带 Chrome）。首次接入 CI，稳定前不阻塞合并。
+  # 浏览器端到端（runner 自带 Chrome）。待 Linux 上连续通过后再改为阻塞检查。
   e2e:
     runs-on: ubuntu-latest
     timeout-minutes: 15

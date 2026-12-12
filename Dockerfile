@@ -8,7 +8,6 @@ COPY rules ./rules
 COPY ai ./ai
 COPY editions ./editions
 COPY dist ./dist
-COPY scripts ./scripts
 # 数据目录预先建好并交给 node 用户：首次挂载命名卷时 Docker 会沿用这里的属主，否则非 root 进程写不进去
 RUN mkdir -p /data && chown node:node /data
 EXPOSE 3000

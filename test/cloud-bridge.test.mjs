@@ -169,6 +169,8 @@ test('云桥回收：过期即退订，重连只恢复活跃房间，同号可�
     assert.ok(!app.rooms.has('EXPIRED'), '启动时不恢复过期房间');
     await create('OLD');
     await waitFor(() => online('OLD'));
+    const health = await (await fetch(`http://127.0.0.1:${app.port}/health`)).json();
+    assert.deepEqual([health.cloudBridge, health.cloudConnected], [true, true]);
     assert.ok(!broker.hasSubscription(topics.cmd('EXPIRED')) && !broker.hasRetained(topics.state('EXPIRED')));
     const now = Date.now() + 25 * 3600e3;
     setClock(() => now);

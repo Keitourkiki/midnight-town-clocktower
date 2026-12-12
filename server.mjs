@@ -89,13 +89,16 @@ export function configFromEnv(env = process.env) {
   };
 }
 
-// .env.example 旧版本里的占位口令：原样照抄会让管理接口用一个公开的口令开启。
-const ADMIN_PLACEHOLDERS = ['请换成一串足够长的随机字符', '换成长随机串'];
+// README、部署文档与旧版 .env.example 中的示例口令不能用于管理接口。
+const ADMIN_PLACEHOLDERS = ['请换成一串足够长的随机字符', '换成长随机串', '换成32位以上随机串'];
+const validCloudNamespace = ns => typeof ns === 'string' && /^[A-Za-z0-9_-]{4,32}$/.test(ns);
+const CLOUD_NAMESPACE_WARNING = 'CLOUD_BRIDGE=1 但 CLOUD_NAMESPACE 不合法（4–32 位英文字母、数字、_ 或 -），云桥不会启动';
+const CLOUD_RUNTIME_ERROR = '跨网云桥需要内置 WebSocket，请使用 Node.js 22+ 或设置 CLOUD_BRIDGE=0';
 const LLM_MODES = ['advise', 'decide'];
 
 /**
  * 启动前检查配置。errors 会让 `node server.mjs` 拒绝启动；warnings 只打印。
- * 只在直接运行时调用，createAppServer() 本身不做这些检查（测试按需传入配置）。
+ * 直接运行时检查全部配置。程序化启动也会校验云桥的运行条件和示例口令。
  */
 export function validateConfig(cfg, env = process.env) {
   const errors = [];
@@ -108,7 +111,10 @@ export function validateConfig(cfg, env = process.env) {
     warnings.push(`LLM_PROVIDER=${env.LLM_PROVIDER} 不是内置预设（${Object.keys(LLM_PRESETS).join(' / ')}），请同时设置 LLM_BASE_URL 与 LLM_MODEL`);
   }
   if (env.LLM_API_KEY && !cfg.llm.enabled) warnings.push('设置了 LLM_API_KEY，但缺少接口地址或模型名，大模型未启用');
-  if (cfg.cloudBridge && !cloudTopics(cfg.cloudNamespace).ns) warnings.push('CLOUD_BRIDGE=1 但 CLOUD_NAMESPACE 不合法（4–32 位字母、数字、_ 或 -），云桥不会启动');
+  if (cfg.cloudBridge) {
+    if (typeof WebSocket !== 'function') errors.push(CLOUD_RUNTIME_ERROR);
+    if (!validCloudNamespace(cfg.cloudNamespace)) warnings.push(CLOUD_NAMESPACE_WARNING);
+  }
   if (cfg.enablePresets) warnings.push('ENABLE_PRESETS=1：测试预设房间号会锁定身份，只应在开发演示时开启');
   return { errors, warnings };
 }
@@ -173,6 +179,13 @@ const pubOnly = jwk => ({ kty: jwk.kty, crv: jwk.crv, x: jwk.x, y: jwk.y });
 
 export async function createAppServer(options = {}) {
   const cfg = { ...configFromEnv(), ...options, llm: { ...llmConfigFromEnv(), ...(options.llm || {}) } };
+  if (ADMIN_PLACEHOLDERS.includes(cfg.adminToken)) throw new Error('ADMIN_PASSWORD 不能使用示例口令');
+  // cloudTopics 会清洗、截断命名空间，先校验原值，避免不同部署意外使用同一个主题。
+  if (cfg.cloudBridge && !validCloudNamespace(cfg.cloudNamespace)) {
+    if (!cfg.quiet) console.warn(`  ⚠ ${CLOUD_NAMESPACE_WARNING}`);
+    cfg.cloudBridge = false;
+  }
+  if (cfg.cloudBridge && typeof WebSocket !== 'function') throw new Error(CLOUD_RUNTIME_ERROR);
   const DATA = cfg.dataDir;
   const ROOMS_FILE = path.join(DATA, 'rooms.json');
   const PROFILES_FILE = path.join(DATA, 'profiles.json');
@@ -294,10 +307,6 @@ export async function createAppServer(options = {}) {
   const serverKeys = readJson(KEYS_FILE, {});
   let keyTimer;
   const topics = cloudTopics(cfg.cloudNamespace);
-  if (cfg.cloudBridge && !topics.ns) {
-    log('  ⚠ CLOUD_BRIDGE=1 但没有设置 CLOUD_NAMESPACE（4–32 位字母数字），云桥未启动');
-    cfg.cloudBridge = false;
-  }
   const bus = cfg.cloudBridge ? new MqttRoomBus((online, url) => {
     if (!online || closing) return;
     log(`  ☁ 跨网云同步已连接 (${url})`);
@@ -765,7 +774,9 @@ export async function createAppServer(options = {}) {
       const token = String(req.headers['x-player-token'] || '').slice(0, 64);
 
       // 健康检查在限流之前：容器 HEALTHCHECK、反代探活和前端探测服务端都不占配额，也不会被 429。
-      if (p === '/health' || p === '/api/health') return json(res, 200, { ok: true, rooms: rooms.size, llm: Boolean(llm), cloudBridge: Boolean(bus) });
+      if (p === '/health' || p === '/api/health') return json(res, 200, {
+        ok: true, rooms: rooms.size, llm: Boolean(llm), cloudBridge: Boolean(bus), cloudConnected: Boolean(bus?.connected)
+      });
 
       if (p.startsWith('/api/') && [...url.searchParams.keys()].some(k => SECRET_QUERY.test(k))) {
         return json(res, 400, { ok: false, error: '令牌和口令只能放在请求头里（X-Player-Token / Authorization），不接受 URL 参数' });
@@ -901,7 +912,8 @@ export async function createAppServer(options = {}) {
 
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
   const { errors, warnings } = validateConfig(configFromEnv());
-  for (const w of warnings) console.warn(`  ⚠ ${w}`);
+  // 正常启动时 createAppServer 会在关闭云桥时打印命名空间警告。
+  for (const w of warnings) if (errors.length || w !== CLOUD_NAMESPACE_WARNING) console.warn(`  ⚠ ${w}`);
   if (errors.length) {
     for (const e of errors) console.error(`  ✖ ${e}`);
     console.error('配置有误，服务端未启动（全部配置项见 .env.example）');

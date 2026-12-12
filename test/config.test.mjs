@@ -2,9 +2,11 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { configFromEnv, validateConfig } from '../server.mjs';
+import { configFromEnv, createAppServer, validateConfig } from '../server.mjs';
+import { MqttRoomBus } from '../cloud.mjs';
 import { moduleOrder } from '../scripts/build.mjs';
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
@@ -16,13 +18,70 @@ test('配置检查：默认配置没有错误和警告；非法端口、示例�
   assert.equal(check({ PORT: 'abc' }).errors.length, 1);
   assert.equal(check({ PORT: '70000' }).errors.length, 1);
   assert.equal(check({ ADMIN_PASSWORD: '请换成一串足够长的随机字符' }).errors.length, 1);
+  for (const key of ['ADMIN_PASSWORD', 'ADMIN_TOKEN']) {
+    assert.match(check({ [key]: '换成32位以上随机串' }).errors.join(), /ADMIN_PASSWORD/);
+  }
   assert.deepEqual(check({ ADMIN_PASSWORD: 'x'.repeat(32) }), { errors: [], warnings: [] });
   assert.equal(check({ ADMIN_PASSWORD: 'short' }).warnings.length, 1);
   assert.equal(check({ LLM_MODE: 'auto' }).warnings.length, 1);
   assert.equal(check({ LLM_PROVIDER: 'nope', LLM_API_KEY: 'k' }).warnings.length, 2);
   assert.deepEqual(check({ LLM_PROVIDER: 'deepseek', LLM_API_KEY: 'k', LLM_MODE: 'decide' }), { errors: [], warnings: [] });
-  assert.equal(check({ CLOUD_BRIDGE: '1' }).warnings.length, 1);
-  assert.deepEqual(check({ CLOUD_BRIDGE: '1', CLOUD_NAMESPACE: 'my-site' }), { errors: [], warnings: [] });
+});
+
+test('云桥自检：检查原始命名空间，不清洗非法字符或截断；仅启用时要求 WebSocket', () => {
+  const check = ns => {
+    const env = { CLOUD_BRIDGE: '1', CLOUD_NAMESPACE: ns };
+    return validateConfig(configFromEnv(env), env);
+  };
+  for (const ns of [undefined, 'abc', 'bad!ns', ' site', 'a'.repeat(33)]) {
+    assert.equal(check(ns).warnings.length, 1);
+    assert.match(check(ns).warnings[0], /CLOUD_NAMESPACE/);
+  }
+  for (const ns of ['A_9-', 'my-site', 'a'.repeat(32)]) {
+    const { errors, warnings } = check(ns);
+    assert.deepEqual(warnings, []);
+    if (typeof WebSocket === 'function') assert.deepEqual(errors, []);
+    else assert.match(errors.join(), /WebSocket.*Node.*22/);
+  }
+  const original = Object.getOwnPropertyDescriptor(globalThis, 'WebSocket');
+  try {
+    Object.defineProperty(globalThis, 'WebSocket', { configurable: true, value: undefined });
+    assert.match(check('my-site').errors.join(), /WebSocket.*Node.*22/);
+    assert.deepEqual(validateConfig(configFromEnv({}), {}), { errors: [], warnings: [] });
+  } finally {
+    if (original) Object.defineProperty(globalThis, 'WebSocket', original);
+    else delete globalThis.WebSocket;
+  }
+});
+
+test('云桥启动：非法命名空间不创建云桥，健康检查区分未启用与尚未连接', async t => {
+  t.mock.method(MqttRoomBus.prototype, 'connectOne', () => {});
+  const dataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'mt-cloud-config-'));
+  const opts = { port: 0, host: '127.0.0.1', dataDir, quiet: true, cloudBridge: true, llm: { enabled: false } };
+  try {
+    await assert.rejects(createAppServer({ ...opts, adminToken: '换成32位以上随机串' }), /ADMIN_PASSWORD/);
+    for (const ns of ['abc', 'bad!ns', 'a'.repeat(33), 'valid_ns']) {
+      const enabled = ns === 'valid_ns';
+      if (enabled && typeof WebSocket !== 'function') {
+        await assert.rejects(async () => {
+          const app = await createAppServer({ ...opts, cloudNamespace: ns });
+          await app.close();
+        }, /WebSocket/);
+        continue;
+      }
+      const app = await createAppServer({ ...opts, cloudNamespace: ns });
+      try {
+        assert.equal(app.config.cloudBridge, enabled);
+        for (const route of ['/health', '/api/health']) {
+          const health = await (await fetch(`http://127.0.0.1:${app.port}${route}`)).json();
+          assert.deepEqual([health.ok, health.cloudBridge, health.cloudConnected], [true, enabled, false]);
+        }
+      } finally { await app.close(); }
+      assert.equal(fs.existsSync(path.join(dataDir, 'cloud-keys.json')), enabled);
+    }
+  } finally {
+    fs.rmSync(dataDir, { recursive: true, force: true });
+  }
 });
 
 test('.env.example 列出了服务端读取的全部环境变量，且不含会被原样启用的占位口令', () => {
@@ -62,6 +121,8 @@ test('Docker 镜像：COPY 列表覆盖 server.mjs 依赖的全部模块，且�
   }
   const ignored = read('.dockerignore').split('\n').map(s => s.trim()).filter(s => s && !s.startsWith('#'));
   const isIgnored = f => ignored.some(p => (p.endsWith('/') ? f.startsWith(p) : p.startsWith('*.') ? f.endsWith(p.slice(1)) : f === p));
+  assert.ok(!sources.includes('scripts'));
+  assert.ok(isIgnored('scripts/e2e.mjs') && isIgnored('.kiro/steering/project-rules.md'));
   // 服务端自己 import 的模块 + 浏览器（服务端模式）按 ES 模块加载的前端依赖
   const need = [...new Set([...importClosure('server.mjs'), ...moduleOrder(), 'dist/index.html', 'dist/style.css'])];
   for (const f of need) {
@@ -72,8 +133,6 @@ test('Docker 镜像：COPY 列表覆盖 server.mjs 依赖的全部模块，且�
 });
 
 test('请求体错误按客户端错误返回：JSON 格式错误或不是对象 400、请求体过大 413、不支持的方法 405；端口被占用时 createAppServer 拒绝而不是崩溃', async () => {
-  const { createAppServer } = await import('../server.mjs');
-  const os = await import('node:os');
   const dataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'mt-config-'));
   const app = await createAppServer({ port: 0, host: '127.0.0.1', dataDir, quiet: true, llm: { enabled: false } });
   try {

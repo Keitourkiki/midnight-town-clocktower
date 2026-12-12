@@ -1,4 +1,6 @@
-# 构建上下文只需要服务端模块、共享模块目录（core/ rules/ ai/ editions/）、dist/ 和 scripts/（见 Dockerfile 的 COPY 列表）
+# 构建上下文只需要服务端模块、共享模块目录（core/ rules/ ai/ editions/）和 dist/（见 Dockerfile 的 COPY 列表）
+scripts/
+.kiro/
 .env
 .env.*
 .data/

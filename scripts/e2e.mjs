@@ -118,9 +118,13 @@ async function launchOnce({ waitMs }) {
   const proc = spawn(exe, [
     '--headless=new', '--remote-debugging-port=0', `--user-data-dir=${userDir}`, '--no-first-run', '--no-default-browser-check',
     '--disable-gpu', '--disable-extensions', '--disable-background-networking', '--mute-audio',
+    ...(process.platform === 'linux' ? ['--no-sandbox', '--disable-dev-shm-usage'] : []),
     '--host-resolver-rules=MAP * ~NOTFOUND , EXCLUDE localhost , EXCLUDE 127.0.0.1', 'about:blank'
-  ], { stdio: 'ignore' });
-  let exited = null;
+  ], { stdio: ['ignore', 'ignore', 'pipe'] });
+  let exited = null, spawnError = null, stderr = '';
+  proc.stderr.setEncoding('utf8');
+  proc.stderr.on('data', chunk => { stderr = (stderr + chunk).slice(-4096); });
+  proc.once('error', e => { spawnError = e; });
   proc.once('exit', code => { exited = code ?? 'signal'; });
   const cleanup = async () => {
     try { proc.kill(); } catch {}
@@ -130,7 +134,8 @@ async function launchOnce({ waitMs }) {
   try {
     const portFile = path.join(userDir, 'DevToolsActivePort');
     // 不在进程退出时提前放弃：有的平台上启动器进程会先退出、由子进程打开端口。退出码只用来写进错误信息。
-    for (let t = 0; t < waitMs / 100 && !fs.existsSync(portFile); t++) await sleep(100);
+    for (let t = 0; t < waitMs / 100 && !spawnError && !fs.existsSync(portFile); t++) await sleep(100);
+    if (spawnError) throw spawnError;
     if (!fs.existsSync(portFile)) throw new Error(`浏览器 ${waitMs / 1000} 秒内没有打开调试端口${exited != null ? `（浏览器进程已退出：${exited}）` : ''}`);
     const [port, wsPath] = fs.readFileSync(portFile, 'utf8').trim().split(/\r?\n/);
     const ws = new WebSocket(`ws://127.0.0.1:${port}${wsPath}`);
@@ -146,6 +151,7 @@ async function launchOnce({ waitMs }) {
     };
   } catch (e) {
     await cleanup();
+    if (stderr.trim()) e.message += `\n浏览器标准错误末尾：\n${stderr.trim()}`;
     throw e;
   }
 }

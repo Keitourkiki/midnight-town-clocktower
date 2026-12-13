@@ -1,5 +1,6 @@
 import { BMR_GROUPS, BMR_ROLES } from './roles.mjs';
 import { BMR_GUIDE } from './guide.mjs';
+import { bmrApparentAlive } from './common.mjs';
 import { bmrDescribeSetup, bmrIsStandard, bmrOnSetup, bmrPlanSetup, bmrValidateSetup } from './setup.mjs';
 
 export function bmrEdition() {
@@ -14,5 +15,6 @@ export function bmrEdition() {
     describeSetup: bmrDescribeSetup,
     isStandardSetup: bmrIsStandard,
     onSetup: bmrOnSetup,
+    apparentAlive: bmrApparentAlive,
   };
 }

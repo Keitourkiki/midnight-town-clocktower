@@ -1,1 +1,32 @@
-// 黯月初升：共享状态查询。
+import { clearReminders } from '../../rules/reminders.mjs';
+
+export function bmrApparentAlive(room, i) {
+  const seat = room.seats[i];
+  return seat.alive && !seat.feigned;
+}
+
+export function bmrLivingNeighbors(room, i) {
+  const n = room.seats.length;
+  const neighbors = [];
+  for (const dir of [-1, 1]) {
+    for (let d = 1; d < n; d++) {
+      const j = (i + dir * d + n) % n;
+      if (!bmrApparentAlive(room, j)) continue;
+      if (!neighbors.includes(j)) neighbors.push(j);
+      break;
+    }
+  }
+  return neighbors;
+}
+
+export function bmrRevive(room, seat, by) {
+  const s = room.seats[seat];
+  if (!s || s.alive) return false;
+  Object.assign(s, {
+    alive: true, ghostVote: true, feigned: false, keepsAbility: false, bmrOncePer: {},
+    nightDone: false, nightTargets: [], nightChars: [], nightRole: null
+  });
+  clearReminders(room, r => r.key === 'used' && r.seat === seat);
+  room.ledger.push({ t: 'bmr_revive', day: room.day, seat, by });
+  return true;
+}

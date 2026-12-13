@@ -3,7 +3,7 @@
 <html lang="zh-CN">
 <head>
   <meta charset="utf-8">
-  <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'sha256-jEVKriRU8XYuXK/PNU8es3NnmtYGDODIQPo6mO7eOjk='; style-src 'self' 'unsafe-inline'; img-src 'self' data:; connect-src 'self' http://localhost:3000 http://127.0.0.1:* ws://127.0.0.1:* wss://broker-cn.emqx.io:8084 wss://broker.emqx.io:8084; base-uri 'none'">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'sha256-JEX9LczE8smnDBvTuMTSza4SKxbb5M/X5DGVfbo2BKM='; style-src 'self' 'unsafe-inline'; img-src 'self' data:; connect-src 'self' http://localhost:3000 http://127.0.0.1:* ws://127.0.0.1:* wss://broker-cn.emqx.io:8084 wss://broker.emqx.io:8084; base-uri 'none'">
   <meta name="viewport" content="width=device-width,initial-scale=1">
   <meta name="theme-color" content="#121316">
   <title>午夜镇 · 血染钟楼（多人联机版）</title>
@@ -1403,25 +1403,20 @@ function bmrIsStandard(roles) {
 
 function bmrValidateSetup(room, draft) {
   const n = room.seats.length;
-  const base = bmrCounts(n);
+  if (n < 5 || n > 15) throw new Error('黯月初升需要 5 至 15 人');
   if (!Array.isArray(draft?.roles) || draft.roles.length !== n) throw new Error('身份列表与座位数不一致');
   const roles = [...draft.roles];
   if (roles.some(r => typeof r !== 'string' || !Object.hasOwn(BMR_ROLES, r))) throw new Error('存在未知角色');
   if (new Set(roles).size !== n) throw new Error('同一角色不能分给两名玩家');
-  const counts = bmrDistribution(roles);
-  if (counts.demon !== 1) throw new Error('场上需要恰好一个恶魔');
-  if (roles.includes('godfather') && Math.abs(counts.outsider - base.outsider) !== 1) {
-    throw new Error('教父在场时，外来者人数须比基础配比多一人或少一人');
-  }
+  const demons = roles.filter(r => BMR_GROUPS.demon.includes(r));
+  if (demons.length !== 1) throw new Error('场上需要恰好一个恶魔');
   let grandchild = null, lunaticDemon = null;
   if (roles.includes('grandmother')) {
     const candidates = roles.flatMap((r, i) => r !== 'grandmother' && BMR_ROLES[r][4] === 'good' ? [i] : []);
-    grandchild = draft.grandchild ?? pick(candidates, setupRand);
-    if (!candidates.includes(grandchild)) throw new Error('孙子必须是祖母以外的善良玩家');
+    grandchild = candidates.includes(draft.grandchild) ? draft.grandchild : pick(candidates, setupRand) ?? null;
   }
   if (roles.includes('lunatic')) {
-    lunaticDemon = draft.lunaticDemon ?? roles.find(r => BMR_GROUPS.demon.includes(r));
-    if (!BMR_GROUPS.demon.includes(lunaticDemon)) throw new Error('疯子所见的身份必须是本剧本的恶魔');
+    lunaticDemon = BMR_GROUPS.demon.includes(draft.lunaticDemon) ? draft.lunaticDemon : demons[0];
   }
   const available = [...BMR_GROUPS.townsfolk, ...BMR_GROUPS.outsider].filter(r => !roles.includes(r));
   const preferred = Array.isArray(draft.bluffKeys) ? draft.bluffKeys.filter(r => available.includes(r)) : [];
@@ -1434,6 +1429,7 @@ function bmrDescribeSetup({ roles, grandchild, lunaticDemon }) {
   const notes = [`配板：${c.townsfolk}镇民 · ${c.outsider}外来者 · ${c.minion}爪牙 · ${c.demon}恶魔`];
   if (!bmrIsStandard(roles)) notes.unshift('⚠ 非标准配比：允许开局，不参与角色强度校准。');
   if (grandchild != null) notes.push(`祖母的孙子：${grandchild + 1}号【${BMR_ROLES[roles[grandchild]][0]}】`);
+  else if (roles.includes('grandmother')) notes.push('⚠ 没有其他善良玩家，无法指定孙子。');
   if (lunaticDemon) notes.push(`疯子所见的身份：【${BMR_ROLES[lunaticDemon][0]}】`);
   return { notes, pGood: null, score: null, good: null, evil: null };
 }
@@ -1501,7 +1497,7 @@ function bmrPlanSetup(room, { seatInfo } = {}) {
 function bmrOnSetup(room, plan) {
   clearReminders(room, r => r.key === 'grandchild');
   const by = plan.roles.indexOf('grandmother');
-  if (by >= 0) addReminder(room, { key: 'grandchild', seat: plan.grandchild, by, source: 'grandmother', while: 'always' });
+  if (by >= 0 && plan.grandchild != null) addReminder(room, { key: 'grandchild', seat: plan.grandchild, by, source: 'grandmother', while: 'always' });
   room.bmrLunaticDemon = plan.roles.includes('lunatic') ? plan.lunaticDemon : null;
 }
 

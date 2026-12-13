@@ -3,7 +3,7 @@
 <html lang="zh-CN">
 <head>
   <meta charset="utf-8">
-  <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'sha256-m+hP8ZEzs18Nde1ImaYavP2NXvzHt+mAC+cZNs7t9Wk='; style-src 'self' 'unsafe-inline'; img-src 'self' data:; connect-src 'self' http://localhost:3000 http://127.0.0.1:* ws://127.0.0.1:* wss://broker-cn.emqx.io:8084 wss://broker.emqx.io:8084; base-uri 'none'">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'sha256-HnAQnD1pM9JFtNV+KqF3ebgZSHpVeekWri3TuwF2Ff0='; style-src 'self' 'unsafe-inline'; img-src 'self' data:; connect-src 'self' http://localhost:3000 http://127.0.0.1:* ws://127.0.0.1:* wss://broker-cn.emqx.io:8084 wss://broker.emqx.io:8084; base-uri 'none'">
   <meta name="viewport" content="width=device-width,initial-scale=1">
   <meta name="theme-color" content="#121316">
   <title>午夜镇 · 血染钟楼（多人联机版）</title>
@@ -1074,6 +1074,20 @@ function setMaster(room, butlerSeat, seat) {
 
 // ── editions/bmr/common.mjs ──
 
+function bmrDiedToday(room, match = () => true) {
+  return room.ledger.some(e => e.day === room.day - 1 && e.cause !== 'night'
+    && (e.t === 'death' || e.t === 'bmr_feign') && match(room.seats[e.seat]));
+}
+
+// 只在实际唤醒结算时更新，不能因预提交、重复查看规格或被驱魔而改变。
+function bmrPoChargeOf(room, seat) {
+  return room.seats[seat].poCharge ? 3 : 1;
+}
+
+function bmrRecordPoChoice(room, seat, targets) {
+  room.seats[seat].poCharge = targets.length === 0;
+}
+
 function bmrApparentAlive(room, i) {
   const seat = room.seats[i];
   return seat.alive && !seat.feigned;
@@ -1103,6 +1117,60 @@ function bmrRevive(room, seat, by) {
   clearReminders(room, r => r.key === 'used' && r.seat === seat);
   room.ledger.push({ t: 'bmr_revive', day: room.day, seat, by });
   return true;
+}
+
+// ── editions/bmr/meta.mjs ──
+
+const bmrCharacterChoice = () => ({ count: 1, pool: Object.keys(BMR_ROLES) });
+const bmrUnused = (room, i, key) => !room.seats[i].bmrOncePer?.[key];
+
+function bmrDemonChoice(room, i, demon) {
+  if (demon === 'pukka') return { players: 1 };
+  if (room.day === 1) return null;
+  if (demon === 'shabaloth') return { players: 2 };
+  if (demon === 'zombuul') return bmrDiedToday(room) ? null : { players: 1 };
+  if (demon === 'po') return bmrPoChargeOf(room, i) === 3 ? { players: 3 } : { players: 1, optional: true };
+  return null;
+}
+
+// 依据设计文档第 5 节。旅店老板先于侍臣，教授先于造谣者。
+const BMR_NIGHT = {
+  lunatic: { order: [8, 20], choice: (room, i) => bmrDemonChoice(room, i, room.bmrLunaticDemon) },
+  sailor: { order: [11, 4], choice: () => ({ players: 1, aliveOnly: true }) },
+  innkeeper: { order: [0, 8], choice: room => room.day > 1 ? { players: 2 } : null },
+  courtier: { order: [19, 9], choice: (room, i) => bmrUnused(room, i, 'courtier')
+    ? { players: 0, characters: bmrCharacterChoice(), optional: true, once: true } : null },
+  godfather: { order: [21, 37], choice: room => room.day > 1 && bmrDiedToday(room, s => BMR_GROUPS.outsider.includes(s.role))
+    ? { players: 1 } : null },
+  devilsadvocate: { order: [22, 13], choice: (room, i) => ({
+    players: 1, aliveOnly: true, excludeLast: true, exclude: [room.seats[i].lastDevilsAdvocate].filter(Number.isInteger)
+  }) },
+  pukka: { order: [28, 26], choice: (room, i) => bmrDemonChoice(room, i, 'pukka') },
+  grandmother: { order: [40, 51] },
+  chambermaid: { order: [51, 70], choice: () => ({ players: 2, notSelf: true, aliveOnly: true }) },
+  gambler: { order: [0, 10], choice: room => room.day > 1 ? { players: 1, characters: bmrCharacterChoice() } : null },
+  exorcist: { order: [0, 21], choice: (room, i) => room.day > 1
+    ? { players: 1, excludeLast: true, exclude: [room.seats[i].lastExorcist].filter(Number.isInteger) } : null },
+  zombuul: { order: [0, 25], choice: (room, i) => bmrDemonChoice(room, i, 'zombuul') },
+  shabaloth: { order: [0, 27], choice: (room, i) => bmrDemonChoice(room, i, 'shabaloth') },
+  po: { order: [0, 28], choice: (room, i) => bmrDemonChoice(room, i, 'po') },
+  assassin: { order: [0, 36], choice: (room, i) => room.day > 1 && bmrUnused(room, i, 'assassin')
+    ? { players: 1, optional: true, once: true } : null },
+  professor: { order: [0, 38], choice: (room, i) => room.day > 1 && bmrUnused(room, i, 'professor') && room.seats.some(s => !s.alive)
+    ? { players: 1, deadOnly: true, optional: true, once: true } : null },
+  gossip: { order: [0, 43] },
+  moonchild: { order: [0, 50] }
+};
+
+function bmrBotTargets(room, i, role, choice) {
+  if (choice.optional && miscRand() < 0.5) return [];
+  const candidates = room.seats.map((_, j) => j).filter(j =>
+    !(choice.notSelf && i === j) && !choice.exclude?.includes(j)
+    && (!choice.aliveOnly || bmrApparentAlive(room, j)) && (!choice.deadOnly || !room.seats[j].alive));
+  return {
+    targets: shuffle(candidates, miscRand).slice(0, choice.players),
+    characters: choice.characters ? shuffle(choice.characters.pool, miscRand).slice(0, choice.characters.count) : []
+  };
 }
 
 // ── ai/config.mjs ──
@@ -1549,6 +1617,10 @@ function bmrEdition() {
     isStandardSetup: bmrIsStandard,
     onSetup: bmrOnSetup,
     apparentAlive: bmrApparentAlive,
+    night: BMR_NIGHT,
+    steps: {},
+    botTargets: bmrBotTargets,
+    strictNightInput: true,
   };
 }
 
@@ -5411,13 +5483,22 @@ function nightChoiceFor(room, i) {
   const role = abilityOf(s);
   const m = roleDef(role)?.night;
   if (!m) return null;
-  if (typeof m.choice === 'function') return m.choice(room, i) || null;
+  if (typeof m.choice === 'function') {
+    const choice = m.choice(room, i) || null;
+    // 若公开存活数不足（如侍女找不到两名其他玩家），不能要求提交不可能完成的选择。
+    if (choice?.aliveOnly && editionOf(room).apparentAlive) {
+      const available = room.seats.filter((_, j) => (!choice.notSelf || j !== i)
+        && !choice.exclude?.includes(j) && apparentAlive(room, j));
+      if (available.length < choice.players) return null;
+    }
+    return choice;
+  }
   const n = getNightRequiredCount(role, room.day);
   return n ? { players: n, notSelf: Boolean(m.notSelf) } : null;
 }
 
 /** 规格里是否有暗流涌动之外的要求（视图只在这时下发 nightChoice，暗流涌动的视图保持不变）。 */
-const isRichChoice = c => Boolean(c && (c.characters || c.optional || c.aliveOnly));
+const isRichChoice = c => Boolean(c && (c.characters || c.optional || c.aliveOnly || c.deadOnly || c.excludeLast));
 
 function botNightAct(room, i) {
   const s = room.seats[i];
@@ -5460,6 +5541,13 @@ function submitNightActionState(room, { playerToken, targets = [], characters = 
     ? [...new Set(targets.map(Number).filter(n => Number.isInteger(n) && n >= 0 && n < N))]
     : [];
   const cleanChars = Array.isArray(characters) ? [...new Set(characters.map(String).filter(k => roleDef(k)))] : [];
+  const ed = editionOf(room);
+  // 不允许把越界、重复目标或未知角色清洗成一次有效的主动放弃。
+  if (ed.strictNightInput && (!Array.isArray(targets) || !Array.isArray(characters)
+    || cleanTargets.length !== targets.length || cleanChars.length !== characters.length
+    || !targets.every(Number.isInteger) || !characters.every(k => typeof k === 'string'))) {
+    throw new Error('夜间选择含有重复或无效的玩家或角色');
+  }
   const skipped = Boolean(choice?.optional) && !cleanTargets.length && !cleanChars.length;
 
   if (!skipped) {
@@ -5469,7 +5557,13 @@ function submitNightActionState(room, { playerToken, targets = [], characters = 
     if (choice?.notSelf && cleanTargets.includes(idx)) {
       throw new Error(`【${roleName(role)}】必须选择除你自己以外的一名玩家`);
     }
-    if (choice?.aliveOnly && cleanTargets.some(t => !room.seats[t].alive)) {
+    if (choice?.excludeLast && cleanTargets.some(t => choice.exclude?.includes(t))) {
+      throw new Error('不能连续两晚选择同一名玩家');
+    }
+    if (choice?.deadOnly && cleanTargets.some(t => room.seats[t].alive)) {
+      throw new Error('只能选择死亡的玩家');
+    }
+    if (choice?.aliveOnly && cleanTargets.some(t => !apparentAlive(room, t))) {
       throw new Error(`【${roleName(role)}】只能选择存活的玩家`);
     }
     if (choice?.characters) {
@@ -5486,7 +5580,6 @@ function submitNightActionState(room, { playerToken, targets = [], characters = 
   s.nightChars = skipped ? [] : cleanChars;
   s.nightRole = role;
   s.nightDone = true;
-  const ed = editionOf(room);
   ed.onSubmit?.(room, idx, role, s.nightTargets);
   const note = ed.actionNote?.(room, idx, role, s.nightTargets, s.nightChars);
   addLog(room, note || `第 ${room.day} 夜：你已确认闭眼，静候黎明钟声。`, { seat: idx, cue: note ? role : null });
@@ -5517,7 +5610,7 @@ function beginNightResolution(room) {
     autoRest: false,
     // 黎明前玩家看到的存活状态与私密信息都冻结在入夜时：死亡与信息在黎明统一公布，
     // 避免从"谁先收到信息/谁先变成死亡"推断夜里发生了什么。
-    aliveAtStart: room.seats.map(s => s.alive),
+    aliveAtStart: room.seats.map((s, i) => apparentAlive(room, i)),
     // 本人看到的自己（身份、阵营、获得的能力、死后保留能力）同样冻结在入夜时，见 rules/view.mjs 的 frozenSelfOf。
     seatAtStart: room.seats.map((s, i) => ({ role: getApparentRole(s) || null, align: alignOf(room, i) || null, ability: s.ability || null, keepsAbility: Boolean(s.keepsAbility) })),
     outbox: [],

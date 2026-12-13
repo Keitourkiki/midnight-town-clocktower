@@ -1,5 +1,19 @@
 import { clearReminders } from '../../rules/reminders.mjs';
 
+export function bmrDiedToday(room, match = () => true) {
+  return room.ledger.some(e => e.day === room.day - 1 && e.cause !== 'night'
+    && (e.t === 'death' || e.t === 'bmr_feign') && match(room.seats[e.seat]));
+}
+
+// 只在实际唤醒结算时更新，不能因预提交、重复查看规格或被驱魔而改变。
+export function bmrPoChargeOf(room, seat) {
+  return room.seats[seat].poCharge ? 3 : 1;
+}
+
+export function bmrRecordPoChoice(room, seat, targets) {
+  room.seats[seat].poCharge = targets.length === 0;
+}
+
 export function bmrApparentAlive(room, i) {
   const seat = room.seats[i];
   return seat.alive && !seat.feigned;

@@ -8,7 +8,7 @@ import { addLog } from './log.mjs';
 import { editionOf, getNightRequiredCount, nightOrder, roleDef, roleName, scriptRoles } from './registry.mjs';
 import { expireReminders, setMaster } from './reminders.mjs';
 import { findSeatByToken } from './room.mjs';
-import { abilityOf, alignOf, getApparentRole, hasAbility } from './seats.mjs';
+import { abilityOf, alignOf, apparentAlive, getApparentRole, hasAbility } from './seats.mjs';
 import { checkWin } from './win.mjs';
 
 // ───────────────────────── 夜晚：玩家行动 ─────────────────────────
@@ -36,13 +36,22 @@ export function nightChoiceFor(room, i) {
   const role = abilityOf(s);
   const m = roleDef(role)?.night;
   if (!m) return null;
-  if (typeof m.choice === 'function') return m.choice(room, i) || null;
+  if (typeof m.choice === 'function') {
+    const choice = m.choice(room, i) || null;
+    // 若公开存活数不足（如侍女找不到两名其他玩家），不能要求提交不可能完成的选择。
+    if (choice?.aliveOnly && editionOf(room).apparentAlive) {
+      const available = room.seats.filter((_, j) => (!choice.notSelf || j !== i)
+        && !choice.exclude?.includes(j) && apparentAlive(room, j));
+      if (available.length < choice.players) return null;
+    }
+    return choice;
+  }
   const n = getNightRequiredCount(role, room.day);
   return n ? { players: n, notSelf: Boolean(m.notSelf) } : null;
 }
 
 /** 规格里是否有暗流涌动之外的要求（视图只在这时下发 nightChoice，暗流涌动的视图保持不变）。 */
-export const isRichChoice = c => Boolean(c && (c.characters || c.optional || c.aliveOnly));
+export const isRichChoice = c => Boolean(c && (c.characters || c.optional || c.aliveOnly || c.deadOnly || c.excludeLast));
 
 export function botNightAct(room, i) {
   const s = room.seats[i];
@@ -85,6 +94,13 @@ export function submitNightActionState(room, { playerToken, targets = [], charac
     ? [...new Set(targets.map(Number).filter(n => Number.isInteger(n) && n >= 0 && n < N))]
     : [];
   const cleanChars = Array.isArray(characters) ? [...new Set(characters.map(String).filter(k => roleDef(k)))] : [];
+  const ed = editionOf(room);
+  // 不允许把越界、重复目标或未知角色清洗成一次有效的主动放弃。
+  if (ed.strictNightInput && (!Array.isArray(targets) || !Array.isArray(characters)
+    || cleanTargets.length !== targets.length || cleanChars.length !== characters.length
+    || !targets.every(Number.isInteger) || !characters.every(k => typeof k === 'string'))) {
+    throw new Error('夜间选择含有重复或无效的玩家或角色');
+  }
   const skipped = Boolean(choice?.optional) && !cleanTargets.length && !cleanChars.length;
 
   if (!skipped) {
@@ -94,7 +110,13 @@ export function submitNightActionState(room, { playerToken, targets = [], charac
     if (choice?.notSelf && cleanTargets.includes(idx)) {
       throw new Error(`【${roleName(role)}】必须选择除你自己以外的一名玩家`);
     }
-    if (choice?.aliveOnly && cleanTargets.some(t => !room.seats[t].alive)) {
+    if (choice?.excludeLast && cleanTargets.some(t => choice.exclude?.includes(t))) {
+      throw new Error('不能连续两晚选择同一名玩家');
+    }
+    if (choice?.deadOnly && cleanTargets.some(t => room.seats[t].alive)) {
+      throw new Error('只能选择死亡的玩家');
+    }
+    if (choice?.aliveOnly && cleanTargets.some(t => !apparentAlive(room, t))) {
       throw new Error(`【${roleName(role)}】只能选择存活的玩家`);
     }
     if (choice?.characters) {
@@ -111,7 +133,6 @@ export function submitNightActionState(room, { playerToken, targets = [], charac
   s.nightChars = skipped ? [] : cleanChars;
   s.nightRole = role;
   s.nightDone = true;
-  const ed = editionOf(room);
   ed.onSubmit?.(room, idx, role, s.nightTargets);
   const note = ed.actionNote?.(room, idx, role, s.nightTargets, s.nightChars);
   addLog(room, note || `第 ${room.day} 夜：你已确认闭眼，静候黎明钟声。`, { seat: idx, cue: note ? role : null });
@@ -142,7 +163,7 @@ function beginNightResolution(room) {
     autoRest: false,
     // 黎明前玩家看到的存活状态与私密信息都冻结在入夜时：死亡与信息在黎明统一公布，
     // 避免从"谁先收到信息/谁先变成死亡"推断夜里发生了什么。
-    aliveAtStart: room.seats.map(s => s.alive),
+    aliveAtStart: room.seats.map((s, i) => apparentAlive(room, i)),
     // 本人看到的自己（身份、阵营、获得的能力、死后保留能力）同样冻结在入夜时，见 rules/view.mjs 的 frozenSelfOf。
     seatAtStart: room.seats.map((s, i) => ({ role: getApparentRole(s) || null, align: alignOf(room, i) || null, ability: s.ability || null, keepsAbility: Boolean(s.keepsAbility) })),
     outbox: [],

@@ -44,7 +44,7 @@ export function bmrResolveDeath(room, target, { by = null, assassin = false, cau
   if (result.outcome === 'feign') {
     s.feigned = true;
     s.keepsAbility = true;
-    room.ledger.push({ t: 'bmr_feign', ...event, by });
+    room.ledger.push({ t: 'bmr_feign', ...event, cause, by });
   } else {
     s.alive = false;
     s.feigned = false;

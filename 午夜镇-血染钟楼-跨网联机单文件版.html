@@ -3,7 +3,7 @@
 <html lang="zh-CN">
 <head>
   <meta charset="utf-8">
-  <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'sha256-1gKeD67O8b5eRJLl7CSM7xxyBykBphWDHWlJ5wh3sXA='; style-src 'self' 'unsafe-inline'; img-src 'self' data:; connect-src 'self' http://localhost:3000 http://127.0.0.1:* ws://127.0.0.1:* wss://broker-cn.emqx.io:8084 wss://broker.emqx.io:8084; base-uri 'none'">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'sha256-ymTC5gVRWpRc4dTIfUdCj5Kes/cBSmi8ifYaBH39AJI='; style-src 'self' 'unsafe-inline'; img-src 'self' data:; connect-src 'self' http://localhost:3000 http://127.0.0.1:* ws://127.0.0.1:* wss://broker-cn.emqx.io:8084 wss://broker.emqx.io:8084; base-uri 'none'">
   <meta name="viewport" content="width=device-width,initial-scale=1">
   <meta name="theme-color" content="#121316">
   <title>午夜镇 · 血染钟楼（多人联机版）</title>
@@ -833,6 +833,111 @@ const ROLE_GROUPS = {
   minion:    ['poisoner', 'spy', 'scarlet', 'baron'],
   demon:     ['imp']
 };
+
+// ── editions/bmr/roles.mjs ──
+const BMR_ROLES = {
+  // 镇民（13）
+  grandmother: ['祖母',       '镇民', '在你的首个夜晚，你会得知一名善良玩家和他的角色。如果恶魔杀死了他，你也会死亡。', '👵', 'good'],
+  sailor:      ['水手',       '镇民', '每个夜晚，你要选择一名存活的玩家：你或他之一会醉酒直到下个黄昏。你不会死亡。', '⚓', 'good'],
+  chambermaid: ['侍女',       '镇民', '每个夜晚，你要选择除你以外的两名存活的玩家：你会得知他们中有几人在当晚因其自身能力而被唤醒。', '🛏', 'good'],
+  exorcist:    ['驱魔人',     '镇民', '每个夜晚*，你要选择一名玩家（与上个夜晚不同）：如果你选中了恶魔，他会得知你是驱魔人，但他当晚不会因其自身能力被唤醒。', '✝', 'good'],
+  innkeeper:   ['旅店老板',   '镇民', '每个夜晚*，你要选择两名玩家：他们当晚不会死亡，但其中一人会醉酒直到下个黄昏。', '🍻', 'good'],
+  gambler:     ['赌徒',       '镇民', '每个夜晚*，你要选择一名玩家并猜测该玩家的角色：如果你猜错了，你会死亡。', '🎲', 'good'],
+  gossip:      ['造谣者',     '镇民', '每个白天，你可以公开发表一个声明。如果该声明正确，在当晚会有一名玩家死亡。', '🗣', 'good'],
+  courtier:    ['侍臣',       '镇民', '每局游戏限一次，在夜晚时，你可以选择一个角色：如果该角色在场，该角色之一从当晚开始醉酒三天三夜。', '🎭', 'good'],
+  professor:   ['教授',       '镇民', '每局游戏限一次，在夜晚时*，你可以选择一名死亡的玩家：如果他是镇民，你会将他起死回生。', '🧪', 'good'],
+  minstrel:    ['吟游诗人',   '镇民', '当一名爪牙死于处决时，除了你和旅行者以外的所有其他玩家醉酒直到明天黄昏。', '🎻', 'good'],
+  tealady:     ['茶艺师',     '镇民', '如果与你邻近的两名存活的玩家是善良的，他们不会死亡。', '🍵', 'good'],
+  pacifist:    ['和平主义者', '镇民', '被处决的善良玩家可能不会死亡。', '🕊', 'good'],
+  fool:        ['弄臣',       '镇民', '当你首次将要死亡时，你不会死亡。', '🃏', 'good'],
+
+  // 外来者（4）
+  tinker:      ['修补匠', '外来者', '你随时可能死亡。', '🔧', 'good'],
+  moonchild:   ['月之子', '外来者', '当你得知你死亡时，你要公开选择一名存活的玩家。如果他是善良的，在当晚他会死亡。', '🌙', 'good'],
+  goon:        ['莽夫',   '外来者', '每个夜晚，首个使用其自身能力选择了你的玩家会醉酒直到下个黄昏。你会转变为他的阵营。', '👊', 'good'],
+  lunatic:     ['疯子',   '外来者', '你以为你是一个恶魔，但其实你不是。恶魔知道你是疯子以及你在每个夜晚选择了哪些玩家。', '🌑', 'good'],
+
+  // 爪牙（4）
+  godfather:      ['教父',       '爪牙', '在你的首个夜晚，你会得知有哪些外来者角色在场。如果有外来者在白天死亡，你会在当晚被唤醒并且你要选择一名玩家：他死亡。［-1或+1外来者］', '🤵', 'evil'],
+  devilsadvocate:  ['魔鬼代言人', '爪牙', '每个夜晚，你要选择一名存活的玩家（与上个夜晚不同）：如果明天白天他被处决，他不会死亡。', '⚖', 'evil'],
+  assassin:        ['刺客',       '爪牙', '每局游戏限一次，在夜晚时*，你可以选择一名玩家：他死亡，即使因为任何原因让他不会死亡。', '🗡', 'evil'],
+  mastermind:      ['主谋',       '爪牙', '如果恶魔因为死于处决而因此导致游戏结束时，再额外进行一个夜晚和一个白天。在那个白天如果有玩家被处决，他的阵营落败。', '🕴', 'evil'],
+
+  // 恶魔（4）
+  zombuul:   ['僵怖',   '恶魔', '每个夜晚*，如果今天白天没有人死亡，你会被唤醒并要选择一名玩家：他死亡。当你首次死亡后，你仍存活，但会被当作死亡。', '🧟', 'evil'],
+  pukka:     ['普卡',   '恶魔', '每个夜晚，你要选择一名玩家：他中毒。上个因你的能力中毒的玩家会死亡并恢复健康。', '🦂', 'evil'],
+  shabaloth: ['沙巴洛斯', '恶魔', '每个夜晚*，你要选择两名玩家：他们死亡。你上个夜晚选择过且当前死亡的玩家之一可能会被你反刍。', '👹', 'evil'],
+  po:        ['珀',     '恶魔', '每个夜晚*，你可以选择一名玩家：他死亡。如果你上次选择时没有选择任何玩家，当晚你要选择三名玩家：他们死亡。', '🌺', 'evil']
+};
+
+const BMR_GROUPS = {
+  townsfolk: ['grandmother', 'sailor', 'chambermaid', 'exorcist', 'innkeeper', 'gambler', 'gossip', 'courtier', 'professor', 'minstrel', 'tealady', 'pacifist', 'fool'],
+  outsider: ['tinker', 'moonchild', 'goon', 'lunatic'],
+  minion: ['godfather', 'devilsadvocate', 'assassin', 'mastermind'],
+  demon: ['zombuul', 'pukka', 'shabaloth', 'po']
+};
+
+// ── editions/bmr/guide.mjs ──
+const BMR_GUIDE = {
+  title: '黯月初升 · 玩法指南',
+  sections: [
+    {
+      h: '从第一天开始记死亡时间',
+      items: [
+        '把白天被处决的人、实际死亡的人和次日黎明公布的死者分开记。处决可能无人死亡，夜里也可能有多人死亡或有人复活。',
+        '能力中的星号表示首夜除外。每天讨论时先还原前一天发生的事，再核对夜里谁选择了谁。普卡的中毒和死亡就分属两个夜晚。',
+        '僵怖第一次死亡后仍能行动。若怀疑死者中藏着恶魔，可以再次提名看起来已经死亡的玩家。'
+      ]
+    },
+    {
+      h: '如何核对信息',
+      items: [
+        '先请大家各自报出选择，再讨论谁可能醉酒。若两人先后选中过莽夫，选择顺序会影响判断。',
+        '公开声明时尽量只说一件可以核实的事。其他玩家也可以发表声明，给真正的造谣者打掩护。',
+        '处决后对局还在继续，先回顾主谋是否可能在场。额外一天里，处决善良玩家会让善良阵营落败。'
+      ]
+    }
+  ],
+  tips: {
+    grandmother: '先让孙子独立说出身份，再私下核对。公开你们的关系可能让恶魔一次带走两人。',
+    sailor: '记下每晚选过谁，次日问对方的能力是否正常，再判断醉酒落在了谁身上。',
+    chambermaid: '连续两晚保留一名目标，只换另一名，再对照两晚各自应该醒来的角色。',
+    exorcist: '提前准备两个交替目标。即使当晚有人死亡，也要考虑造谣者等其他死因。',
+    innkeeper: '保护关键玩家后，次日提醒两人各自核对信息，其中一人可能醉酒。',
+    gambler: '先与目标核对角色，再决定要不要下注。即使活到天亮，也要考虑醉酒和保护。',
+    gossip: '把声明原话和日期记下来。尽量用一个明确的座位或角色，让次日的死亡更容易解释。',
+    courtier: '先根据死亡节奏锁定一个角色，再发动能力，记好效果覆盖的三个夜晚。',
+    professor: '先问清死者生前的角色和行动记录。选中外来者也会消耗这次机会。',
+    minstrel: '疑似爪牙被处决后，把下一晚的信息单独标记，第二天再找其他证据核对。',
+    tealady: '每次有人死亡或复活后，沿两个方向重新找最近的存活邻座，再判断保护是否成立。',
+    pacifist: '有人被处决却活了下来，先询问其他保护来源，别急着替他担保。',
+    fool: '第一次逃过死亡时先查是否还有其他保护，弄清自己的一次免死是否已经消耗。',
+    tinker: '有重要线索就尽早分享。你可能随时死亡，别把自己的死当成恶魔行动的确证。',
+    moonchild: '提前准备一名可疑的存活目标，得知死讯时公开选择，便于大家次日追查死因。',
+    goon: '私下记录每次阵营变化和可能选中你的人，临近终局时尤其要确认当前阵营。',
+    lunatic: '若你选择的人连续存活，试着私下核实同伴身份，也要考虑真恶魔可能故意配合你的选择。',
+    godfather: '把首夜得知的外来者名单记好。白天有人死亡时，提前想好当晚可能要选择的目标。',
+    devilsadvocate: '每天留意谁最可能被处决，交替安排保护，避免连续两晚选择同一人。',
+    assassin: '留意多次逃过死亡的玩家，把唯一一次行动留给最需要突破保护的时机。',
+    mastermind: '恶魔被处决后别急着暴露身份。想好额外一天怎样说服大家处决善良玩家。',
+    zombuul: '记录白天是否真的有人死亡。假死后留好幽灵票，也要留意谁正准备再次提名你。',
+    pukka: '分两列记录今晚下毒与上晚中毒的目标，避免把预期死亡时间算早一晚。',
+    shabaloth: '记住上一晚的两名目标，若其中一人复活，重新评估他能带回哪些线索。',
+    po: '决定是否蓄力前，先估计自己能否活到下次行动，再准备三个不同的目标。'
+  },
+};
+
+// ── editions/bmr/edition.mjs ──
+
+function bmrEdition() {
+  return {
+    id: 'bmr',
+    name: '黯月初升',
+    roles: BMR_ROLES,
+    groups: BMR_GROUPS,
+    guide: BMR_GUIDE,
+  };
+}
 
 // ── ai/config.mjs ──
 // AI 说书人的风格配置：模式（目标胜率）、强度（温度）、白天即时裁定的预设。
@@ -3708,6 +3813,7 @@ function startGameState(room, { playerToken, clientHistory }) {
   if (room.hostToken !== playerToken && !isSt) {
     throw new Error('仅房主或说书人可以开启新对局');
   }
+  if (editionOf(room).preview) throw new Error('该剧本尚未开放');
   mergeClientHistory(room, clientHistory, playerToken);
 
   const N = room.seats.length;
@@ -4210,6 +4316,7 @@ function setEditionState(room, { playerToken, edition }) {
   if (room.hostToken !== playerToken && !isStorytellerToken(room, playerToken)) throw new Error('仅房主或说书人可以切换剧本');
   const ed = editionById(edition);
   if (ed.id !== edition) throw new Error('未知的剧本');
+  if (ed.preview) throw new Error('该剧本尚未开放');
   if (room.edition === ed.id) return;
   room.edition = ed.id;
   addLog(room, `📜 剧本切换为《${ed.name}》。`);
@@ -7934,7 +8041,9 @@ let INFO_EVIDENCE = null;
 let PUBLIC_EVIDENCE = null;
 function index() {
   if (!ROLE_INDEX) {
-    EDITIONS = new Map([tbEdition(), snvEdition()].map(ed => [ed.id, ed]));
+    // 仅登记的剧本暂不开放选择与开局。移除 preview 后自动启用完整的对局契约测试。
+    const editions = [tbEdition(), snvEdition(), { ...bmrEdition(), preview: true }];
+    EDITIONS = new Map(editions.map(ed => [ed.id, ed]));
     ROLE_INDEX = new Map();
     INFO_EVIDENCE = new Map();
     PUBLIC_EVIDENCE = new Map();
@@ -7952,10 +8061,11 @@ function index() {
   return ROLE_INDEX;
 }
 
-/** 全部剧本（按登记顺序）。 */
-function allEditions() {
+/** 按登记顺序返回剧本。大厅仅列出已开放的剧本。 */
+function allEditions({ playableOnly = false } = {}) {
   index();
-  return [...EDITIONS.values()];
+  const editions = [...EDITIONS.values()];
+  return playableOnly ? editions.filter(ed => !ed.preview) : editions;
 }
 
 function editionById(id) {
@@ -10947,7 +11057,7 @@ $('roomCodeInput').onkeydown = e => e.key === 'Enter' && joinRoom();
 $('createSeatCountSelect').onchange = () => !room && render();
 $('roomSeatCountSelect').onchange = e => run('set_seat_count', { seatCount: +e.target.value }, `已调整为 ${e.target.value} 人局`);
 $('stModeSelect').innerHTML = Object.entries(ST_MODES).map(([k, m]) => `<option value="${k}">${m.label}</option>`).join('');
-$('editionSelect').innerHTML = allEditions().map(ed => `<option value="${ed.id}">${esc(ed.name)}</option>`).join('');
+$('editionSelect').innerHTML = allEditions({ playableOnly: true }).map(ed => `<option value="${ed.id}">${esc(ed.name)}</option>`).join('');
 $('editionSelect').onchange = e => run('set_edition', { edition: e.target.value }, `剧本已切换为《${editionById(e.target.value).name}》`);
 $('stIntensitySelect').innerHTML = ST_INTENSITIES.map(x => `<option value="${x.value}">${x.label}</option>`).join('');
 $('stModeSelect').onchange = e => run('st_config', { mode: e.target.value }, `说书人风格：${ST_MODES[e.target.value].label}`);

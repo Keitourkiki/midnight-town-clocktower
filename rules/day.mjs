@@ -334,6 +334,7 @@ export function setEditionState(room, { playerToken, edition }) {
   if (room.hostToken !== playerToken && !isStorytellerToken(room, playerToken)) throw new Error('仅房主或说书人可以切换剧本');
   const ed = editionById(edition);
   if (ed.id !== edition) throw new Error('未知的剧本');
+  if (ed.preview) throw new Error('该剧本尚未开放');
   if (room.edition === ed.id) return;
   room.edition = ed.id;
   addLog(room, `📜 剧本切换为《${ed.name}》。`);

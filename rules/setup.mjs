@@ -26,6 +26,7 @@ export function startGameState(room, { playerToken, clientHistory }) {
   if (room.hostToken !== playerToken && !isSt) {
     throw new Error('仅房主或说书人可以开启新对局');
   }
+  if (editionOf(room).preview) throw new Error('该剧本尚未开放');
   mergeClientHistory(room, clientHistory, playerToken);
 
   const N = room.seats.length;

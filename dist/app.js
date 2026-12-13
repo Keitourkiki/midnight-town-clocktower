@@ -1532,7 +1532,7 @@ $('roomCodeInput').onkeydown = e => e.key === 'Enter' && joinRoom();
 $('createSeatCountSelect').onchange = () => !room && render();
 $('roomSeatCountSelect').onchange = e => run('set_seat_count', { seatCount: +e.target.value }, `已调整为 ${e.target.value} 人局`);
 $('stModeSelect').innerHTML = Object.entries(ST_MODES).map(([k, m]) => `<option value="${k}">${m.label}</option>`).join('');
-$('editionSelect').innerHTML = allEditions().map(ed => `<option value="${ed.id}">${esc(ed.name)}</option>`).join('');
+$('editionSelect').innerHTML = allEditions({ playableOnly: true }).map(ed => `<option value="${ed.id}">${esc(ed.name)}</option>`).join('');
 $('editionSelect').onchange = e => run('set_edition', { edition: e.target.value }, `剧本已切换为《${editionById(e.target.value).name}》`);
 $('stIntensitySelect').innerHTML = ST_INTENSITIES.map(x => `<option value="${x.value}">${x.label}</option>`).join('');
 $('stModeSelect').onchange = e => run('st_config', { mode: e.target.value }, `说书人风格：${ST_MODES[e.target.value].label}`);

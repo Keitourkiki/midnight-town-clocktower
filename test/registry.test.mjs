@@ -7,7 +7,7 @@ import {
   allEditions, applyAction, sanitizeRoomForViewer, nightChoiceFor, hasAbility, nextTimerAt, runTimers
 } from '../engine.mjs';
 import { ensureCloudKeys, createCloudSnapshot, decodeCloudSnapshotForViewer, cloudCryptoAvailable } from '../cloud.mjs';
-import { nightOrder } from '../rules/registry.mjs';
+import { nightOrder, roleKeyByName } from '../rules/registry.mjs';
 
 // v1 engine.mjs 里的写法，原样抄在这里作为对照。P2 唯一有意的改动：守鸦人改为官方流程（夜里死亡后被唤醒再选），
 // 夜晚行动阶段不再预选目标。
@@ -154,6 +154,42 @@ const CROSS_GAME_KEYS = new Set(['playerHistory']);
 // 每个种子是一局 AI 配板的 7–10 人局（7 人局没有外来者）：种子与人数多一些，才更可能碰到酒鬼、首夜换身份这类视角差异。
 const CONTRACT_SEEDS = 8;
 
+test('登记表：黯月初升排在两个已有剧本之后，按编号能取回同一份定义', () => {
+  const editions = allEditions();
+  assert.deepEqual(editions.slice(0, 3).map(ed => ed.id), ['tb', 'snv', 'bmr']);
+  assert.equal(editions[2].name, '黯月初升');
+  assert.equal(editionOf({ edition: 'bmr' }), editions[2]);
+  assert.deepEqual(allEditions({ playableOnly: true }).map(ed => ed.id), ['tb', 'snv']);
+});
+
+test('黯月初升：四组按 13/4/4/4 分配，图标互异且阵营与分组一致', () => {
+  const { roles, groups } = editionOf({ edition: 'bmr' });
+  const counts = { townsfolk: 13, outsider: 4, minion: 4, demon: 4 };
+  for (const [team, n] of Object.entries(counts)) {
+    assert.equal(groups[team].length, n, team);
+    for (const key of groups[team]) {
+      assert.equal(roleAlign(key), ['minion', 'demon'].includes(team) ? 'evil' : 'good');
+    }
+  }
+  assert.equal(new Set(Object.values(roles).map(r => r[3])).size, 25);
+});
+
+test('登记表：所有剧本的角色键与中文名唯一，角色资料完整且可按名称反查', () => {
+  const keys = new Set();
+  const names = new Set();
+  for (const ed of allEditions()) {
+    for (const [key, [name, , ability, icon, align]] of Object.entries(ed.roles)) {
+      assert.ok(key.trim() && !keys.has(key), `${ed.id} 角色键无效或重复：${key}`);
+      assert.ok(name.trim() && !names.has(name), `${ed.id} 角色名无效或重复：${name}`);
+      keys.add(key);
+      names.add(name);
+      assert.ok(ability.trim() && icon.trim(), `${key} 缺少能力文字或图标`);
+      assert.ok(['good', 'evil'].includes(align), `${key} 默认阵营无效`);
+      assert.equal(roleKeyByName(name), key);
+    }
+  }
+});
+
 for (const ed of allEditions()) {
   test(`剧本契约（${ed.id}）：角色表、四个阵营分组与新手提示一一对应，每个角色都登记在本剧本下`, () => {
     const roles = Object.keys(ed.roles);
@@ -170,6 +206,24 @@ for (const ed of allEditions()) {
       }
     }
   });
+
+  if (ed.preview) {
+    test(`剧本契约（${ed.id}）：未开放的剧本不能切换或从存档直接开局`, () => {
+      const room = createRoomState({ code: 'REG002', hostName: 'h', hostToken: cTok(0), seatCount: 7 });
+      for (const phase of ['lobby', 'end']) {
+        room.phase = phase;
+        assert.throws(() => applyAction(room, 'set_edition', { edition: ed.id }, cTok(0)), /尚未开放/);
+        assert.equal(room.edition, DEFAULT_EDITION);
+      }
+      room.phase = 'lobby';
+      room.edition = ed.id;
+      const seats = structuredClone(room.seats);
+      assert.throws(() => applyAction(room, 'start', {}, cTok(0)), /尚未开放/);
+      assert.equal(room.phase, 'lobby');
+      assert.deepEqual(room.seats, seats);
+    });
+    continue;
+  }
 
   test(`剧本契约（${ed.id}）：开局、首夜结算中、首日、终局四个时点云快照与服务端视图一致且不越权；同房再开一局（${ed.id === DEFAULT_EDITION ? '' : '再切回暗流涌动，'}JSON 往返）没有残留的单局字段（${CONTRACT_SEEDS} 个种子）`, { skip: !cloudCryptoAvailable() && '当前环境没有 WebCrypto' }, async () => {
     for (let k = 0; k < CONTRACT_SEEDS; k++) await contractGame(ed, `contract-${ed.id}-${k}`, 7 + (k % 4));

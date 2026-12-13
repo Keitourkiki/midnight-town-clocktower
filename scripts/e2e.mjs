@@ -500,6 +500,7 @@ async function snvMode(cdp) {
     await host.click('#createRoomBtn');
     const code = (await host.waitFor(`(document.getElementById('roomCodeDisplay')?.textContent || '').trim().match(/^[A-Z0-9]{6}$/)?.[0]`, '建房')).trim();
     check(`建房后大厅有剧本选择，默认暗流涌动（${code}）`, (await host.visible('#editionRow')) && (await host.eval(`document.getElementById('editionSelect').value`)) === 'tb' && !(await host.visible('#editionNote')));
+    check('大厅只列出已开放剧本', await host.eval(`Array.from(document.getElementById('editionSelect').options, o => o.value).join(',') === 'tb,snv'`));
     await host.setValue('#editionSelect', 'snv');
     await host.waitFor(`(document.getElementById('scriptArtSub')?.textContent || '').includes('梦殒春宵 25角色')`, '切换为梦殒春宵');
     check('切换剧本后显示梦殒春宵与实验性说明', (await host.visible('#editionNote')) && (await host.text('#scriptArtName')) === '梦殒春宵' && (await host.text('#editionNote')).includes('实验性剧本'));

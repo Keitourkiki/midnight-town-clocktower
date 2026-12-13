@@ -2,6 +2,11 @@
 
 import { editionOf, roleAlign, roleDef } from './registry.mjs';
 
+export const trulyAlive = (room, i) => room.seats[i].alive;
+
+// 公开投票资格与显示状态一致，胜负判定仍读取真实存活状态。
+export const apparentAlive = (room, i) => editionOf(room).apparentAlive?.(room, i) ?? trulyAlive(room, i);
+
 export function getApparentRole(seat) {
   if (!seat) return null;
   if (seat.role === 'drunk' && seat.drunkAs) return seat.drunkAs;

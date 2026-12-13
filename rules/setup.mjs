@@ -41,7 +41,8 @@ export function startGameState(room, { playerToken, clientHistory }) {
       virginUsed: false, slayerUsed: false, slayerHit: false, nightDone: false, nightTargets: [], dayEndReady: false,
       // 剧本写在座位上的单局状态（哲学家获得的能力、亡骨魔留下的死后能力、夜里选的角色、博学者与杂耍艺人的使用记录）：
       // 同房再开一局、换剧本时不清掉，上一局的能力会盖过新身份、死人还能在夜里行动、白天能力被判为"已经用过"。
-      ability: null, abilityFrom: null, keepsAbility: false, nightChars: [], nightRole: null, savantDay: null, artistFreeFails: 0, juggle: null
+      ability: null, abilityFrom: null, keepsAbility: false, nightChars: [], nightRole: null, savantDay: null, artistFreeFails: 0, juggle: null,
+      feigned: false, bmrOncePer: {}, lastExorcist: null, lastDevilsAdvocate: null, pukkaCharge: false, poCharge: false
     });
   });
   Object.assign(room, {

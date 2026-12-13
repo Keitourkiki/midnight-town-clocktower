@@ -200,7 +200,7 @@ export function sanitizeRoomForViewer(room, viewerToken) {
       isHostSeat: Boolean(s.playerToken && s.playerToken === room.hostToken),
       isMe: i === mySeat,
       ready: s.ready,
-      alive: frozenAlive ? frozenAlive[i] : s.alive,
+      alive: frozenAlive ? frozenAlive[i] : (editionOf(room).apparentAlive?.(room, i) ?? s.alive),
       ghostVote: s.ghostVote,
       // 夜里谁还在"行动中"会暴露谁有夜间目标（恶魔、投毒者、占卜师……），只有说书人和本人能看到。
       nightDone: room.phase !== 'night' || isStoryteller || i === mySeat ? s.nightDone : null,

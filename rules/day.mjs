@@ -10,7 +10,7 @@ import { miscChance } from './random.mjs';
 import { editionById, editionOf, roleAlign, roleName, roleTeam, scriptRoles } from './registry.mjs';
 import { masterOf } from './reminders.mjs';
 import { findSeatByToken, isStorytellerToken } from './room.mjs';
-import { alignOf, getApparentRole } from './seats.mjs';
+import { alignOf, apparentAlive, getApparentRole } from './seats.mjs';
 import { startGameState } from './setup.mjs';
 import { isHealthy } from './status.mjs';
 import { checkWin } from './win.mjs';
@@ -89,8 +89,7 @@ export function nominateState(room, { playerToken, targetSeat }) {
   if (idx === -1 && !isSt) throw new Error('你尚未入座');
 
   if (!isSt) {
-    const me = room.seats[idx];
-    if (!me.alive) {
+    if (!apparentAlive(room, idx)) {
       throw new Error('亡灵可以发言和举手投票，但不能发起提名');
     }
     if (room.nominators.includes(idx)) {
@@ -161,7 +160,7 @@ export function nominateState(room, { playerToken, targetSeat }) {
   };
   room.pendingBotVotes = null;
 
-  const aliveCount = room.seats.filter(s => s.alive).length;
+  const aliveCount = room.seats.filter((s, i) => apparentAlive(room, i)).length;
   const need = Math.ceil(aliveCount / 2);
   const blockNeed = room.onTheBlock ? Math.max(need, room.onTheBlock.votes + 1) : need;
 
@@ -176,14 +175,15 @@ export function nominateState(room, { playerToken, targetSeat }) {
 
   room.seats.forEach((s, i) => {
     if (s.occupantType !== 'bot') return;
-    if (!s.alive && !s.ghostVote) {
+    const alive = apparentAlive(room, i);
+    if (!alive && !s.ghostVote) {
       room.voteState.votes[i] = false;
       return;
     }
     const isEvil = alignOf(room, i) === 'evil';
     const targetEvil = alignOf(room, targetSeat) === 'evil';
     let p = isEvil ? (targetEvil ? 0.12 : 0.82) : 0.52;
-    if (!s.alive) p *= 0.5;
+    if (!alive) p *= 0.5;
     room.voteState.votes[i] = miscChance(p);
   });
 
@@ -234,7 +234,7 @@ export function castVoteState(room, { playerToken, yes }) {
   const me = room.seats[idx];
   // 网页上大家是同时表决的；允许改票会让主人"先举后放"绕过管家限制，所以每人只能表决一次（对应线下按顺序数手）。
   if (typeof room.voteState.votes[idx] === 'boolean') throw new Error('你已经表决过了');
-  if (!me.alive && !me.ghostVote && yes) {
+  if (!apparentAlive(room, idx) && !me.ghostVote && yes) {
     throw new Error('你的亡灵票已耗尽，无法再投赞成票');
   }
 
@@ -260,7 +260,7 @@ export function checkVoteComplete(room) {
   if (room.phase !== 'vote' || !room.voteState) return;
   const allVoted = room.seats.every((s, i) => {
     if (s.occupantType !== 'human') return true;
-    if (!s.alive && !s.ghostVote) {
+    if (!apparentAlive(room, i) && !s.ghostVote) {
       room.voteState.votes[i] = false;
       return true;
     }
@@ -284,14 +284,14 @@ export function finishVote(room) {
 
   room.seats.forEach((s, i) => {
     if (votes[i]) {
-      if (!s.alive && s.ghostVote) {
+      if (!apparentAlive(room, i) && s.ghostVote) {
         s.ghostVote = false;
       }
       voters.push(i);
     }
   });
 
-  const aliveCount = room.seats.filter(s => s.alive).length;
+  const aliveCount = room.seats.filter((s, i) => apparentAlive(room, i)).length;
   const need = Math.ceil(aliveCount / 2);
   const yesCount = voters.length;
   const voterNames = voters.map(i => `${i + 1}号`).join('、') || '无人';
@@ -439,29 +439,37 @@ export function endDay(room) {
     const execIdx = block.seat;
     const execSeat = room.seats[execIdx];
     const wasAlive = execSeat.alive;
-    execSeat.alive = false;
+    const outcome = editionOf(room).resolveExecution?.(room, execIdx) ?? { died: true };
     room.lastExecutedSeat = execIdx;
-    room.ledger.push({ t: 'death', day: room.day, seat: execIdx, cause: 'exec', ...(block.mad ? { mad: true } : {}) });
-    if (wasAlive) onSeatDeath(room, execIdx, 'exec');
-    editionOf(room).onExecute?.(room, execIdx);
-    if (block.mad) {
-      if (block.replaced != null) addLog(room, `⚖ 每天最多处决一人：处决台上的 ${block.replaced + 1} 号「${room.seats[block.replaced].name}」今天不再被处决。`);
-      addLog(room, `⚔ 说书人宣布：${execIdx + 1} 号「${execSeat.name}」没有做到"疯狂"，被处决（算作今天的处决）！`, { cue: 'execute' });
+    if (!outcome.died) {
+      room.ledger.push({ t: 'execution', day: room.day, seat: execIdx, died: false });
+      // 假死对外仍按死亡公告，不公开免死来源。
+      const result = outcome.feigned ? '被正式处决' : '被处决但未死亡';
+      addLog(room, `⚔ 黄昏钟声敲响，处决台上的 ${execIdx + 1} 号「${execSeat.name}」${result}！`, { cue: 'execute' });
     } else {
-      addLog(room, `⚔ 黄昏钟声敲响，处决台上的 ${execIdx + 1} 号「${execSeat.name}」被正式处决！`, { cue: 'execute' });
-    }
+      execSeat.alive = false;
+      room.ledger.push({ t: 'death', day: room.day, seat: execIdx, cause: 'exec', ...(block.mad ? { mad: true } : {}) });
+      if (wasAlive) onSeatDeath(room, execIdx, 'exec');
+      editionOf(room).onExecute?.(room, execIdx);
+      if (block.mad) {
+        if (block.replaced != null) addLog(room, `⚖ 每天最多处决一人：处决台上的 ${block.replaced + 1} 号「${room.seats[block.replaced].name}」今天不再被处决。`);
+        addLog(room, `⚔ 说书人宣布：${execIdx + 1} 号「${execSeat.name}」没有做到"疯狂"，被处决（算作今天的处决）！`, { cue: 'execute' });
+      } else {
+        addLog(room, `⚔ 黄昏钟声敲响，处决台上的 ${execIdx + 1} 号「${execSeat.name}」被正式处决！`, { cue: 'execute' });
+      }
 
-    if (execSeat.role === 'saint' && isHealthy(room, execIdx)) {
-      addLog(room, `✟ 【圣徒殉道】被处决的 ${execIdx + 1} 号「${execSeat.name}」是善良的【圣徒】！圣徒蒙冤陨落，邪恶阵营立即获胜！`, { cue: 'saint' });
-      room.winner = '邪恶阵营获胜（圣徒死于处决）';
-      checkWin(room);
-      return;
-    }
+      if (execSeat.role === 'saint' && isHealthy(room, execIdx)) {
+        addLog(room, `✟ 【圣徒殉道】被处决的 ${execIdx + 1} 号「${execSeat.name}」是善良的【圣徒】！圣徒蒙冤陨落，邪恶阵营立即获胜！`, { cue: 'saint' });
+        room.winner = '邪恶阵营获胜（圣徒死于处决）';
+        checkWin(room);
+        return;
+      }
 
-    if (execSeat.role === 'imp') {
-      checkScarletWomanTakeover(room, aliveBefore);
+      if (execSeat.role === 'imp') {
+        checkScarletWomanTakeover(room, aliveBefore);
+      }
+      editionOf(room).afterExecute?.(room, execIdx);
     }
-    editionOf(room).afterExecute?.(room, execIdx);
     if (room.phase === 'end') return;
   } else {
     room.lastExecutedSeat = null;

@@ -3,7 +3,7 @@
 <html lang="zh-CN">
 <head>
   <meta charset="utf-8">
-  <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'sha256-JEX9LczE8smnDBvTuMTSza4SKxbb5M/X5DGVfbo2BKM='; style-src 'self' 'unsafe-inline'; img-src 'self' data:; connect-src 'self' http://localhost:3000 http://127.0.0.1:* ws://127.0.0.1:* wss://broker-cn.emqx.io:8084 wss://broker.emqx.io:8084; base-uri 'none'">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'sha256-qM83PDYvhWQJPeEQYxNMQwjaAhBfy7WekEf7ooGsKuk='; style-src 'self' 'unsafe-inline'; img-src 'self' data:; connect-src 'self' http://localhost:3000 http://127.0.0.1:* ws://127.0.0.1:* wss://broker-cn.emqx.io:8084 wss://broker.emqx.io:8084; base-uri 'none'">
   <meta name="viewport" content="width=device-width,initial-scale=1">
   <meta name="theme-color" content="#121316">
   <title>午夜镇 · 血染钟楼（多人联机版）</title>
@@ -2093,6 +2093,11 @@ function beliefFromLedger(room, opts) {
 // 座位相关的小工具：表面角色、持有的能力、阵营、显示名、存活邻座、编号文字。
 
 
+const trulyAlive = (room, i) => room.seats[i].alive;
+
+// 公开投票资格与显示状态一致，胜负判定仍读取真实存活状态。
+const apparentAlive = (room, i) => editionOf(room).apparentAlive?.(room, i) ?? trulyAlive(room, i);
+
 function getApparentRole(seat) {
   if (!seat) return null;
   if (seat.role === 'drunk' && seat.drunkAs) return seat.drunkAs;
@@ -3259,6 +3264,7 @@ function checkWin(room) {
   // 剧本可以阻止善良获胜（镜像双子：双子都存活时善良无法获胜）。这时只剩两人存活，同样是邪恶获胜（官方规则："If just two players are left alive, evil wins."）。
   const blocked = !impAlive && Boolean(editionOf(room).blocksGoodWin?.(room));
   if (!impAlive && !room.winner && !blocked) {
+    if (editionOf(room).onDemonDown?.(room)) return false;
     room.winner = '善良阵营获胜（恶魔已伏诛）';
   } else if (aliveCount <= 2 && (impAlive || blocked) && !room.winner) {
     room.winner = impAlive ? '邪恶阵营获胜（恶魔屠城）' : '邪恶阵营获胜（只剩两名玩家存活）';
@@ -3958,7 +3964,8 @@ function startGameState(room, { playerToken, clientHistory }) {
       virginUsed: false, slayerUsed: false, slayerHit: false, nightDone: false, nightTargets: [], dayEndReady: false,
       // 剧本写在座位上的单局状态（哲学家获得的能力、亡骨魔留下的死后能力、夜里选的角色、博学者与杂耍艺人的使用记录）：
       // 同房再开一局、换剧本时不清掉，上一局的能力会盖过新身份、死人还能在夜里行动、白天能力被判为"已经用过"。
-      ability: null, abilityFrom: null, keepsAbility: false, nightChars: [], nightRole: null, savantDay: null, artistFreeFails: 0, juggle: null
+      ability: null, abilityFrom: null, keepsAbility: false, nightChars: [], nightRole: null, savantDay: null, artistFreeFails: 0, juggle: null,
+      feigned: false, bmrOncePer: {}, lastExorcist: null, lastDevilsAdvocate: null, pukkaCharge: false, poCharge: false
     });
   });
   Object.assign(room, {
@@ -4201,8 +4208,7 @@ function nominateState(room, { playerToken, targetSeat }) {
   if (idx === -1 && !isSt) throw new Error('你尚未入座');
 
   if (!isSt) {
-    const me = room.seats[idx];
-    if (!me.alive) {
+    if (!apparentAlive(room, idx)) {
       throw new Error('亡灵可以发言和举手投票，但不能发起提名');
     }
     if (room.nominators.includes(idx)) {
@@ -4273,7 +4279,7 @@ function nominateState(room, { playerToken, targetSeat }) {
   };
   room.pendingBotVotes = null;
 
-  const aliveCount = room.seats.filter(s => s.alive).length;
+  const aliveCount = room.seats.filter((s, i) => apparentAlive(room, i)).length;
   const need = Math.ceil(aliveCount / 2);
   const blockNeed = room.onTheBlock ? Math.max(need, room.onTheBlock.votes + 1) : need;
 
@@ -4288,14 +4294,15 @@ function nominateState(room, { playerToken, targetSeat }) {
 
   room.seats.forEach((s, i) => {
     if (s.occupantType !== 'bot') return;
-    if (!s.alive && !s.ghostVote) {
+    const alive = apparentAlive(room, i);
+    if (!alive && !s.ghostVote) {
       room.voteState.votes[i] = false;
       return;
     }
     const isEvil = alignOf(room, i) === 'evil';
     const targetEvil = alignOf(room, targetSeat) === 'evil';
     let p = isEvil ? (targetEvil ? 0.12 : 0.82) : 0.52;
-    if (!s.alive) p *= 0.5;
+    if (!alive) p *= 0.5;
     room.voteState.votes[i] = miscChance(p);
   });
 
@@ -4346,7 +4353,7 @@ function castVoteState(room, { playerToken, yes }) {
   const me = room.seats[idx];
   // 网页上大家是同时表决的；允许改票会让主人"先举后放"绕过管家限制，所以每人只能表决一次（对应线下按顺序数手）。
   if (typeof room.voteState.votes[idx] === 'boolean') throw new Error('你已经表决过了');
-  if (!me.alive && !me.ghostVote && yes) {
+  if (!apparentAlive(room, idx) && !me.ghostVote && yes) {
     throw new Error('你的亡灵票已耗尽，无法再投赞成票');
   }
 
@@ -4372,7 +4379,7 @@ function checkVoteComplete(room) {
   if (room.phase !== 'vote' || !room.voteState) return;
   const allVoted = room.seats.every((s, i) => {
     if (s.occupantType !== 'human') return true;
-    if (!s.alive && !s.ghostVote) {
+    if (!apparentAlive(room, i) && !s.ghostVote) {
       room.voteState.votes[i] = false;
       return true;
     }
@@ -4396,14 +4403,14 @@ function finishVote(room) {
 
   room.seats.forEach((s, i) => {
     if (votes[i]) {
-      if (!s.alive && s.ghostVote) {
+      if (!apparentAlive(room, i) && s.ghostVote) {
         s.ghostVote = false;
       }
       voters.push(i);
     }
   });
 
-  const aliveCount = room.seats.filter(s => s.alive).length;
+  const aliveCount = room.seats.filter((s, i) => apparentAlive(room, i)).length;
   const need = Math.ceil(aliveCount / 2);
   const yesCount = voters.length;
   const voterNames = voters.map(i => `${i + 1}号`).join('、') || '无人';
@@ -4551,29 +4558,37 @@ function endDay(room) {
     const execIdx = block.seat;
     const execSeat = room.seats[execIdx];
     const wasAlive = execSeat.alive;
-    execSeat.alive = false;
+    const outcome = editionOf(room).resolveExecution?.(room, execIdx) ?? { died: true };
     room.lastExecutedSeat = execIdx;
-    room.ledger.push({ t: 'death', day: room.day, seat: execIdx, cause: 'exec', ...(block.mad ? { mad: true } : {}) });
-    if (wasAlive) onSeatDeath(room, execIdx, 'exec');
-    editionOf(room).onExecute?.(room, execIdx);
-    if (block.mad) {
-      if (block.replaced != null) addLog(room, `⚖ 每天最多处决一人：处决台上的 ${block.replaced + 1} 号「${room.seats[block.replaced].name}」今天不再被处决。`);
-      addLog(room, `⚔ 说书人宣布：${execIdx + 1} 号「${execSeat.name}」没有做到"疯狂"，被处决（算作今天的处决）！`, { cue: 'execute' });
+    if (!outcome.died) {
+      room.ledger.push({ t: 'execution', day: room.day, seat: execIdx, died: false });
+      // 假死对外仍按死亡公告，不公开免死来源。
+      const result = outcome.feigned ? '被正式处决' : '被处决但未死亡';
+      addLog(room, `⚔ 黄昏钟声敲响，处决台上的 ${execIdx + 1} 号「${execSeat.name}」${result}！`, { cue: 'execute' });
     } else {
-      addLog(room, `⚔ 黄昏钟声敲响，处决台上的 ${execIdx + 1} 号「${execSeat.name}」被正式处决！`, { cue: 'execute' });
-    }
+      execSeat.alive = false;
+      room.ledger.push({ t: 'death', day: room.day, seat: execIdx, cause: 'exec', ...(block.mad ? { mad: true } : {}) });
+      if (wasAlive) onSeatDeath(room, execIdx, 'exec');
+      editionOf(room).onExecute?.(room, execIdx);
+      if (block.mad) {
+        if (block.replaced != null) addLog(room, `⚖ 每天最多处决一人：处决台上的 ${block.replaced + 1} 号「${room.seats[block.replaced].name}」今天不再被处决。`);
+        addLog(room, `⚔ 说书人宣布：${execIdx + 1} 号「${execSeat.name}」没有做到"疯狂"，被处决（算作今天的处决）！`, { cue: 'execute' });
+      } else {
+        addLog(room, `⚔ 黄昏钟声敲响，处决台上的 ${execIdx + 1} 号「${execSeat.name}」被正式处决！`, { cue: 'execute' });
+      }
 
-    if (execSeat.role === 'saint' && isHealthy(room, execIdx)) {
-      addLog(room, `✟ 【圣徒殉道】被处决的 ${execIdx + 1} 号「${execSeat.name}」是善良的【圣徒】！圣徒蒙冤陨落，邪恶阵营立即获胜！`, { cue: 'saint' });
-      room.winner = '邪恶阵营获胜（圣徒死于处决）';
-      checkWin(room);
-      return;
-    }
+      if (execSeat.role === 'saint' && isHealthy(room, execIdx)) {
+        addLog(room, `✟ 【圣徒殉道】被处决的 ${execIdx + 1} 号「${execSeat.name}」是善良的【圣徒】！圣徒蒙冤陨落，邪恶阵营立即获胜！`, { cue: 'saint' });
+        room.winner = '邪恶阵营获胜（圣徒死于处决）';
+        checkWin(room);
+        return;
+      }
 
-    if (execSeat.role === 'imp') {
-      checkScarletWomanTakeover(room, aliveBefore);
+      if (execSeat.role === 'imp') {
+        checkScarletWomanTakeover(room, aliveBefore);
+      }
+      editionOf(room).afterExecute?.(room, execIdx);
     }
-    editionOf(room).afterExecute?.(room, execIdx);
     if (room.phase === 'end') return;
   } else {
     room.lastExecutedSeat = null;
@@ -8677,7 +8692,7 @@ function sanitizeRoomForViewer(room, viewerToken) {
       isHostSeat: Boolean(s.playerToken && s.playerToken === room.hostToken),
       isMe: i === mySeat,
       ready: s.ready,
-      alive: frozenAlive ? frozenAlive[i] : s.alive,
+      alive: frozenAlive ? frozenAlive[i] : (editionOf(room).apparentAlive?.(room, i) ?? s.alive),
       ghostVote: s.ghostVote,
       // 夜里谁还在"行动中"会暴露谁有夜间目标（恶魔、投毒者、占卜师……），只有说书人和本人能看到。
       nightDone: room.phase !== 'night' || isStoryteller || i === mySeat ? s.nightDone : null,
@@ -9230,7 +9245,7 @@ async function createCloudSnapshot(room) {
     fp: await tokenFingerprint(s.playerToken),
     isHostSeat: Boolean(s.playerToken && s.playerToken === room.hostToken),
     ready: s.ready,
-    alive: frozen ? frozen[i] : s.alive,
+    alive: frozen ? frozen[i] : (editionOf(room).apparentAlive?.(room, i) ?? s.alive),
     ghostVote: s.ghostVote,
     nightDone: night ? null : s.nightDone,
     dayEndReady: s.dayEndReady,

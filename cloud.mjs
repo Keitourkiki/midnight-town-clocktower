@@ -444,7 +444,7 @@ export async function createCloudSnapshot(room) {
     fp: await tokenFingerprint(s.playerToken),
     isHostSeat: Boolean(s.playerToken && s.playerToken === room.hostToken),
     ready: s.ready,
-    alive: frozen ? frozen[i] : s.alive,
+    alive: frozen ? frozen[i] : (editionOf(room).apparentAlive?.(room, i) ?? s.alive),
     ghostVote: s.ghostVote,
     nightDone: night ? null : s.nightDone,
     dayEndReady: s.dayEndReady,

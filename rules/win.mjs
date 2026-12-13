@@ -28,6 +28,7 @@ export function checkWin(room) {
   // 剧本可以阻止善良获胜（镜像双子：双子都存活时善良无法获胜）。这时只剩两人存活，同样是邪恶获胜（官方规则："If just two players are left alive, evil wins."）。
   const blocked = !impAlive && Boolean(editionOf(room).blocksGoodWin?.(room));
   if (!impAlive && !room.winner && !blocked) {
+    if (editionOf(room).onDemonDown?.(room)) return false;
     room.winner = '善良阵营获胜（恶魔已伏诛）';
   } else if (aliveCount <= 2 && (impAlive || blocked) && !room.winner) {
     room.winner = impAlive ? '邪恶阵营获胜（恶魔屠城）' : '邪恶阵营获胜（只剩两名玩家存活）';

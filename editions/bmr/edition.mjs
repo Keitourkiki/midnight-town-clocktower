@@ -1,5 +1,6 @@
 import { BMR_GROUPS, BMR_ROLES } from './roles.mjs';
 import { BMR_GUIDE } from './guide.mjs';
+import { bmrApplyDecision, bmrExorcistStep, bmrPoStep, bmrPukkaActive, bmrPukkaStep, bmrShabalothStep, bmrZombuulStep } from './act.mjs';
 import { bmrApparentAlive } from './common.mjs';
 import { BMR_NIGHT, bmrBotTargets } from './meta.mjs';
 import { bmrDescribeSetup, bmrIsStandard, bmrOnSetup, bmrPlanSetup, bmrValidateSetup } from './setup.mjs';
@@ -18,7 +19,15 @@ export function bmrEdition() {
     onSetup: bmrOnSetup,
     apparentAlive: bmrApparentAlive,
     night: BMR_NIGHT,
-    steps: {},
+    steps: {
+      exorcist: bmrExorcistStep, zombuul: bmrZombuulStep, pukka: bmrPukkaStep,
+      shabaloth: bmrShabalothStep, po: bmrPoStep
+    },
+    wakeSeats: Object.fromEntries(BMR_GROUPS.demon.map(role => [
+      role, (room, seats) => seats.filter(i => room.night?.exorcised !== i)
+    ])),
+    applyDecision: bmrApplyDecision,
+    reminderWhile: { pukka: bmrPukkaActive },
     botTargets: bmrBotTargets,
     strictNightInput: true,
   };

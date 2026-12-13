@@ -13,6 +13,7 @@ import { publicDemonBelief, analyzeRoom, setupScale } from '../storyteller.mjs';
 import { roleAlign, roleTeam, pick, shuffle, setRandomSource, setRandomStreams, seededRandom, cryptoRand } from '../core.mjs';
 import { beliefFromLedger } from '../ai/evaluate.mjs';
 import { sourceParams } from '../ai/evidence.mjs';
+import { apparentAlive } from '../rules/seats.mjs';
 
 // ── 模拟玩家档 ──
 // v1（简单档）：所有善良玩家都按 AI 说书人的"公开信念"行动，等于假设信息都按 AI 设想的比例分享了。
@@ -124,7 +125,9 @@ function richNightChoice(room, i, c) {
   if (c.optional && agentRand() < 0.5) return { targets: [], characters: [] };
   let pool = [...Array(N).keys()];
   if (c.notSelf) pool = pool.filter(x => x !== i);
-  if (c.aliveOnly) pool = pool.filter(x => room.seats[x].alive);
+  if (c.aliveOnly) pool = pool.filter(x => apparentAlive(room, x));
+  if (c.deadOnly) pool = pool.filter(x => !room.seats[x].alive);
+  if (c.exclude?.length) pool = pool.filter(x => !c.exclude.includes(x));
   let targets = shuffle(pool, agentRand).slice(0, c.players || 0);
   const role = room.seats[i].ability ?? room.seats[i].role;
   if (SUSPECT_FIRST.has(role) && roleAlign(room.seats[i].role) === 'good' && c.players) {
@@ -334,7 +337,8 @@ export function playRoom(room, { onDay = null } = {}) {
       const s = room.seats.find(x => hasAbility(x) && !x.nightDone && x.occupantType === 'human');
       if (!s) throw new Error(`夜晚卡住：day ${room.day}`);
       const choice = nightChoiceFor(room, s.index);
-      applyAction(room, 'night_action', isRichChoice(choice) ? richNightChoice(room, s.index, choice) : { targets: nightTargets(room, s.index, choice?.players || 0) }, tok(s.index));
+      const useSpec = isRichChoice(choice) || (room.edition === 'bmr' && choice);
+      applyAction(room, 'night_action', useSpec ? richNightChoice(room, s.index, choice) : { targets: nightTargets(room, s.index, choice?.players || 0) }, tok(s.index));
     } else if (room.phase === 'day') {
       if (room.stPending && !room.stPending.stepKey) {
         applyAction(room, 'st_decide', { key: room.stPending.recommended }, 'sim_st');

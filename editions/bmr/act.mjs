@@ -1,9 +1,104 @@
-import { onSeatDeath } from '../../rules/night.mjs';
-import { addReminder, reminders } from '../../rules/reminders.mjs';
+import { nightPrivate, onSeatDeath } from '../../rules/night.mjs';
+import { roleTeam } from '../../rules/registry.mjs';
+import { addReminder, clearReminders, drunkIn, reminderActive, reminders } from '../../rules/reminders.mjs';
 import { alignOf } from '../../rules/seats.mjs';
 import { isHealthy } from '../../rules/status.mjs';
-import { bmrApparentAlive, bmrLivingNeighbors } from './common.mjs';
+import { bmrApparentAlive, bmrDiedToday, bmrLivingNeighbors, bmrPoChargeOf, bmrRecordPoChoice, bmrRevive } from './common.mjs';
 import { bmrDeathOutcome } from './death.mjs';
+
+function bmrWoke(room, seat) {
+  room.ledger.push({ t: 'bmr_woke', day: room.day, seat });
+}
+
+export function bmrExorcistStep(room, i) {
+  const s = room.seats[i];
+  const [target] = s.nightTargets;
+  if (room.day === 1 || target == null) return;
+  s.lastExorcist = target;
+  if (!isHealthy(room, i)) return;
+  bmrWoke(room, i);
+  const demon = room.seats[target];
+  if (!demon.alive || roleTeam(demon.role) !== 'demon') return;
+  room.night.exorcised = target;
+  nightPrivate(room, `【驱魔人】${i + 1} 号是驱魔人，今晚选中了你（${target + 1} 号），你不会因自身能力被唤醒。`, target, 'exorcist');
+  // 本剧本只有一个恶魔。驱魔人和恶魔之间没有其他行动，直接处理上夜遗留效果，
+  // 随后 wakeSeats 跳过恶魔本人的选择，不能把预提交当作唤醒或蓄力。
+  if (demon.role === 'pukka') return bmrPukkaStep(room, target);
+  if (demon.role === 'shabaloth') return bmrShabalothStep(room, target);
+}
+
+function bmrShabalothAttack(room, i) {
+  if (room.night?.exorcised === i || !isHealthy(room, i)) return;
+  const targets = room.seats[i].nightTargets;
+  if (targets.length !== 2) return;
+  bmrWoke(room, i);
+  room.ledger.push({ t: 'bmr_shabaloth', day: room.day, seat: i, targets: [...targets] });
+  for (const target of targets) bmrResolveDeath(room, target, { by: i });
+}
+
+export function bmrShabalothStep(room, i) {
+  if (room.day === 1 || !isHealthy(room, i)) return;
+  const last = room.ledger.find(e => e.t === 'bmr_shabaloth' && e.day === room.day - 1 && e.seat === i);
+  const dead = last?.targets.filter(t => !room.seats[t].alive) || [];
+  if (!dead.length) return bmrShabalothAttack(room, i);
+  return {
+    kind: 'bmr_regurgitate', seat: i, title: '沙巴洛斯 · 是否反刍上夜的目标？',
+    candidates: [null, ...dead].map(seat => ({
+      key: seat == null ? 'none' : 'revive' + seat,
+      label: seat == null ? '不反刍' : `复活 ${seat + 1} 号「${room.seats[seat].name}」`,
+      truthful: true, effect: { revive: seat }
+    }))
+  };
+}
+
+export function bmrApplyDecision(room, pending, candidate) {
+  if (pending.kind === 'bmr_regurgitate') {
+    const target = candidate.effect.revive;
+    if (target != null) bmrRevive(room, target, pending.seat);
+    bmrShabalothAttack(room, pending.seat);
+  }
+}
+
+export function bmrPoStep(room, i) {
+  if (room.day === 1 || room.night?.exorcised === i) return;
+  const targets = room.seats[i].nightTargets;
+  const count = bmrPoChargeOf(room, i);
+  if (targets.length !== count && !(count === 1 && !targets.length)) return;
+  bmrRecordPoChoice(room, i, targets);
+  if (!targets.length || !isHealthy(room, i)) return;
+  bmrWoke(room, i);
+  for (const target of targets) bmrResolveDeath(room, target, { by: i });
+}
+
+// 不对普卡自己的标记递归调用 isHealthy。其他来源的醉毒会暂停而非移除该标记。
+export function bmrPukkaActive(room, mark, roles) {
+  const i = mark.by;
+  const s = room.seats[i];
+  return Boolean(s?.alive && (roles ? roles[i] : s.role) === 'pukka' && !drunkIn(room, i, roles)
+    && !reminders(room).some(r => r.key === 'poisoned' && r.seat === i && r.source !== 'pukka' && reminderActive(room, r, roles)));
+}
+
+export function bmrPukkaStep(room, i) {
+  if (!isHealthy(room, i)) return;
+  const previous = reminders(room).find(r => r.key === 'poisoned' && r.source === 'pukka' && r.by === i);
+  if (previous) {
+    bmrResolveDeath(room, previous.seat, { by: i });
+    clearReminders(room, r => r === previous);
+  }
+  if (room.night?.exorcised === i || !room.seats[i].alive || !isHealthy(room, i)) return;
+  const [seat] = room.seats[i].nightTargets;
+  if (seat == null) return;
+  bmrWoke(room, i);
+  addReminder(room, { key: 'poisoned', source: 'pukka', seat, by: i, while: 'pukka' });
+}
+
+export function bmrZombuulStep(room, i) {
+  if (room.day === 1 || bmrDiedToday(room) || !isHealthy(room, i)) return;
+  const [target] = room.seats[i].nightTargets;
+  if (target == null) return;
+  bmrWoke(room, i);
+  bmrResolveDeath(room, target, { by: i });
+}
 
 function bmrTeaLadyProtects(room, target) {
   return room.seats.some((s, i) => {

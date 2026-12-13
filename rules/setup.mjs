@@ -112,14 +112,14 @@ function validateSetupDraft(room, d) {
   return { roles, drunkAs, redHerring, bluffKeys };
 }
 
-export function storytellerSetupState(room, { playerToken, op, roles, drunkAs, redHerring, bluffKeys, twin }) {
+export function storytellerSetupState(room, { playerToken, op, roles, drunkAs, redHerring, bluffKeys, twin, grandchild, lunaticDemon }) {
   requireStoryteller(room, playerToken);
   if (room.phase !== 'setup' || !room.setupDraft) throw new Error('当前不在发身份阶段');
   if (op === 'regen') {
     const plan = planFor(room, room.allowPresets ? resolvePreset(room.code, room.seats.length) : {});
     room.setupDraft = { ...plan, edited: false, ai: { roles: [...plan.roles], pGood: plan.pGood } };
   } else if (op === 'update') {
-    const draft = validateSetupDraft(room, { roles, drunkAs, redHerring, bluffKeys, twin });
+    const draft = validateSetupDraft(room, { roles, drunkAs, redHerring, bluffKeys, twin, grandchild, lunaticDemon });
     const ed = editionOf(room);
     const desc = ed.describeSetup ? ed.describeSetup(draft) : describeSetup({ ...draft, seatInfo: seatInfoOf(room) });
     if (!ed.describeSetup && !isStandardSetup(draft.roles)) {

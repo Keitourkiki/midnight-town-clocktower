@@ -1,5 +1,6 @@
 import { BMR_GROUPS, BMR_ROLES } from './roles.mjs';
 import { BMR_GUIDE } from './guide.mjs';
+import { bmrDescribeSetup, bmrIsStandard, bmrOnSetup, bmrPlanSetup, bmrValidateSetup } from './setup.mjs';
 
 export function bmrEdition() {
   return {
@@ -8,5 +9,10 @@ export function bmrEdition() {
     roles: BMR_ROLES,
     groups: BMR_GROUPS,
     guide: BMR_GUIDE,
+    planSetup: bmrPlanSetup,
+    validateSetup: bmrValidateSetup,
+    describeSetup: bmrDescribeSetup,
+    isStandardSetup: bmrIsStandard,
+    onSetup: bmrOnSetup,
   };
 }

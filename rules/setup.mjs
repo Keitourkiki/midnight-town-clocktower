@@ -60,7 +60,9 @@ export function startGameState(room, { playerToken, clientHistory }) {
     stTargetJitter: Math.round(((setupRand() + setupRand() + setupRand() - 1.5) / 1.5) * (KNOWLEDGE.storyteller?.targetJitter ?? 0) * 1000) / 1000
   });
   delete room.coverWorlds;
-  // 以后的剧本可以在这里清掉自己的单局字段。
+  // 从黯月初升切换到其他剧本时，新剧本不会清理上一局的延长或伪装身份。
+  delete room.bmrMastermind;
+  delete room.bmrLunaticDemon;
   editionOf(room).onReset?.(room);
 
   const locks = room.allowPresets ? resolvePreset(room.code, N) : {};

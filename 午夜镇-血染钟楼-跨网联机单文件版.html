@@ -3,7 +3,7 @@
 <html lang="zh-CN">
 <head>
   <meta charset="utf-8">
-  <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'sha256-G76zH703Vd5NgPiK2JpowSvOn8sfPfbFcODZNmPqvsc='; style-src 'self' 'unsafe-inline'; img-src 'self' data:; connect-src 'self' http://localhost:3000 http://127.0.0.1:* ws://127.0.0.1:* wss://broker-cn.emqx.io:8084 wss://broker.emqx.io:8084; base-uri 'none'">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'sha256-29Um+H+Y5Kf8gnacRmRRridhntlwUXlOQwMykYjDL5A='; style-src 'self' 'unsafe-inline'; img-src 'self' data:; connect-src 'self' http://localhost:3000 http://127.0.0.1:* ws://127.0.0.1:* wss://broker-cn.emqx.io:8084 wss://broker.emqx.io:8084; base-uri 'none'">
   <meta name="viewport" content="width=device-width,initial-scale=1">
   <meta name="theme-color" content="#121316">
   <title>午夜镇 · 血染钟楼（多人联机版）</title>
@@ -3841,7 +3841,9 @@ function startGameState(room, { playerToken, clientHistory }) {
     stTargetJitter: Math.round(((setupRand() + setupRand() + setupRand() - 1.5) / 1.5) * (KNOWLEDGE.storyteller?.targetJitter ?? 0) * 1000) / 1000
   });
   delete room.coverWorlds;
-  // 以后的剧本可以在这里清掉自己的单局字段。
+  // 从黯月初升切换到其他剧本时，新剧本不会清理上一局的延长或伪装身份。
+  delete room.bmrMastermind;
+  delete room.bmrLunaticDemon;
   editionOf(room).onReset?.(room);
 
   const locks = room.allowPresets ? resolvePreset(room.code, N) : {};
@@ -4469,6 +4471,8 @@ function endDay(room) {
     }
   }
 
+  // 处决已结算（包括无人被处决和处决未死亡），由剧本先处理当日的特殊胜负。
+  editionOf(room).afterDusk?.(room);
   if (checkWin(room)) {
     return;
   }

@@ -492,6 +492,8 @@ export function endDay(room) {
     }
   }
 
+  // 处决已结算（包括无人被处决和处决未死亡），由剧本先处理当日的特殊胜负。
+  editionOf(room).afterDusk?.(room);
   if (checkWin(room)) {
     return;
   }

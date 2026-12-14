@@ -74,3 +74,36 @@ test('共享钩子：恶魔死亡可暂缓判胜，即使只剩两人', () => {
     assert.match(room.winner, /^善良/);
   });
 });
+
+test('共享钩子：黄昏特殊胜负在处决结果确定后、常规判胜之前结算一次', () => {
+  for (const seat of [null, 1, 4]) {
+    let calls = 0;
+    withHooks({
+      resolveExecution: () => ({ died: seat === 4 }),
+      afterDusk(room) {
+        calls++;
+        assert.equal(room.lastExecutedSeat, seat);
+        assert.equal(room.seats[4].alive, seat !== 4);
+        assert.equal(room.winner, null);
+        room.winner = '邪恶阵营获胜（特殊判定）';
+      }
+    }, room => {
+      if (seat != null) room.onTheBlock = { seat, votes: 4 };
+      endDay(room);
+      assert.equal(calls, 1);
+      assert.equal(room.phase, 'end');
+      assert.match(room.winner, /^邪恶/);
+    });
+  }
+});
+
+test('切换剧本后再开局不会保留上一局的主谋延长和疯子身份', () => {
+  withHooks({}, room => {
+    room.phase = 'end';
+    room.bmrMastermind = { day: 3, extraExecuted: true };
+    room.bmrLunaticDemon = 'po';
+    applyAction(room, 'start', {}, 'seat0');
+    assert.equal(room.bmrMastermind, undefined);
+    assert.equal(room.bmrLunaticDemon, undefined);
+  });
+});

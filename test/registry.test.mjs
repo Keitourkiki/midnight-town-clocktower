@@ -159,7 +159,7 @@ test('登记表：黯月初升排在两个已有剧本之后，按编号能取�
   assert.deepEqual(editions.slice(0, 3).map(ed => ed.id), ['tb', 'snv', 'bmr']);
   assert.equal(editions[2].name, '黯月初升');
   assert.equal(editionOf({ edition: 'bmr' }), editions[2]);
-  assert.deepEqual(allEditions({ playableOnly: true }).map(ed => ed.id), ['tb', 'snv']);
+  assert.deepEqual(allEditions({ playableOnly: true }).map(ed => ed.id), ['tb', 'snv', 'bmr']);
 });
 
 test('黯月初升：四组按 13/4/4/4 分配，图标互异且阵营与分组一致', () => {

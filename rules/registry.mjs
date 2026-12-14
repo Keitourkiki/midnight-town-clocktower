@@ -23,8 +23,7 @@ let INFO_EVIDENCE = null;
 let PUBLIC_EVIDENCE = null;
 function index() {
   if (!ROLE_INDEX) {
-    // 仅登记的剧本暂不开放选择与开局。移除 preview 后自动启用完整的对局契约测试。
-    const editions = [tbEdition(), snvEdition(), { ...bmrEdition(), preview: true }];
+    const editions = [tbEdition(), snvEdition(), bmrEdition()];
     EDITIONS = new Map(editions.map(ed => [ed.id, ed]));
     ROLE_INDEX = new Map();
     INFO_EVIDENCE = new Map();

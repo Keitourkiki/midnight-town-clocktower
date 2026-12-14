@@ -1,7 +1,7 @@
 // 浏览器端到端（零依赖，需要 Node 22+ 的全局 WebSocket）：用本机 Chrome / Edge 的无头模式，经 Chrome DevTools Protocol 驱动真实页面。
 //
 //   node scripts/e2e.mjs                       # 服务端、梦殒春宵、单文件、跨网云四种模式
-//   node scripts/e2e.mjs --only server,cloud   # 只跑其中几种（server / snv / single / cloud）
+//   node scripts/e2e.mjs --only server,cloud   # 只跑其中几种（server / snv / bmr / single / cloud）
 //   node scripts/e2e.mjs --record-ui           # 重新录制服务端模式的界面文字快照（test/golden/ui-v1.json）
 //   CHROME_PATH=... node scripts/e2e.mjs       # 指定浏览器
 //
@@ -30,7 +30,7 @@ if (typeof WebSocket !== 'function') {
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const UI_FILE = path.join(ROOT, 'test', 'golden', 'ui-v1.json');
-const MODES = ['server', 'snv', 'single', 'cloud'];
+const MODES = ['server', 'snv', 'bmr', 'single', 'cloud'];
 const arg = (k, d = null) => {
   const i = process.argv.indexOf(`--${k}`);
   return i === -1 ? d : process.argv[i + 1];
@@ -472,6 +472,114 @@ async function serverMode(cdp) {
 // 白天能力（艺术家结构化提问、杂耍艺人猜测）、公开声明身份、举报疯狂、说书人按违反疯狂处决。
 // 这里的检查与暗流涌动的界面快照（test/golden/ui-v1.json）分开，不录快照。
 
+async function bmrMode(cdp) {
+  console.log('\n黯月初升（服务端模式 · 真人说书人）');
+  const dataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'mt-e2e-bmr-'));
+  setRandomStreams(Object.fromEntries(['setup', 'rule', 'misc', 'id'].map(k => [k, seededRandom('e2e-bmr:' + k)])));
+  const app = await createAppServer({
+    port: 0, host: '127.0.0.1', dataDir, quiet: true, cloudBridge: false, nightMinMs: 1000, enablePresets: false, adminToken: '', llm: { enabled: false }
+  });
+  const base = `http://127.0.0.1:${app.port}`;
+  const pages = [];
+  async function open(name) {
+    const page = await openPage(cdp, await newContext(cdp), name);
+    pages.push(page);
+    await page.goto(base + '/');
+    await page.setValue('#playerName', name);
+    return page;
+  }
+  try {
+    const host = await open('月·房主');
+    await host.setValue('#createSeatCountSelect', '5');
+    await host.click('#createRoomBtn');
+    const code = await host.waitFor(`document.getElementById('roomCodeDisplay')?.textContent.trim().match(/^[A-Z0-9]{6}$/)?.[0]`, '黯月建房');
+    await host.setValue('#editionSelect', 'bmr');
+    await host.waitFor(`document.getElementById('scriptArtName')?.textContent === '黯月初升'`, '切换黯月初升');
+    const players = [];
+    for (let i = 1; i <= 3; i++) {
+      const p = await open('月·旅人' + i);
+      await p.setValue('#roomCodeInput', code);
+      await p.click('#joinRoomBtn');
+      await p.waitFor(`/号玩家位/.test(document.getElementById('mySeatDisplay')?.textContent || '')`, '入座');
+      players.push(p);
+    }
+    const [speaker] = players;
+    await speaker.click('#rolesNav');
+    await speaker.waitFor(`document.querySelectorAll('#modalBody .rolecard').length === 25`, '黯月初升图鉴');
+    check('黯月初升的角色图鉴有 25 人和教父配比提示', (await speaker.text('#modalBody')).includes('教父在场') && await speaker.exists('[data-cs-role="zombuul"]'));
+    await speaker.click('#closeModal');
+    await speaker.click('#rulesNav');
+    check('黯月初升玩法指南包含复查死亡玩家的提示', (await speaker.text('#modalBody')).includes('再次提名'));
+    await speaker.click('#closeModal');
+    await host.click('#storytellerBtn');
+    await host.waitFor(`document.getElementById('mySeatDisplay').textContent.includes('说书人席')`, '说书人入座');
+    await host.click('#start');
+    await host.waitFor(`!!document.querySelector('[data-st-setup-op="confirm"]')`, '配板');
+    const hostToken = await host.token();
+    const state = () => apiRoom(base, code, hostToken);
+    const draft = (await state()).storytellerView.setupDraft;
+    const [demon, tinker] = (await state()).seats.filter(s => s.occupantType === 'bot').map(s => s.index);
+    async function setRole(i, role) {
+      const sel = `[data-st-setup-role="${i}"]`;
+      if (await host.eval(`document.querySelector('${sel}').value === '${role}'`)) return;
+      await host.setValue(sel, role);
+      const start = Date.now();
+      while ((await state()).storytellerView.setupDraft.roles[i] !== role) {
+        if (Date.now() - start > 8000) throw new Error('配板失败 ' + role);
+        await sleep(80);
+      }
+      await host.waitFor(`document.querySelector('${sel}').value === '${role}'`, '配板 ' + role);
+    }
+    await setRole(draft.roles.findIndex(r => ['zombuul', 'po', 'shabaloth', 'pukka'].includes(r)), 'zombuul');
+    await setRole(demon, 'zombuul');
+    await setRole(tinker, 'tinker');
+    for (const [i, p] of players.entries()) await setRole(await p.mySeat(), ['gossip', 'fool', 'mastermind'][i]);
+    await host.click('[data-st-setup-op="confirm"]');
+    for (const p of players) await doNight(p);
+    await host.waitFor(`!!document.querySelector('input[name="stc"][value="no"]')`, '修补匠首夜裁定');
+    await host.click('input[name="stc"][value="no"]');
+    await host.click('[data-st-decide="pick"]');
+    await phaseIs(speaker, '白天');
+    check('首夜修补匠选择不发动，白天显示两种公开声明', await speaker.visible('#gossipFree') && await speaker.visible('[data-snv="gossip"]'));
+    await speaker.setValue('[data-ask-kind]', 'role_in_play');
+    await speaker.setValue('[data-ask="role"]', 'po');
+    await speaker.click('[data-snv="gossip"]');
+    await host.waitFor(`document.getElementById('stConsole').textContent.includes('珀】在场（假）')`, '说书人看到声明真假');
+    check('玩家只见公开声明，真假留在魔典中', !(await speaker.text('#logs')).includes('珀】在场（假）'));
+    check('魔典提供和平主义者预设', await host.exists('[data-st-ruling="pacifist"]'));
+    await host.setValue('#stToolSeat', String(tinker));
+    await host.click('[data-st-tool="tinker_kill"]');
+    await speaker.waitFor(`document.querySelector('[data-seat="${tinker}"]').classList.contains('dead')`, '修补匠死亡');
+    check('修补匠工具通过死亡管线', true);
+    for (let day = 1; day <= 2; day++) {
+      await speaker.click(`[data-seat="${demon}"]`);
+      await speaker.waitFor(`document.getElementById('nominateBtn')?.disabled === false`, '提名按钮');
+      await speaker.click('#nominateBtn');
+      for (const p of players) {
+        await phaseIs(p, '表决');
+        await p.click('#voteYesBtn');
+      }
+      await host.waitFor(`document.getElementById('logs').textContent.split('投票结束').length > ${day}`, '投票结束');
+      await host.click('#advance');
+      await phaseIs(speaker, '暗夜');
+      if (day === 1) {
+        check('僵怖首次处决仅说书人见假死', (await host.text('#identityBody')).includes('假死') &&
+          await speaker.eval(`document.querySelector('[data-seat="${demon}"]').classList.contains('dead')`));
+        for (const p of players) await doNight(p);
+        await phaseIs(speaker, '白天');
+      } else {
+        check('再次提名假死僵怖并处决，触发主谋延长', !!(await state()).storytellerView.edition.mastermind);
+      }
+    }
+    await tokensNotInUrls(pages);
+  } finally {
+    for (const p of pages) check(p.name + ' 无页面错误', !p.errors.length, p.errors.slice(0, 3).join(' | '));
+    setRandomStreams(null);
+    await app.close();
+    try { fs.rmSync(dataDir, { recursive: true, force: true }); } catch {}
+  }
+}
+
 async function snvMode(cdp) {
   console.log('\n梦殒春宵（服务端模式 · 真人说书人）');
   const dataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'mt-e2e-snv-'));
@@ -500,7 +608,7 @@ async function snvMode(cdp) {
     await host.click('#createRoomBtn');
     const code = (await host.waitFor(`(document.getElementById('roomCodeDisplay')?.textContent || '').trim().match(/^[A-Z0-9]{6}$/)?.[0]`, '建房')).trim();
     check(`建房后大厅有剧本选择，默认暗流涌动（${code}）`, (await host.visible('#editionRow')) && (await host.eval(`document.getElementById('editionSelect').value`)) === 'tb' && !(await host.visible('#editionNote')));
-    check('大厅只列出已开放剧本', await host.eval(`Array.from(document.getElementById('editionSelect').options, o => o.value).join(',') === 'tb,snv'`));
+    check('大厅只列出已开放剧本', await host.eval(`Array.from(document.getElementById('editionSelect').options, o => o.value).join(',') === 'tb,snv,bmr'`));
     await host.setValue('#editionSelect', 'snv');
     await host.waitFor(`(document.getElementById('scriptArtSub')?.textContent || '').includes('梦殒春宵 25角色')`, '切换为梦殒春宵');
     check('切换剧本后显示梦殒春宵与实验性说明', (await host.visible('#editionNote')) && (await host.text('#scriptArtName')) === '梦殒春宵' && (await host.text('#editionNote')).includes('实验性剧本'));
@@ -880,6 +988,7 @@ const browser = await launch();
 console.log(`浏览器：${browser.exe}`);
 try {
   if (ONLY.includes('server')) await serverMode(browser.cdp).catch(e => check('服务端模式走完', false, e.message));
+  if (ONLY.includes('bmr')) await bmrMode(browser.cdp).catch(e => check('黯月初升模式走完', false, e.message));
   if (ONLY.includes('snv')) await snvMode(browser.cdp).catch(e => check('梦殒春宵模式走完', false, e.message));
   if (ONLY.includes('single')) await singleMode(browser.cdp).catch(e => check('单文件模式走完', false, e.message));
   if (ONLY.includes('cloud')) await cloudMode(browser.cdp).catch(e => check('跨网云模式走完', false, e.message));

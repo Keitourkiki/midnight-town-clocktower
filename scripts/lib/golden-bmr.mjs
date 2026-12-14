@@ -23,15 +23,12 @@ export const BMR_SCENARIOS = [
 
 export async function runBmrScenario(sc, { api: A = esmApi, onStep = null } = {}) {
   const ed = A.editionById('bmr');
-  const preview = ed.preview;
   let time = CLOCK_BASE;
   A.setClock(() => time);
   A.setRandomStreams(Object.fromEntries(['setup', 'rule', 'misc', 'id'].map(k => [k, A.seededRandom(sc.seed + ':' + k)])));
   try {
-    if (preview) ed.preview = false;
     return drive();
   } finally {
-    if (preview) ed.preview = preview;
     A.setClock(null);
     A.setRandomStreams(null);
     A.setRandomSource(null);

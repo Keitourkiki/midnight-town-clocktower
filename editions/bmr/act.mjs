@@ -116,7 +116,7 @@ export function bmrShabalothStep(room, i) {
     candidates: [null, ...dead].map(seat => ({
       key: seat == null ? 'none' : 'revive' + seat,
       label: seat == null ? '不反刍' : `复活 ${seat + 1} 号「${room.seats[seat].name}」`,
-      truthful: true, effect: { revive: seat }
+      truthful: true, revives: seat == null ? [] : [seat], effect: { revive: seat }
     }))
   };
 }

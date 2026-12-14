@@ -49,7 +49,7 @@ function bmrDrunkDecision(room, i, targets) {
     kind: 'bmr_drunk', seat: i, title: roleName(room.seats[i].role) + ' · 谁醉酒到下个黄昏？',
     candidates: targets.map(seat => ({
       key: 'drunk' + seat, label: `${seat + 1} 号「${room.seats[seat].name}」醉酒`,
-      truthful: true, effect: { seat }
+      truthful: true, sick: [seat], effect: { seat }
     }))
   };
 }
@@ -92,6 +92,7 @@ export function bmrGrandmotherStep(room, i) {
   let info;
   if (room.day === 1 || room.night?.revived?.includes(i)) {
     info = bmrPrivateInfo(room, i, room.seats.flatMap((s, j) => j === i ? [] : [{
+      evidence: { k: 'bmr_grandmother', child: j, role: s.role },
       key: 'child' + j, msg: `你的孙子是 ${j + 1} 号【${roleName(s.role)}】。`, truthful: j === child
     }]));
   }
@@ -107,6 +108,7 @@ export function bmrChambermaidStep(room, i) {
   if (pair.length !== 2) return;
   const count = pair.filter(j => room.ledger.some(e => e.t === 'bmr_woke' && e.day === room.day && e.seat === j)).length;
   return bmrPrivateInfo(room, i, [0, 1, 2].map(n => ({
+    evidence: { k: 'bmr_chambermaid', pair: [...pair], count: n },
     key: 'woke' + n, msg: `你选择的玩家中有 ${n} 人今晚因自身能力被唤醒。`, truthful: n === count
   })));
 }

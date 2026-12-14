@@ -1,3 +1,4 @@
+import { BMR_INFO_EVIDENCE, BMR_PUBLIC_EVIDENCE, bmrObservations, bmrPublicEvidence, bmrWorldFacts, bmrWorldPrior, bmrWorlds } from './evidence.mjs';
 import { BMR_GROUPS, BMR_ROLES } from './roles.mjs';
 import { BMR_GUIDE } from './guide.mjs';
 import {
@@ -49,6 +50,13 @@ export function bmrEdition() {
     roles: BMR_ROLES,
     groups: BMR_GROUPS,
     guide: BMR_GUIDE,
+    infoEvidence: BMR_INFO_EVIDENCE,
+    observationKind: 'bmr_observation',
+    publicEvidence: BMR_PUBLIC_EVIDENCE,
+    publicEvidenceOf: bmrPublicEvidence,
+    worlds: bmrWorlds,
+    worldFacts: bmrWorldFacts,
+    worldPrior: bmrWorldPrior,
     planSetup: bmrPlanSetup,
     validateSetup: bmrValidateSetup,
     describeSetup: bmrDescribeSetup,
@@ -61,7 +69,7 @@ export function bmrEdition() {
     nightPrompt: bmrNightPrompt,
     stView: bmrStView,
     onRevive: bmrOnRevive,
-    onDawn(room) { bmrOnDawn(room); bmrMoonchildDawn(room); },
+    onDawn(room) { bmrOnDawn(room); bmrObservations(room); bmrMoonchildDawn(room); },
     onDeath: bmrMoonchildDeath,
     dayAbilities: { moonchild: bmrMoonchildChoose },
     anyPhaseAbilities: new Set(['moonchild']),

@@ -7,6 +7,7 @@
 //   带种子时引擎的 setup / rule / misc / id 四条随机流和模拟玩家自己的随机流各用独立种子：
 //   只改了裁定逻辑时，开局配板和模拟玩家的选择仍然与旧版本逐局对得上。
 
+import { editionById } from '../rules/registry.mjs';
 import { pathToFileURL } from 'node:url';
 import { createRoomState, applyAction, getApparentRole, getNightRequiredCount, releaseDawn, runTimers, hasAbility, nightChoiceFor, isRichChoice, reminders, winAlignOf } from '../engine.mjs';
 import { publicDemonBelief, analyzeRoom, setupScale } from '../storyteller.mjs';
@@ -34,7 +35,7 @@ function updateShares(room) {
   let m = shares.get(room);
   if (!m) shares.set(room, (m = new Map()));
   (room.ledger || []).forEach((e, k) => {
-    if (e.t !== 'info' || !e.ev || e.custom || m.has(k)) return;
+    if ((e.t !== 'info' && e.t !== 'bmr_observation') || !e.ev || e.custom || m.has(k)) return;
     const s = room.seats[e.seat];
     const p = !s?.alive ? SHARE_V2.dead : FIRST_NIGHT_KINDS.has(e.ev.k) ? SHARE_V2.firstNight : (room.day || 1) <= 2 ? SHARE_V2.early : SHARE_V2.late;
     const r = agentRand();
@@ -52,7 +53,7 @@ function agentBelief(room, i) {
   if (c.by.has(i)) return c.by.get(i);
   const m = shares.get(room);
   const ledger = room.ledger.filter((e, k) => {
-    if (e.t !== 'info') return true;
+    if (e.t !== 'info' && e.t !== 'bmr_observation') return true;
     if (e.seat === i) return true;
     const a = m.get(k);
     return a === 'all' || (a instanceof Set && a.has(i));
@@ -306,11 +307,18 @@ export function playGame({ players = 7, mode = 'balanced', intensity = 0.7, stor
   AGENTS = agents || 'v1';
   const room = createRoomState({ code, hostName: 'p0', hostToken: tok(0), fillBots: false, seatCount: players });
   for (let i = 1; i < players; i++) applyAction(room, 'join', { name: `p${i}`, preferredSeat: i }, tok(i));
-  if (edition !== 'tb') applyAction(room, 'set_edition', { edition }, tok(0));
-  if (storyteller) applyAction(room, 'claim_storyteller', { name: 'ST' }, 'sim_st');
-  applyAction(room, 'st_config', { mode, intensity }, tok(0));
-  applyAction(room, 'start', {}, tok(0));
-  if (storyteller) applyAction(room, 'st_setup', { op: 'confirm' }, 'sim_st');
+  // 预览剧本只在模拟器内同步开局，进入对局前即恢复大厅限制。
+  const preview = edition === 'bmr' && editionById(edition).preview;
+  if (preview) editionById(edition).preview = false;
+  try {
+    if (edition !== 'tb') applyAction(room, 'set_edition', { edition }, tok(0));
+    if (storyteller) applyAction(room, 'claim_storyteller', { name: 'ST' }, 'sim_st');
+    applyAction(room, 'st_config', { mode, intensity }, tok(0));
+    applyAction(room, 'start', {}, tok(0));
+    if (storyteller) applyAction(room, 'st_setup', { op: 'confirm' }, 'sim_st');
+  } finally {
+    if (preview) editionById(edition).preview = true;
+  }
   return playRoom(room, { onDay });
 }
 

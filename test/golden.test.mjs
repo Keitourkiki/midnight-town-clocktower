@@ -2,7 +2,7 @@
 // 有意改变行为时（v2 的 P2 起），用 `node scripts/golden.mjs record --force` 重新录制，并在提交说明里写明原因。
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { checkAll, loadGolden, SNV_GOLDEN_FILE } from '../scripts/golden.mjs';
+import { checkAll, loadGolden, BMR_GOLDEN_FILE, SNV_GOLDEN_FILE } from '../scripts/golden.mjs';
 import { staleOutputs } from '../scripts/build.mjs';
 import {
   cryptoRand, setRandomSource, setRandomStreams, seededRandom, clockNow, setClock, setupRand, ruleRand, miscRand, idRand, secureRand
@@ -64,5 +64,24 @@ test('梦殒春宵黄金对照：全部场景在源模块与单文件 HTML 里�
     const { results } = await checkAll({ file: SNV_GOLDEN_FILE, mode });
     const bad = results.filter(r => r.diff || r.problems.length);
     assert.deepEqual(bad.map(r => `[${mode}] ${r.id} ${JSON.stringify(r.diff)} ${r.problems.join('；')}`), [], '定位：node scripts/golden.mjs diff <场景> --edition snv');
+  }
+});
+
+test('黯月初升黄金对照：完整场景、关键交互、全员视角和终局独立审计', async () => {
+  const golden = loadGolden(BMR_GOLDEN_FILE);
+  assert.ok(golden.scenarios.length >= 12);
+  for (const sc of golden.scenarios) {
+    assert.equal(sc.summary.finalPhase, 'end', sc.id);
+    assert.ok(sc.summary.oracleChecked > 0 && sc.summary.oracleSkippedGames === 0, sc.id);
+  }
+  for (const k of [
+    '角色/zombuul', '角色/pukka', '角色/shabaloth', '角色/po', '角色/godfather', '角色/devilsadvocate',
+    '角色/assassin', '角色/mastermind', '账本/bmr_lunatic', '账本/bmr_goon', '账本/bmr_moonchild',
+    '账本/bmr_tinker', '账本/bmr_feign', '账本/bmr_revive', '账本/bmr_mastermind_day', '账本/bmr_saved',
+    '说书人离席', '操作/persist', '操作/translate', '操作/advisor', '处决真死座位', '处决假死座位', '处决免死'
+  ]) assert.ok(golden.coverage[k], k);
+  for (const mode of ['esm', 'bundle']) {
+    const { results } = await checkAll({ mode, file: BMR_GOLDEN_FILE });
+    assert.deepEqual(results.filter(r => r.diff || r.problems.length), [], '定位请运行 node scripts/golden.mjs diff <场景> --edition bmr');
   }
 });

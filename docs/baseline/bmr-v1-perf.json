@@ -1,0 +1,33 @@
+{
+  "generatedAt": "2026-12-14T13:03:34.250Z",
+  "commit": "48ca0b62303ecf2823f8f01448255f834da0c698",
+  "dirty": false,
+  "machine": {
+    "cpu": "Intel(R) Core(TM) i7-14650HX",
+    "cores": 24,
+    "os": "Windows_NT 10.0.26300",
+    "node": "v26.13.0"
+  },
+  "knowledge": "2026-12-ai-3",
+  "edition": "bmr",
+  "seed": "bmr-v1-perf",
+  "games": 12,
+  "reps": 3,
+  "rows": [
+    {
+      "players": 13,
+      "decisions": 570,
+      "p50": 1.044,
+      "p95": 7.535,
+      "max": 12.042
+    },
+    {
+      "players": 15,
+      "decisions": 426,
+      "p50": 3.998,
+      "p95": 11.797,
+      "max": 21
+    }
+  ],
+  "seconds": 15
+}

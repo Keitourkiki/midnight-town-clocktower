@@ -1,6 +1,10 @@
 import { BMR_GROUPS, BMR_ROLES } from './roles.mjs';
 import { BMR_GUIDE } from './guide.mjs';
-import { bmrApplyDecision, bmrExorcistStep, bmrPoStep, bmrPukkaActive, bmrPukkaStep, bmrShabalothStep, bmrZombuulStep } from './act.mjs';
+import {
+  bmrApplyDecision, bmrAssassinStep, bmrDevilsAdvocateStep, bmrExorcistStep, bmrGodfatherStep,
+  bmrPoStep, bmrPukkaActive, bmrPukkaStep,
+  bmrShabalothStep, bmrZombuulStep
+} from './act.mjs';
 import { bmrApparentAlive } from './common.mjs';
 import { BMR_NIGHT, bmrBotTargets } from './meta.mjs';
 import { bmrDescribeSetup, bmrIsStandard, bmrOnSetup, bmrPlanSetup, bmrValidateSetup } from './setup.mjs';
@@ -20,6 +24,7 @@ export function bmrEdition() {
     apparentAlive: bmrApparentAlive,
     night: BMR_NIGHT,
     steps: {
+      godfather: bmrGodfatherStep, devilsadvocate: bmrDevilsAdvocateStep, assassin: bmrAssassinStep,
       exorcist: bmrExorcistStep, zombuul: bmrZombuulStep, pukka: bmrPukkaStep,
       shabaloth: bmrShabalothStep, po: bmrPoStep
     },

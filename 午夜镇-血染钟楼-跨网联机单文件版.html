@@ -3,7 +3,7 @@
 <html lang="zh-CN">
 <head>
   <meta charset="utf-8">
-  <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'sha256-KpLXxAATbPRM0eNKNQ4NOcKcFJQ+Njc/7iYNtDk+5Y8='; style-src 'self' 'unsafe-inline'; img-src 'self' data:; connect-src 'self' http://localhost:3000 http://127.0.0.1:* ws://127.0.0.1:* wss://broker-cn.emqx.io:8084 wss://broker.emqx.io:8084; base-uri 'none'">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'sha256-G76zH703Vd5NgPiK2JpowSvOn8sfPfbFcODZNmPqvsc='; style-src 'self' 'unsafe-inline'; img-src 'self' data:; connect-src 'self' http://localhost:3000 http://127.0.0.1:* ws://127.0.0.1:* wss://broker-cn.emqx.io:8084 wss://broker.emqx.io:8084; base-uri 'none'">
   <meta name="viewport" content="width=device-width,initial-scale=1">
   <meta name="theme-color" content="#121316">
   <title>午夜镇 · 血染钟楼（多人联机版）</title>
@@ -5679,6 +5679,54 @@ function bmrWoke(room, seat) {
   room.ledger.push({ t: 'bmr_woke', day: room.day, seat });
 }
 
+function bmrGodfatherInfo(room, i) {
+  const pool = BMR_GROUPS.outsider;
+  const truth = pool.filter(r => room.setupRoles.includes(r));
+  const healthy = isHealthy(room, i);
+  // 四种外来者共有 16 种组合。按角色表排序，避免从提示顺序推知座位。
+  const lists = healthy ? [truth] : Array.from({ length: 1 << pool.length }, (_, mask) =>
+    pool.filter((_, j) => mask & (1 << j)));
+  const candidates = lists.map(roles => {
+    const truthful = roles.length === truth.length && roles.every(r => truth.includes(r));
+    const msg = roles.length ? `在场的外来者有：${roles.map(roleName).join('、')}。` : '没有外来者在场。';
+    return { key: 'outsiders_' + roles.join('_'), label: msg, msg, truthful,
+      tag: healthy ? '' : truthful ? TAG_TRUE_DROISONED : TAG_FALSE };
+  });
+  const decision = infoDecision(room, i, '【教父】', candidates);
+  decision.allowCustom = !healthy;
+  return decision;
+}
+
+function bmrGodfatherStep(room, i) {
+  if (room.day === 1) return bmrGodfatherInfo(room, i);
+  const [target] = room.seats[i].nightTargets;
+  if (target == null || !bmrDiedToday(room, s => roleTeam(s.role) === 'outsider') || !isHealthy(room, i)) return;
+  bmrWoke(room, i);
+  bmrResolveDeath(room, target, { by: i });
+}
+
+function bmrDevilsAdvocateStep(room, i) {
+  const s = room.seats[i];
+  const [target] = s.nightTargets;
+  if (target == null) return;
+  s.lastDevilsAdvocate = target;
+  const healthy = isHealthy(room, i);
+  room.ledger.push({ t: 'bmr_da', day: room.day, seat: i, target, healthy });
+  if (healthy) bmrWoke(room, i);
+}
+
+function bmrAssassinStep(room, i) {
+  const s = room.seats[i];
+  const [target] = s.nightTargets;
+  if (room.day === 1 || target == null || s.bmrOncePer?.assassin) return;
+  (s.bmrOncePer ??= {}).assassin = true;
+  addReminder(room, { key: 'used', seat: i, by: i, source: 'assassin', while: 'always' });
+  room.ledger.push({ t: 'bmr_assassin', day: room.day, seat: i, target });
+  if (!isHealthy(room, i)) return;
+  bmrWoke(room, i);
+  bmrResolveDeath(room, target, { by: i, assassin: true });
+}
+
 function bmrExorcistStep(room, i) {
   const s = room.seats[i];
   const [target] = s.nightTargets;
@@ -6015,6 +6063,7 @@ function bmrEdition() {
     apparentAlive: bmrApparentAlive,
     night: BMR_NIGHT,
     steps: {
+      godfather: bmrGodfatherStep, devilsadvocate: bmrDevilsAdvocateStep, assassin: bmrAssassinStep,
       exorcist: bmrExorcistStep, zombuul: bmrZombuulStep, pukka: bmrPukkaStep,
       shabaloth: bmrShabalothStep, po: bmrPoStep
     },

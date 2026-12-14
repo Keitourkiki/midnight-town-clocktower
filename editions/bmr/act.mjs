@@ -1,5 +1,7 @@
 import { nightPrivate, onSeatDeath } from '../../rules/night.mjs';
-import { roleTeam } from '../../rules/registry.mjs';
+import { roleName, roleTeam } from '../../rules/registry.mjs';
+import { infoDecision, TAG_FALSE, TAG_TRUE_DROISONED } from '../../rules/info.mjs';
+import { BMR_GROUPS } from './roles.mjs';
 import { addReminder, clearReminders, drunkIn, reminderActive, reminders } from '../../rules/reminders.mjs';
 import { alignOf } from '../../rules/seats.mjs';
 import { isHealthy } from '../../rules/status.mjs';
@@ -8,6 +10,54 @@ import { bmrDeathOutcome } from './death.mjs';
 
 function bmrWoke(room, seat) {
   room.ledger.push({ t: 'bmr_woke', day: room.day, seat });
+}
+
+export function bmrGodfatherInfo(room, i) {
+  const pool = BMR_GROUPS.outsider;
+  const truth = pool.filter(r => room.setupRoles.includes(r));
+  const healthy = isHealthy(room, i);
+  // 四种外来者共有 16 种组合。按角色表排序，避免从提示顺序推知座位。
+  const lists = healthy ? [truth] : Array.from({ length: 1 << pool.length }, (_, mask) =>
+    pool.filter((_, j) => mask & (1 << j)));
+  const candidates = lists.map(roles => {
+    const truthful = roles.length === truth.length && roles.every(r => truth.includes(r));
+    const msg = roles.length ? `在场的外来者有：${roles.map(roleName).join('、')}。` : '没有外来者在场。';
+    return { key: 'outsiders_' + roles.join('_'), label: msg, msg, truthful,
+      tag: healthy ? '' : truthful ? TAG_TRUE_DROISONED : TAG_FALSE };
+  });
+  const decision = infoDecision(room, i, '【教父】', candidates);
+  decision.allowCustom = !healthy;
+  return decision;
+}
+
+export function bmrGodfatherStep(room, i) {
+  if (room.day === 1) return bmrGodfatherInfo(room, i);
+  const [target] = room.seats[i].nightTargets;
+  if (target == null || !bmrDiedToday(room, s => roleTeam(s.role) === 'outsider') || !isHealthy(room, i)) return;
+  bmrWoke(room, i);
+  bmrResolveDeath(room, target, { by: i });
+}
+
+export function bmrDevilsAdvocateStep(room, i) {
+  const s = room.seats[i];
+  const [target] = s.nightTargets;
+  if (target == null) return;
+  s.lastDevilsAdvocate = target;
+  const healthy = isHealthy(room, i);
+  room.ledger.push({ t: 'bmr_da', day: room.day, seat: i, target, healthy });
+  if (healthy) bmrWoke(room, i);
+}
+
+export function bmrAssassinStep(room, i) {
+  const s = room.seats[i];
+  const [target] = s.nightTargets;
+  if (room.day === 1 || target == null || s.bmrOncePer?.assassin) return;
+  (s.bmrOncePer ??= {}).assassin = true;
+  addReminder(room, { key: 'used', seat: i, by: i, source: 'assassin', while: 'always' });
+  room.ledger.push({ t: 'bmr_assassin', day: room.day, seat: i, target });
+  if (!isHealthy(room, i)) return;
+  bmrWoke(room, i);
+  bmrResolveDeath(room, target, { by: i, assassin: true });
 }
 
 export function bmrExorcistStep(room, i) {

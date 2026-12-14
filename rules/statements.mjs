@@ -76,7 +76,7 @@ export function statementText(s) {
  * oneBased：座位号按 1 开始（大模型的写法）；角色可以写键名或中文名，阵营、类别也接受中文。不合法时返回 null。
  */
 export function normalizeStatement(room, raw, { oneBased = false } = {}) {
-  if (!raw || typeof raw !== 'object' || !STATEMENT_KINDS[raw.k]) return null;
+  if (!raw || typeof raw !== 'object' || typeof raw.k !== 'string' || !Object.hasOwn(STATEMENT_KINDS, raw.k)) return null;
   const N = room.seats.length;
   const script = scriptRoles(room);
   const intIn = (v, lo, hi) => {
@@ -89,13 +89,16 @@ export function normalizeStatement(room, raw, { oneBased = false } = {}) {
   };
   const roleOf = v => {
     const s = String(v ?? '').trim().replace(/[【】]/g, '');
-    if (script[s]) return s;
+    if (Object.hasOwn(script, s)) return s;
     return Object.keys(script).find(r => roleName(r) === s) ?? null;
   };
-  const alignOfText = v => ({ good: 'good', evil: 'evil', 善良: 'good', 邪恶: 'evil' })[String(v ?? '').trim()] ?? null;
+  const alignOfText = v => {
+    const key = String(v ?? '').trim();
+    return Object.keys(ALIGN_NAME).find(a => a === key || ALIGN_NAME[a] === key) ?? null;
+  };
   const teamOf = v => {
     const s = String(v ?? '').trim();
-    return TEAM_NAME[s] ? s : Object.keys(TEAM_NAME).find(t => TEAM_NAME[t] === s) ?? null;
+    return Object.hasOwn(TEAM_NAME, s) ? s : Object.keys(TEAM_NAME).find(t => TEAM_NAME[t] === s) ?? null;
   };
   const seatList = v => {
     if (!Array.isArray(v) || !v.length || v.length > N) return null;

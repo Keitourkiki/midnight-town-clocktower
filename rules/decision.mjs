@@ -57,7 +57,9 @@ export function settleDecision(room, d) {
     allowCustom: Boolean(d.allowCustom),
     pBefore: ranked.pBefore,
     target: ranked.target,
-    recommended: ranked.recommended,
+    // 必须由真人判断的内容在无人确认时退回，不能把随机推荐当成事实。
+    recommended: d.manualFallback ?? ranked.recommended,
+    ...(d.manualFallback ? { manualOnly: true } : {}),
     candidates: kept,
     more: ranked.sorted.filter(c => !kept.includes(c)).slice(0, 60),
     advisorKeys: advisorPool(ranked.sorted),
@@ -68,7 +70,7 @@ export function settleDecision(room, d) {
   const pause = normalizeStConfig(room.stConfig).pause;
   const branching = pending.candidates.length + pending.more.length > 1;
   const humanReview = room.storyteller && !room.night?.autoRest && (branching || (pause === 'all' && pending.allowCustom));
-  const advisorReview = !room.storyteller && room.advisor === 'llm' && !room.night?.autoRest && branching && !room.llmPaused;
+  const advisorReview = !pending.manualOnly && !room.storyteller && room.advisor === 'llm' && !room.night?.autoRest && branching && !room.llmPaused;
   // AI 说书人回复白天的私下请求时，回复时刻固定在 readyAt：大模型顾问早到的建议先保存、到点再生效，
   // 迟到的建议作废、按统计推荐回复，避免从回复快慢推断这条信息有没有分歧（例如醉/毒时才有两个候选）。
   if (!room.storyteller && d.delayMs) pending.readyAt = d.readyAt ?? clockNow() + d.delayMs;
@@ -168,7 +170,7 @@ export function resumeAutoStoryteller(room) {
     return;
   }
   if (!room.stPending) return;
-  if (room.advisor === 'llm' && room.stPending.candidates.length > 1) {
+  if (!room.stPending.manualOnly && room.advisor === 'llm' && room.stPending.candidates.length > 1) {
     room.stPending.awaiting = 'advisor';
     return;
   }

@@ -606,7 +606,7 @@ export async function createAppServer(options = {}) {
   function llmTick(room) {
     if (llm) llmTaskTick(room);
     const p = room.stPending;
-    if (!llm || !p || p.advice || inflight.has(p)) return;
+    if (!llm || !p || p.manualOnly || p.advice || inflight.has(p)) return;
     const decide = p.awaiting === 'advisor';
     if (!decide && p.awaiting !== 'storyteller') return;
     if (!llmAllowed(room)) {

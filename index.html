@@ -3,7 +3,7 @@
 <html lang="zh-CN">
 <head>
   <meta charset="utf-8">
-  <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'sha256-+W2zBta47S3KTnolyM8EW9UIb72NcRmF4XH5ORGQOVc='; style-src 'self' 'unsafe-inline'; img-src 'self' data:; connect-src 'self' http://localhost:3000 http://127.0.0.1:* ws://127.0.0.1:* wss://broker-cn.emqx.io:8084 wss://broker.emqx.io:8084; base-uri 'none'">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'sha256-TqOiSpenuR3jomzgVh66VWKidK32jRaAOeNwK4jdwro='; style-src 'self' 'unsafe-inline'; img-src 'self' data:; connect-src 'self' http://localhost:3000 http://127.0.0.1:* ws://127.0.0.1:* wss://broker-cn.emqx.io:8084 wss://broker.emqx.io:8084; base-uri 'none'">
   <meta name="viewport" content="width=device-width,initial-scale=1">
   <meta name="theme-color" content="#121316">
   <title>午夜镇 · 血染钟楼（多人联机版）</title>
@@ -5024,7 +5024,9 @@ function settleDecision(room, d) {
     allowCustom: Boolean(d.allowCustom),
     pBefore: ranked.pBefore,
     target: ranked.target,
-    recommended: ranked.recommended,
+    // 必须由真人判断的内容在无人确认时退回，不能把随机推荐当成事实。
+    recommended: d.manualFallback ?? ranked.recommended,
+    ...(d.manualFallback ? { manualOnly: true } : {}),
     candidates: kept,
     more: ranked.sorted.filter(c => !kept.includes(c)).slice(0, 60),
     advisorKeys: advisorPool(ranked.sorted),
@@ -5035,7 +5037,7 @@ function settleDecision(room, d) {
   const pause = normalizeStConfig(room.stConfig).pause;
   const branching = pending.candidates.length + pending.more.length > 1;
   const humanReview = room.storyteller && !room.night?.autoRest && (branching || (pause === 'all' && pending.allowCustom));
-  const advisorReview = !room.storyteller && room.advisor === 'llm' && !room.night?.autoRest && branching && !room.llmPaused;
+  const advisorReview = !pending.manualOnly && !room.storyteller && room.advisor === 'llm' && !room.night?.autoRest && branching && !room.llmPaused;
   // AI 说书人回复白天的私下请求时，回复时刻固定在 readyAt：大模型顾问早到的建议先保存、到点再生效，
   // 迟到的建议作废、按统计推荐回复，避免从回复快慢推断这条信息有没有分歧（例如醉/毒时才有两个候选）。
   if (!room.storyteller && d.delayMs) pending.readyAt = d.readyAt ?? clockNow() + d.delayMs;
@@ -5135,7 +5137,7 @@ function resumeAutoStoryteller(room) {
     return;
   }
   if (!room.stPending) return;
-  if (room.advisor === 'llm' && room.stPending.candidates.length > 1) {
+  if (!room.stPending.manualOnly && room.advisor === 'llm' && room.stPending.candidates.length > 1) {
     room.stPending.awaiting = 'advisor';
     return;
   }
@@ -7403,7 +7405,7 @@ function statementText(s) {
  * oneBased：座位号按 1 开始（大模型的写法）；角色可以写键名或中文名，阵营、类别也接受中文。不合法时返回 null。
  */
 function normalizeStatement(room, raw, { oneBased = false } = {}) {
-  if (!raw || typeof raw !== 'object' || !STATEMENT_KINDS[raw.k]) return null;
+  if (!raw || typeof raw !== 'object' || typeof raw.k !== 'string' || !Object.hasOwn(STATEMENT_KINDS, raw.k)) return null;
   const N = room.seats.length;
   const script = scriptRoles(room);
   const intIn = (v, lo, hi) => {
@@ -7416,13 +7418,16 @@ function normalizeStatement(room, raw, { oneBased = false } = {}) {
   };
   const roleOf = v => {
     const s = String(v ?? '').trim().replace(/[【】]/g, '');
-    if (script[s]) return s;
+    if (Object.hasOwn(script, s)) return s;
     return Object.keys(script).find(r => roleName(r) === s) ?? null;
   };
-  const alignOfText = v => ({ good: 'good', evil: 'evil', 善良: 'good', 邪恶: 'evil' })[String(v ?? '').trim()] ?? null;
+  const alignOfText = v => {
+    const key = String(v ?? '').trim();
+    return Object.keys(ALIGN_NAME).find(a => a === key || ALIGN_NAME[a] === key) ?? null;
+  };
   const teamOf = v => {
     const s = String(v ?? '').trim();
-    return TEAM_NAME[s] ? s : Object.keys(TEAM_NAME).find(t => TEAM_NAME[t] === s) ?? null;
+    return Object.hasOwn(TEAM_NAME, s) ? s : Object.keys(TEAM_NAME).find(t => TEAM_NAME[t] === s) ?? null;
   };
   const seatList = v => {
     if (!Array.isArray(v) || !v.length || v.length > N) return null;
@@ -9313,7 +9318,8 @@ function applyAction(room, action, b = {}, playerToken) {
     vote: castVoteState, advance: advanceDayState, chat: sendChatState, whisper: sendWhisperState,
     st_config: setStorytellerConfigState, st_setup: storytellerSetupState, st_decide: storytellerDecideState,
     st_auto: storytellerAutoState, st_tool: storytellerToolState, feedback: submitFeedbackState,
-    join_request: hostJoinRequestState, set_edition: setEditionState, day_ability: dayAbilityState, declare: declareState, report: reportState
+    join_request: hostJoinRequestState, set_edition: setEditionState, day_ability: dayAbilityState, declare: declareState, report: reportState,
+    declare_public: editionOf(room).publicDeclare
   }[action];
   if (!fn) throw new Error(`未知操作: ${action}`);
   if (action === 'join') p.preferredSeat = b.preferredSeat;

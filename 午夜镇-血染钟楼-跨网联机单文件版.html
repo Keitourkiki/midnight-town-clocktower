@@ -3,7 +3,7 @@
 <html lang="zh-CN">
 <head>
   <meta charset="utf-8">
-  <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'sha256-nx0n8B7p8GS3EzT3v9ib/xS7zA+IFphq37RBEZ0vY7w='; style-src 'self' 'unsafe-inline'; img-src 'self' data:; connect-src 'self' http://localhost:3000 http://127.0.0.1:* ws://127.0.0.1:* wss://broker-cn.emqx.io:8084 wss://broker.emqx.io:8084; base-uri 'none'">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'sha256-6+xxLHb+uqRKGCRsGJqHoOzLbRNI1jW/jB+jjXZo228='; style-src 'self' 'unsafe-inline'; img-src 'self' data:; connect-src 'self' http://localhost:3000 http://127.0.0.1:* ws://127.0.0.1:* wss://broker-cn.emqx.io:8084 wss://broker.emqx.io:8084; base-uri 'none'">
   <meta name="viewport" content="width=device-width,initial-scale=1">
   <meta name="theme-color" content="#121316">
   <title>午夜镇 · 血染钟楼（多人联机版）</title>
@@ -1417,7 +1417,7 @@ function buildContext(room, opts) {
   const sources = new Map();
   const publicOf = ed.publicEvidenceOf;
   for (const e of opts.ledger || room.ledger || []) {
-    if (e.t === 'info' && e.ev && !e.custom) {
+    if ((e.t === 'info' || (ed.observationKind && e.t === ed.observationKind)) && e.ev && !e.custom) {
       const p = opts.sourceParams ? opts.sourceParams(e) : sourceParams(room, e.seat, e.role);
       if (!p) continue;
       let src = sources.get(e.seat);
@@ -1876,13 +1876,15 @@ function currentFeatures(room) {
 
 /**
  * hyp：info（一条假设的私密信息）、public（公开后果）、kills（将死的座位）、roleChanges（[座位, 角色]）、
- * sick（将要醉/毒的座位，梦殒春宵的心上人与亡骨魔）。
+ * revives（将复活的座位）、sick（将要醉/毒的座位，梦殒春宵的心上人与亡骨魔）。
  */
 function evaluate(ctx, hyp = {}) {
   const { room, N, W } = ctx;
   const w = hyp.info || hyp.public?.length ? hypWeights(ctx, hyp.info, hyp.public) : ctx.w;
   const kills = new Set(hyp.kills || []);
-  const alive = room.seats.map((s, i) => s.alive && !kills.has(i));
+  const alive = room.seats.map((s, i) => (s.alive || Boolean(hyp.revives?.includes(i))) && !kills.has(i));
+  // 真存活用于胜负模型，公开的恶魔座位按世界类型单独判定。
+  const eligible = ctx.facts?.demonTypes?.(hyp);
   const roles = room.seats.map(s => s.role);
   for (const [i, r] of hyp.roleChanges || []) roles[i] = r;
   // 按"恶魔类别"找恶魔（暗流涌动只有小恶魔，与 v1 相同）；梦殒春宵可能同时有两个恶魔，取座位号最小的存活恶魔。
@@ -1894,7 +1896,7 @@ function evaluate(ctx, hyp = {}) {
   let V = 0;
   for (let j = 0; j < W.n; j++) {
     const d = W.demon[j];
-    if (!alive[d]) continue;
+    if (eligible ? !(eligible[d] & (1 << T[j])) : !alive[d]) continue;
     const x = w[j];
     demon[d] += x;
     Z += x;
@@ -1906,7 +1908,7 @@ function evaluate(ctx, hyp = {}) {
     if (evilCache) return evilCache;
     const evil = new Float64Array(N);
     for (let j = 0; j < W.n; j++) {
-      if (!alive[W.demon[j]]) continue;
+      if (eligible ? !(eligible[W.demon[j]] & (1 << T[j])) : !alive[W.demon[j]]) continue;
       const x = w[j];
       const msk = W.mask[j];
       for (let i = 0; i < N; i++) if ((msk >>> i) & 1) evil[i] += x;
@@ -1920,12 +1922,12 @@ function evaluate(ctx, hyp = {}) {
       demon[i] /= Z;
     }
   }
-  const pr = votePressure(room, alive);
+  const pr = votePressure(room, eligible ? eligible.map(Boolean) : alive);
   const belief = Array.from(demon, (x, i) => (pr ? (1 - pr.lambda) * x + pr.lambda * pr.p[i] : x));
   const pTrue = demonSeat === -1 ? 1 : belief[demonSeat] || 0;
   const pending = Math.max(0, pendingInfoOf(room) - (hyp.info ? 1 : 0));
   // 剧本模型的额外输入；暗流涌动没有世界类型，也没有醉/毒假设，保持 null（与 v1 的调用完全相同）。
-  const extra = T || hyp.sick?.length ? { vortoxP: Z > 0 ? V / Z : 0, sick: hyp.sick || [] } : null;
+  const extra = eligible ? { typedP: Z > 0 ? V / Z : 0, sick: hyp.sick || [] } : T || hyp.sick?.length ? { vortoxP: Z > 0 ? V / Z : 0, sick: hyp.sick || [] } : null;
   return {
     pGood: winChance(room, roles, alive, demonSeat, pTrue, pending, extra),
     pTrue,
@@ -2192,7 +2194,7 @@ function rankCandidates(room, candidates, meta = {}) {
   const memo = new Map();
   for (const c of candidates) {
     const info = c.evidence && meta.seat != null ? { seat: meta.seat, role: meta.role || room.seats[meta.seat]?.role, ev: c.evidence } : null;
-    const hyp = { info, public: c.publicEvidence || [], kills: c.kills, roleChanges: c.roleChanges, ...(c.sick?.length ? { sick: c.sick } : {}) };
+    const hyp = { info, public: c.publicEvidence || [], kills: c.kills, revives: c.revives, roleChanges: c.roleChanges, ...(c.sick?.length ? { sick: c.sick } : {}) };
     const key = JSON.stringify(hyp);
     if (!memo.has(key)) memo.set(key, evaluate(ctx, hyp));
     const r = memo.get(key);
@@ -2291,10 +2293,11 @@ function setDecisionProbe(fn) {
 function surprise(ctx, ev) {
   const { W, w, N, alive, deathKey, room, facts } = ctx;
   const tm = facts ? { day: room.day || 1, deathKey, facts } : { day: room.day || 1, deathKey };
+  const eligible = facts?.demonTypes?.();
   let z0 = 0;
   let z1 = 0;
   for (let j = 0; j < W.n; j++) {
-    if (!alive[W.demon[j]]) continue;
+    if (eligible ? !(eligible[W.demon[j]] & (1 << W.type[j])) : !alive[W.demon[j]]) continue;
     z0 += w[j];
     if (consistent(ev, W.demon[j], W.mask[j], N, alive, tm, W.type ? W.type[j] : 0)) z1 += w[j];
   }

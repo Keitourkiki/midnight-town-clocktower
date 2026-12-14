@@ -42,7 +42,7 @@ function buildContext(room, opts) {
   const sources = new Map();
   const publicOf = ed.publicEvidenceOf;
   for (const e of opts.ledger || room.ledger || []) {
-    if (e.t === 'info' && e.ev && !e.custom) {
+    if ((e.t === 'info' || (ed.observationKind && e.t === ed.observationKind)) && e.ev && !e.custom) {
       const p = opts.sourceParams ? opts.sourceParams(e) : sourceParams(room, e.seat, e.role);
       if (!p) continue;
       let src = sources.get(e.seat);

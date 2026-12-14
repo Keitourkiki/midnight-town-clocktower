@@ -160,7 +160,7 @@ export function rankCandidates(room, candidates, meta = {}) {
   const memo = new Map();
   for (const c of candidates) {
     const info = c.evidence && meta.seat != null ? { seat: meta.seat, role: meta.role || room.seats[meta.seat]?.role, ev: c.evidence } : null;
-    const hyp = { info, public: c.publicEvidence || [], kills: c.kills, roleChanges: c.roleChanges, ...(c.sick?.length ? { sick: c.sick } : {}) };
+    const hyp = { info, public: c.publicEvidence || [], kills: c.kills, revives: c.revives, roleChanges: c.roleChanges, ...(c.sick?.length ? { sick: c.sick } : {}) };
     const key = JSON.stringify(hyp);
     if (!memo.has(key)) memo.set(key, evaluate(ctx, hyp));
     const r = memo.get(key);
@@ -259,10 +259,11 @@ export function setDecisionProbe(fn) {
 function surprise(ctx, ev) {
   const { W, w, N, alive, deathKey, room, facts } = ctx;
   const tm = facts ? { day: room.day || 1, deathKey, facts } : { day: room.day || 1, deathKey };
+  const eligible = facts?.demonTypes?.();
   let z0 = 0;
   let z1 = 0;
   for (let j = 0; j < W.n; j++) {
-    if (!alive[W.demon[j]]) continue;
+    if (eligible ? !(eligible[W.demon[j]] & (1 << W.type[j])) : !alive[W.demon[j]]) continue;
     z0 += w[j];
     if (consistent(ev, W.demon[j], W.mask[j], N, alive, tm, W.type ? W.type[j] : 0)) z1 += w[j];
   }

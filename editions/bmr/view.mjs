@@ -37,6 +37,7 @@ export function bmrViewerExtras(room, i, frozen) {
   const result = {
     role: frozen?.role ?? mask?.role ?? s.role, abilityUsed: frozen?.used ?? Boolean(s.bmrOncePer?.[s.role]),
     declaredToday: bmrDeclaredToday(room, i), declarationPending: Boolean(bmrDeclaring(room, i)),
+    freeDeclaration: Boolean(room.storyteller || room.advisor === 'llm'),
     moonchild: pending?.seat === i ? { deadline: pending.deadline } : null
   };
   if (mask) result.align = mask.align;

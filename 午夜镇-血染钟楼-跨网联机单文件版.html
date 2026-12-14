@@ -3,7 +3,7 @@
 <html lang="zh-CN">
 <head>
   <meta charset="utf-8">
-  <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'sha256-m5t/2mxO7TpXNbzc9BowNGIM1IxB3R36HEr8tiX+rlk='; style-src 'self' 'unsafe-inline'; img-src 'self' data:; connect-src 'self' http://localhost:3000 http://127.0.0.1:* ws://127.0.0.1:* wss://broker-cn.emqx.io:8084 wss://broker.emqx.io:8084; base-uri 'none'">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'sha256-sWRkVT44AgNXkuISaOEUJDG3G3Utg3wbWrIsvjGdYiI='; style-src 'self' 'unsafe-inline'; img-src 'self' data:; connect-src 'self' http://localhost:3000 http://127.0.0.1:* ws://127.0.0.1:* wss://broker-cn.emqx.io:8084 wss://broker.emqx.io:8084; base-uri 'none'">
   <meta name="viewport" content="width=device-width,initial-scale=1">
   <meta name="theme-color" content="#121316">
   <title>午夜镇 · 血染钟楼（多人联机版）</title>
@@ -7018,6 +7018,7 @@ function bmrViewerExtras(room, i, frozen) {
   const result = {
     role: frozen?.role ?? mask?.role ?? s.role, abilityUsed: frozen?.used ?? Boolean(s.bmrOncePer?.[s.role]),
     declaredToday: bmrDeclaredToday(room, i), declarationPending: Boolean(bmrDeclaring(room, i)),
+    freeDeclaration: Boolean(room.storyteller || room.advisor === 'llm'),
     moonchild: pending?.seat === i ? { deadline: pending.deadline } : null
   };
   if (mask) result.align = mask.align;

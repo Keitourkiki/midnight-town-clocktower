@@ -16,6 +16,7 @@ import { execFileSync } from 'node:child_process';
 import { Worker } from 'node:worker_threads';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { SCENARIOS, runScenario, computeBaselines, esmApi, makeCanon } from './lib/golden-driver.mjs';
+import { BMR_SCENARIOS, runBmrScenario } from './lib/golden-bmr.mjs';
 import { SNV_SCENARIOS, runSnvScenario } from './lib/golden-snv.mjs';
 import { staleOutputs } from './build.mjs';
 
@@ -23,9 +24,10 @@ const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 export const GOLDEN_FILE = path.join(ROOT, 'test', 'golden', 'tb-v1.json');
 /** 梦殒春宵的录制（scripts/lib/golden-snv.mjs 的场景）：node scripts/golden.mjs <命令> --edition snv。 */
 export const SNV_GOLDEN_FILE = path.join(ROOT, 'test', 'golden', 'snv-v1.json');
-const ALL_SCENARIOS = [...SCENARIOS, ...SNV_SCENARIOS];
+export const BMR_GOLDEN_FILE = path.join(ROOT, 'test', 'golden', 'bmr-v1.json');
+const ALL_SCENARIOS = [...SCENARIOS, ...SNV_SCENARIOS, ...BMR_SCENARIOS];
 const scenarioById = id => ALL_SCENARIOS.find(s => s.id === id);
-const runnerOf = sc => (sc.edition === 'snv' ? runSnvScenario : runScenario);
+const runnerOf = sc => (sc.edition === 'bmr' ? runBmrScenario : sc.edition === 'snv' ? runSnvScenario : runScenario);
 const HTML = path.join(ROOT, 'index.html');
 
 export function loadGolden(file = GOLDEN_FILE) {
@@ -132,8 +134,8 @@ async function main() {
   };
   const flag = k => rest.includes(`--${k}`);
   const edition = arg('edition', 'tb');
-  const LIST = edition === 'snv' ? SNV_SCENARIOS : SCENARIOS;
-  const FILE = edition === 'snv' ? SNV_GOLDEN_FILE : GOLDEN_FILE;
+  const LIST = edition === 'bmr' ? BMR_SCENARIOS : edition === 'snv' ? SNV_SCENARIOS : SCENARIOS;
+  const FILE = edition === 'bmr' ? BMR_GOLDEN_FILE : edition === 'snv' ? SNV_GOLDEN_FILE : GOLDEN_FILE;
 
   if (cmd === 'check') {
     const mode = flag('bundle') ? 'bundle' : 'esm';
@@ -156,7 +158,7 @@ async function main() {
     const file = arg('out', FILE);
     const old = fs.existsSync(file) ? loadGolden(file) : null;
     // 梦殒春宵的开局强度基线由剧本内部的固定种子算出，不需要钉在录制文件里。
-    const baselines = edition === 'snv' ? {} : computeBaselines(esmApi);
+    const baselines = edition !== 'tb' ? {} : computeBaselines(esmApi);
     const t0 = Date.now();
     const runs = await runMany(LIST.map(s => s.id), { baselines });
     const coverage = {};
@@ -198,10 +200,13 @@ async function main() {
     execFileSync('git', ['worktree', 'add', '--detach', tmp, base], { cwd: ROOT, stdio: 'ignore' });
     try {
       const tbDriver = await import(pathToFileURL(path.join(tmp, 'scripts', 'lib', 'golden-driver.mjs')).href);
-      const baseDriver = edition === 'snv'
-        ? { ...(await import(pathToFileURL(path.join(tmp, 'scripts', 'lib', 'golden-snv.mjs')).href)), esmApi: tbDriver.esmApi }
-        : tbDriver;
-      if (edition === 'snv') { baseDriver.SCENARIOS = baseDriver.SNV_SCENARIOS; baseDriver.runScenario = baseDriver.runSnvScenario; }
+      let baseDriver = tbDriver;
+      if (edition === 'snv' || edition === 'bmr') {
+        const module = await import(pathToFileURL(path.join(tmp, 'scripts', 'lib', 'golden-' + edition + '.mjs')).href);
+        baseDriver = { esmApi: tbDriver.esmApi,
+          SCENARIOS: edition === 'bmr' ? module.BMR_SCENARIOS : module.SNV_SCENARIOS,
+          runScenario: edition === 'bmr' ? module.runBmrScenario : module.runSnvScenario };
+      }
       const baseSc = baseDriver.SCENARIOS.find(s => s.id === id);
       if (!baseSc) throw new Error(`基准版本里没有场景 ${id}`);
       const baselines = golden.setupBaselines;

@@ -26,6 +26,9 @@ test('独立重放 · 四种风格、两种主持、逐人数零违规，覆盖�
       const dead = new Set();
       for (const e of room.ledger) {
         seen.add(e.t);
+        if (e.t === 'act' && ['shabaloth', 'po', 'pukka', 'zombuul', 'assassin', 'godfather'].includes(e.role)) {
+          assert.ok(!e.targets.includes(e.seat), seed + ' 模拟玩家不应随机选中自己');
+        }
         if (e.t === 'bmr_revive') dead.delete(e.seat);
         if (e.t === 'death' || e.t === 'bmr_feign') dead.add(e.seat);
         if (e.t === 'nom' && dead.has(e.x)) seen.add('deadNom');

@@ -128,8 +128,19 @@ function richNightChoice(room, i, c) {
   if (c.aliveOnly) pool = pool.filter(x => apparentAlive(room, x));
   if (c.deadOnly) pool = pool.filter(x => !room.seats[x].alive);
   if (c.exclude?.length) pool = pool.filter(x => !c.exclude.includes(x));
-  let targets = shuffle(pool, agentRand).slice(0, c.players || 0);
+  const shuffled = shuffle(pool, agentRand);
   const role = room.seats[i].ability ?? room.seats[i].role;
+  if (room.edition === 'bmr' && (roleTeam(role) === 'demon' || ['assassin', 'godfather', 'lunatic'].includes(role))) {
+    // 只用公开生死及首夜已知的同伴。小局与疯子不读真同伴，也不根据莽夫的实时阵营筛选。
+    // 多选缺人时允许补选已死座位，避免随机选中自己。
+    const priority = x => {
+      if (x === i) return 3;
+      if (N >= 7 && role !== 'lunatic' && roleAlign(room.setupRoles[x]) === 'evil') return 2;
+      return apparentAlive(room, x) ? 0 : 1;
+    };
+    shuffled.sort((a, b) => priority(a) - priority(b));
+  }
+  let targets = shuffled.slice(0, c.players || 0);
   if (SUSPECT_FIRST.has(role) && roleAlign(room.seats[i].role) === 'good' && c.players) {
     const bel = agentBelief(room, i);
     const live = pool.filter(x => x !== i && room.seats[x].alive);

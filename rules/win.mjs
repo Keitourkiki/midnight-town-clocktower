@@ -45,7 +45,7 @@ export function checkWin(room) {
     recordAssignmentHistory(room);
     recordResults(room);
     const revealSummary = room.seats
-      .map((s, i) => `${i + 1}号「${s.name}」:${getTrueRoleDisplayName(s)}`)
+      .map((s, i) => `${i + 1}号「${s.name}」:${getTrueRoleDisplayName(s, room)}`)
       .join(' ｜ ');
     addLog(room, `🏆 终局揭晓：【${room.winner}】！全员真实身份：${revealSummary}`, { cue: 'end' });
     room.review = buildGameReview(room);

@@ -181,10 +181,13 @@ export function applySetupPlan(room, plan, by) {
   addLog(room, `═══ 钟声敲响，${N} 人局新故事开启（${humanCount} 真人 / ${N - humanCount} AI${stDesc} · 标准基准 ${baseDist.townsfolk}镇/${baseDist.outsider}外/${baseDist.minion}爪/${baseDist.demon}恶魔）═══`);
   addLog(room, '第 1 夜降临。所有旅人请闭眼，查看右侧你的秘密身份与首夜指引。');
   room.seats.forEach((s, i) => {
-    const r = roleDef(getApparentRole(s));
-    addLog(room, `你的秘密身份是【${r.name}】（${alignOf(room, i) === 'evil' ? '邪恶阵营' : '善良阵营'} · ${r.teamName}）。能力：${r.ability}`, { seat: i, cue: `reveal:${r.key}` });
+    const mask = editionOf(room).selfIdentity?.(room, i);
+    const r = roleDef(mask?.role ?? getApparentRole(s));
+    const align = mask?.align ?? alignOf(room, i);
+    addLog(room, `你的秘密身份是【${r.name}】（${align === 'evil' ? '邪恶阵营' : '善良阵营'} · ${r.teamName}）。能力：${r.ability}`, { seat: i, cue: `reveal:${r.key}` });
   });
   announceEvilTeam(room);
+  editionOf(room).afterDeal?.(room);
   setupNight(room);
 }
 

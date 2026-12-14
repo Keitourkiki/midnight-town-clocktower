@@ -187,10 +187,11 @@ export function sanitizeRoomForViewer(room, viewerToken) {
     const canSeeRole = revealAll || i === mySeat;
     // 暗流涌动之外的剧本：黎明前本人看到的是入夜时的自己（见 frozenSelfOf）。
     const frozen = i === mySeat && !revealAll ? frozenSelfOf(room, i) : null;
-    const shownKey = revealAll ? s.role : i === mySeat ? (frozen ? frozen.role : getApparentRole(s)) : null;
+    const self = frozen || (!revealAll && i === mySeat && editionOf(room).selfIdentity?.(room, i));
+    const shownKey = revealAll ? s.role : i === mySeat ? (self ? self.role : getApparentRole(s)) : null;
     const roleMeta = shownKey ? roleDef(shownKey) : null;
-    const roleName = revealAll && s.role === 'drunk' && s.drunkAs
-      ? getTrueRoleDisplayName(s)
+    const roleName = revealAll && roleMeta
+      ? getTrueRoleDisplayName(s, room)
       : (roleMeta ? roleMeta.name : null);
 
     return {
@@ -212,7 +213,7 @@ export function sanitizeRoomForViewer(room, viewerToken) {
       roleTeam: roleMeta ? roleMeta.teamName : null,
       roleDesc: roleMeta ? roleMeta.ability : null,
       roleSymbol: roleMeta ? roleMeta.icon : null,
-      roleAlign: roleMeta ? (frozen ? frozen.align : alignOf(room, i)) : null,
+      roleAlign: roleMeta ? (self ? self.align : alignOf(room, i)) : null,
       nightTargets: (i === mySeat || isStoryteller) ? s.nightTargets : [],
       // 梦殒春宵：获得的能力（哲学家）、夜里选的角色、死后保留能力，只给说书人看（本人的在 viewer 里）。
       ...(isStoryteller && s.ability ? { ability: s.ability } : {}),
@@ -244,7 +245,7 @@ export function sanitizeRoomForViewer(room, viewerToken) {
       myNightPrompt = buildNightPromptForRole(null, room.day, true, false, true, resolving);
     } else if (mySeat !== -1) {
       const me = room.seats[mySeat];
-      const appRole = getApparentRole(me);
+      const appRole = editionOf(room).selfIdentity?.(room, mySeat)?.role ?? getApparentRole(me);
       myNightNeed = me.alive && !resolving ? getNightRequiredCount(appRole, room.day) : 0;
       myNightPrompt = myWake ? wakePrompt(room, myWake) : buildNightPromptForRole(appRole, room.day, me.alive, me.nightDone, false, resolving);
     }

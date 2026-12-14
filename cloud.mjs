@@ -412,7 +412,7 @@ export async function createCloudSnapshot(room) {
   const mineOf = (s, i) => {
     // 暗流涌动之外的剧本：黎明前本人看到的是入夜时的自己（与服务端视图相同，见 rules/view.mjs 的 frozenSelfOf）。
     const frozenMe = frozenSelfOf(room, i);
-    const appRole = frozenMe ? frozenMe.role : getApparentRole(s);
+    const appRole = frozenMe ? frozenMe.role : editionOf(room).selfIdentity?.(room, i)?.role ?? getApparentRole(s);
     const tok = s.playerToken;
     // 暗流涌动之外的剧本：本人的额外字段（夜间选择规格、呆瓜选人、疯狂要求、白天能力……），与服务端视图的 viewer 相同。
     const x = editionViewerExtras(room, i);
@@ -451,6 +451,7 @@ export async function createCloudSnapshot(room) {
     slayerUsed: Boolean(s.slayerUsed),
     publicRole: revealAll ? s.role : null,
     publicDrunkAs: revealAll ? s.drunkAs : null,
+    ...(revealAll && editionOf(room).selfIdentity ? { publicMask: editionOf(room).selfIdentity(room, i)?.role ?? null } : {}),
     // 暗流涌动之外的剧本里阵营可能与角色默认阵营不同（理发师交换角色、舞蛇人、方古跳跃）：终局时公开实际阵营。
     ...(tb ? {} : { publicAlign: revealAll ? alignOf(room, i) : null }),
     sealed: plain[i] ? await sealText(padTo(plain[i], size), s.playerToken) : ''
@@ -476,6 +477,7 @@ export async function createCloudSnapshot(room) {
           view: buildStorytellerView(room),
           seats: room.seats.map(s => ({
             role: s.role, drunkAs: s.drunkAs || null, masterSeat: masterOf(room, s.index), nightTargets: s.nightTargets || [], alive: s.alive, nightDone: Boolean(s.nightDone),
+            ...(editionOf(room).selfIdentity ? { mask: editionOf(room).selfIdentity(room, i)?.role ?? null } : {}),
             ...(tb ? {} : { align: s.align ?? null, ability: s.ability || null, nightChars: s.nightChars || [], keepsAbility: Boolean(s.keepsAbility) })
           })),
           ...(tb ? {} : { reminders: grimoireReminders(room) }),
@@ -554,9 +556,10 @@ export async function decodeCloudSnapshotForViewer(snap, viewerToken, pin = '') 
       if (typeof mine.nightDone === 'boolean' && nightDone == null) nightDone = mine.nightDone;
     }
     const roleMeta = roleMetaOf(roleKey);
+    const mask = cloudRoleKey(isStoryteller ? grimoire?.seats?.[i]?.mask : revealAll ? s.publicMask : null);
     const roleName = (revealAll || isStoryteller) && roleKey === 'drunk' && drunkAs && roleMetaOf(drunkAs)
       ? `酒鬼(以为是${roleMetaOf(drunkAs)[0]})`
-      : roleMeta ? roleMeta[0] : null;
+      : roleMeta && mask ? `${roleMeta[0]}(以为是${roleMetaOf(mask)[0]})` : roleMeta ? roleMeta[0] : null;
     // 梦殒春宵里阵营会变（舞蛇人、方古跳跃，理发师交换角色时阵营不变）：说书人按魔典、本人按自己的包、终局按公开的实际阵营，其余按角色的默认阵营。
     const publicAlign = revealAll && (s.publicAlign === 'good' || s.publicAlign === 'evil') ? s.publicAlign : null;
     const align = isStoryteller && grimoire?.seats?.[i]?.align ? grimoire.seats[i].align : i === mySeat && mineX?.align ? mineX.align : publicAlign || (roleMeta ? roleMeta[4] : null);

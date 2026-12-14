@@ -165,7 +165,10 @@ function beginNightResolution(room) {
     // 避免从"谁先收到信息/谁先变成死亡"推断夜里发生了什么。
     aliveAtStart: room.seats.map((s, i) => apparentAlive(room, i)),
     // 本人看到的自己（身份、阵营、获得的能力、死后保留能力）同样冻结在入夜时，见 rules/view.mjs 的 frozenSelfOf。
-    seatAtStart: room.seats.map((s, i) => ({ role: getApparentRole(s) || null, align: alignOf(room, i) || null, ability: s.ability || null, keepsAbility: Boolean(s.keepsAbility) })),
+    seatAtStart: room.seats.map((s, i) => ({
+      role: getApparentRole(s) || null, align: alignOf(room, i) || null,
+      ...ed.selfIdentity?.(room, i), ability: s.ability || null, keepsAbility: Boolean(s.keepsAbility)
+    })),
     outbox: [],
     pendingInfo,
     startedAt: clockNow(),

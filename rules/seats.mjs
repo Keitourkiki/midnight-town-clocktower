@@ -47,12 +47,14 @@ export function alignOf(room, i) {
   return s?.align ?? roleAlign(s?.role);
 }
 
-export function getTrueRoleDisplayName(seat) {
+export function getTrueRoleDisplayName(seat, room = null) {
   if (!seat || !seat.role || !roleDef(seat.role)) return '未知';
   if (seat.role === 'drunk' && seat.drunkAs && roleDef(seat.drunkAs)) {
     return `酒鬼(以为是${roleDef(seat.drunkAs).name})`;
   }
-  return roleDef(seat.role).name;
+  const mask = room && editionOf(room).selfIdentity?.(room, seat.index);
+  const name = roleDef(seat.role).name;
+  return mask ? `${name}(以为是${roleDef(mask.role).name})` : name;
 }
 
 export function livingNeighbors(room, idx) {

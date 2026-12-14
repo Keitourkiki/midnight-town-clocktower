@@ -40,7 +40,7 @@ export function buildGameReview(room) {
       name: s.name,
       occupantType: s.occupantType,
       role: s.role,
-      roleName: getTrueRoleDisplayName(s),
+      roleName: getTrueRoleDisplayName(s, room),
       roleSymbol: roleDef(s.role)?.icon ?? '✧',
       align,
       alive: s.alive,

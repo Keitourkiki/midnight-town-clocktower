@@ -3,7 +3,7 @@
 <html lang="zh-CN">
 <head>
   <meta charset="utf-8">
-  <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'sha256-L4riVV4EstM+bT1CYs7xdH9R856eDZ2ZmWsU/rXVALQ='; style-src 'self' 'unsafe-inline'; img-src 'self' data:; connect-src 'self' http://localhost:3000 http://127.0.0.1:* ws://127.0.0.1:* wss://broker-cn.emqx.io:8084 wss://broker.emqx.io:8084; base-uri 'none'">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'sha256-t4cPDywcsU4/08CwPGAtTi+ErXTNhbEoXbokfCIgDxY='; style-src 'self' 'unsafe-inline'; img-src 'self' data:; connect-src 'self' http://localhost:3000 http://127.0.0.1:* ws://127.0.0.1:* wss://broker-cn.emqx.io:8084 wss://broker.emqx.io:8084; base-uri 'none'">
   <meta name="viewport" content="width=device-width,initial-scale=1">
   <meta name="theme-color" content="#121316">
   <title>午夜镇 · 血染钟楼（多人联机版）</title>
@@ -1996,12 +1996,14 @@ function alignOf(room, i) {
   return s?.align ?? roleAlign(s?.role);
 }
 
-function getTrueRoleDisplayName(seat) {
+function getTrueRoleDisplayName(seat, room = null) {
   if (!seat || !seat.role || !roleDef(seat.role)) return '未知';
   if (seat.role === 'drunk' && seat.drunkAs && roleDef(seat.drunkAs)) {
     return `酒鬼(以为是${roleDef(seat.drunkAs).name})`;
   }
-  return roleDef(seat.role).name;
+  const mask = room && editionOf(room).selfIdentity?.(room, seat.index);
+  const name = roleDef(seat.role).name;
+  return mask ? `${name}(以为是${roleDef(mask.role).name})` : name;
 }
 
 function livingNeighbors(room, idx) {
@@ -3063,7 +3065,7 @@ function buildGameReview(room) {
       name: s.name,
       occupantType: s.occupantType,
       role: s.role,
-      roleName: getTrueRoleDisplayName(s),
+      roleName: getTrueRoleDisplayName(s, room),
       roleSymbol: roleDef(s.role)?.icon ?? '✧',
       align,
       alive: s.alive,
@@ -3139,7 +3141,7 @@ function checkWin(room) {
     recordAssignmentHistory(room);
     recordResults(room);
     const revealSummary = room.seats
-      .map((s, i) => `${i + 1}号「${s.name}」:${getTrueRoleDisplayName(s)}`)
+      .map((s, i) => `${i + 1}号「${s.name}」:${getTrueRoleDisplayName(s, room)}`)
       .join(' ｜ ');
     addLog(room, `🏆 终局揭晓：【${room.winner}】！全员真实身份：${revealSummary}`, { cue: 'end' });
     room.review = buildGameReview(room);
@@ -3962,10 +3964,13 @@ function applySetupPlan(room, plan, by) {
   addLog(room, `═══ 钟声敲响，${N} 人局新故事开启（${humanCount} 真人 / ${N - humanCount} AI${stDesc} · 标准基准 ${baseDist.townsfolk}镇/${baseDist.outsider}外/${baseDist.minion}爪/${baseDist.demon}恶魔）═══`);
   addLog(room, '第 1 夜降临。所有旅人请闭眼，查看右侧你的秘密身份与首夜指引。');
   room.seats.forEach((s, i) => {
-    const r = roleDef(getApparentRole(s));
-    addLog(room, `你的秘密身份是【${r.name}】（${alignOf(room, i) === 'evil' ? '邪恶阵营' : '善良阵营'} · ${r.teamName}）。能力：${r.ability}`, { seat: i, cue: `reveal:${r.key}` });
+    const mask = editionOf(room).selfIdentity?.(room, i);
+    const r = roleDef(mask?.role ?? getApparentRole(s));
+    const align = mask?.align ?? alignOf(room, i);
+    addLog(room, `你的秘密身份是【${r.name}】（${align === 'evil' ? '邪恶阵营' : '善良阵营'} · ${r.teamName}）。能力：${r.ability}`, { seat: i, cue: `reveal:${r.key}` });
   });
   announceEvilTeam(room);
+  editionOf(room).afterDeal?.(room);
   setupNight(room);
 }
 
@@ -5369,7 +5374,10 @@ function beginNightResolution(room) {
     // 避免从"谁先收到信息/谁先变成死亡"推断夜里发生了什么。
     aliveAtStart: room.seats.map((s, i) => apparentAlive(room, i)),
     // 本人看到的自己（身份、阵营、获得的能力、死后保留能力）同样冻结在入夜时，见 rules/view.mjs 的 frozenSelfOf。
-    seatAtStart: room.seats.map((s, i) => ({ role: getApparentRole(s) || null, align: alignOf(room, i) || null, ability: s.ability || null, keepsAbility: Boolean(s.keepsAbility) })),
+    seatAtStart: room.seats.map((s, i) => ({
+      role: getApparentRole(s) || null, align: alignOf(room, i) || null,
+      ...ed.selfIdentity?.(room, i), ability: s.ability || null, keepsAbility: Boolean(s.keepsAbility)
+    })),
     outbox: [],
     pendingInfo,
     startedAt: clockNow(),
@@ -9382,10 +9390,11 @@ function sanitizeRoomForViewer(room, viewerToken) {
     const canSeeRole = revealAll || i === mySeat;
     // 暗流涌动之外的剧本：黎明前本人看到的是入夜时的自己（见 frozenSelfOf）。
     const frozen = i === mySeat && !revealAll ? frozenSelfOf(room, i) : null;
-    const shownKey = revealAll ? s.role : i === mySeat ? (frozen ? frozen.role : getApparentRole(s)) : null;
+    const self = frozen || (!revealAll && i === mySeat && editionOf(room).selfIdentity?.(room, i));
+    const shownKey = revealAll ? s.role : i === mySeat ? (self ? self.role : getApparentRole(s)) : null;
     const roleMeta = shownKey ? roleDef(shownKey) : null;
-    const roleName = revealAll && s.role === 'drunk' && s.drunkAs
-      ? getTrueRoleDisplayName(s)
+    const roleName = revealAll && roleMeta
+      ? getTrueRoleDisplayName(s, room)
       : (roleMeta ? roleMeta.name : null);
 
     return {
@@ -9407,7 +9416,7 @@ function sanitizeRoomForViewer(room, viewerToken) {
       roleTeam: roleMeta ? roleMeta.teamName : null,
       roleDesc: roleMeta ? roleMeta.ability : null,
       roleSymbol: roleMeta ? roleMeta.icon : null,
-      roleAlign: roleMeta ? (frozen ? frozen.align : alignOf(room, i)) : null,
+      roleAlign: roleMeta ? (self ? self.align : alignOf(room, i)) : null,
       nightTargets: (i === mySeat || isStoryteller) ? s.nightTargets : [],
       // 梦殒春宵：获得的能力（哲学家）、夜里选的角色、死后保留能力，只给说书人看（本人的在 viewer 里）。
       ...(isStoryteller && s.ability ? { ability: s.ability } : {}),
@@ -9439,7 +9448,7 @@ function sanitizeRoomForViewer(room, viewerToken) {
       myNightPrompt = buildNightPromptForRole(null, room.day, true, false, true, resolving);
     } else if (mySeat !== -1) {
       const me = room.seats[mySeat];
-      const appRole = getApparentRole(me);
+      const appRole = editionOf(room).selfIdentity?.(room, mySeat)?.role ?? getApparentRole(me);
       myNightNeed = me.alive && !resolving ? getNightRequiredCount(appRole, room.day) : 0;
       myNightPrompt = myWake ? wakePrompt(room, myWake) : buildNightPromptForRole(appRole, room.day, me.alive, me.nightDone, false, resolving);
     }
@@ -9916,7 +9925,7 @@ async function createCloudSnapshot(room) {
   const mineOf = (s, i) => {
     // 暗流涌动之外的剧本：黎明前本人看到的是入夜时的自己（与服务端视图相同，见 rules/view.mjs 的 frozenSelfOf）。
     const frozenMe = frozenSelfOf(room, i);
-    const appRole = frozenMe ? frozenMe.role : getApparentRole(s);
+    const appRole = frozenMe ? frozenMe.role : editionOf(room).selfIdentity?.(room, i)?.role ?? getApparentRole(s);
     const tok = s.playerToken;
     // 暗流涌动之外的剧本：本人的额外字段（夜间选择规格、呆瓜选人、疯狂要求、白天能力……），与服务端视图的 viewer 相同。
     const x = editionViewerExtras(room, i);
@@ -9955,6 +9964,7 @@ async function createCloudSnapshot(room) {
     slayerUsed: Boolean(s.slayerUsed),
     publicRole: revealAll ? s.role : null,
     publicDrunkAs: revealAll ? s.drunkAs : null,
+    ...(revealAll && editionOf(room).selfIdentity ? { publicMask: editionOf(room).selfIdentity(room, i)?.role ?? null } : {}),
     // 暗流涌动之外的剧本里阵营可能与角色默认阵营不同（理发师交换角色、舞蛇人、方古跳跃）：终局时公开实际阵营。
     ...(tb ? {} : { publicAlign: revealAll ? alignOf(room, i) : null }),
     sealed: plain[i] ? await sealText(padTo(plain[i], size), s.playerToken) : ''
@@ -9980,6 +9990,7 @@ async function createCloudSnapshot(room) {
           view: buildStorytellerView(room),
           seats: room.seats.map(s => ({
             role: s.role, drunkAs: s.drunkAs || null, masterSeat: masterOf(room, s.index), nightTargets: s.nightTargets || [], alive: s.alive, nightDone: Boolean(s.nightDone),
+            ...(editionOf(room).selfIdentity ? { mask: editionOf(room).selfIdentity(room, i)?.role ?? null } : {}),
             ...(tb ? {} : { align: s.align ?? null, ability: s.ability || null, nightChars: s.nightChars || [], keepsAbility: Boolean(s.keepsAbility) })
           })),
           ...(tb ? {} : { reminders: grimoireReminders(room) }),
@@ -10058,9 +10069,10 @@ async function decodeCloudSnapshotForViewer(snap, viewerToken, pin = '') {
       if (typeof mine.nightDone === 'boolean' && nightDone == null) nightDone = mine.nightDone;
     }
     const roleMeta = roleMetaOf(roleKey);
+    const mask = cloudRoleKey(isStoryteller ? grimoire?.seats?.[i]?.mask : revealAll ? s.publicMask : null);
     const roleName = (revealAll || isStoryteller) && roleKey === 'drunk' && drunkAs && roleMetaOf(drunkAs)
       ? `酒鬼(以为是${roleMetaOf(drunkAs)[0]})`
-      : roleMeta ? roleMeta[0] : null;
+      : roleMeta && mask ? `${roleMeta[0]}(以为是${roleMetaOf(mask)[0]})` : roleMeta ? roleMeta[0] : null;
     // 梦殒春宵里阵营会变（舞蛇人、方古跳跃，理发师交换角色时阵营不变）：说书人按魔典、本人按自己的包、终局按公开的实际阵营，其余按角色的默认阵营。
     const publicAlign = revealAll && (s.publicAlign === 'good' || s.publicAlign === 'evil') ? s.publicAlign : null;
     const align = isStoryteller && grimoire?.seats?.[i]?.align ? grimoire.seats[i].align : i === mySeat && mineX?.align ? mineX.align : publicAlign || (roleMeta ? roleMeta[4] : null);

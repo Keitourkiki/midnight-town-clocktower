@@ -10,6 +10,7 @@
 //   AI 用的证据种类：infoEvidence、publicEvidence、publicEvidenceOf（见 editions/tb/evidence.mjs）
 // 角色键、证据种类在所有剧本之间唯一。房间用 room.edition 指定剧本，缺省为暗流涌动。
 
+import { bmrEdition } from '../editions/bmr/edition.mjs';
 import { snvEdition } from '../editions/snv/edition.mjs';
 import { tbEdition } from '../editions/tb/edition.mjs';
 
@@ -22,7 +23,8 @@ let INFO_EVIDENCE = null;
 let PUBLIC_EVIDENCE = null;
 function index() {
   if (!ROLE_INDEX) {
-    EDITIONS = new Map([tbEdition(), snvEdition()].map(ed => [ed.id, ed]));
+    const editions = [tbEdition(), snvEdition(), bmrEdition()];
+    EDITIONS = new Map(editions.map(ed => [ed.id, ed]));
     ROLE_INDEX = new Map();
     INFO_EVIDENCE = new Map();
     PUBLIC_EVIDENCE = new Map();
@@ -40,10 +42,11 @@ function index() {
   return ROLE_INDEX;
 }
 
-/** 全部剧本（按登记顺序）。 */
-export function allEditions() {
+/** 按登记顺序返回剧本。大厅仅列出已开放的剧本。 */
+export function allEditions({ playableOnly = false } = {}) {
   index();
-  return [...EDITIONS.values()];
+  const editions = [...EDITIONS.values()];
+  return playableOnly ? editions.filter(ed => !ed.preview) : editions;
 }
 
 export function editionById(id) {

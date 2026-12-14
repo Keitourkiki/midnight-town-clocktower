@@ -2,13 +2,13 @@
 
 import { clockNow } from '../core/clock.mjs';
 import { miscRand, pick, shuffle } from '../core/random.mjs';
-import { resolvePending, settleDecision } from './decision.mjs';
+import { resolveTimedDecision, settleDecision } from './decision.mjs';
 import { recordForecast } from './history.mjs';
 import { addLog } from './log.mjs';
-import { editionOf, getNightRequiredCount, nightOrder, roleDef, roleName } from './registry.mjs';
+import { editionOf, getNightRequiredCount, nightOrder, roleDef, roleName, scriptRoles } from './registry.mjs';
 import { expireReminders, setMaster } from './reminders.mjs';
 import { findSeatByToken } from './room.mjs';
-import { abilityOf, hasAbility } from './seats.mjs';
+import { abilityOf, alignOf, apparentAlive, getApparentRole, hasAbility } from './seats.mjs';
 import { checkWin } from './win.mjs';
 
 // ───────────────────────── 夜晚：玩家行动 ─────────────────────────
@@ -36,13 +36,22 @@ export function nightChoiceFor(room, i) {
   const role = abilityOf(s);
   const m = roleDef(role)?.night;
   if (!m) return null;
-  if (typeof m.choice === 'function') return m.choice(room, i) || null;
+  if (typeof m.choice === 'function') {
+    const choice = m.choice(room, i) || null;
+    // 若公开存活数不足（如侍女找不到两名其他玩家），不能要求提交不可能完成的选择。
+    if (choice?.aliveOnly && editionOf(room).apparentAlive) {
+      const available = room.seats.filter((_, j) => (!choice.notSelf || j !== i)
+        && !choice.exclude?.includes(j) && apparentAlive(room, j));
+      if (available.length < choice.players) return null;
+    }
+    return choice;
+  }
   const n = getNightRequiredCount(role, room.day);
   return n ? { players: n, notSelf: Boolean(m.notSelf) } : null;
 }
 
 /** 规格里是否有暗流涌动之外的要求（视图只在这时下发 nightChoice，暗流涌动的视图保持不变）。 */
-export const isRichChoice = c => Boolean(c && (c.characters || c.optional || c.aliveOnly));
+export const isRichChoice = c => Boolean(c && (c.characters || c.optional || c.aliveOnly || c.deadOnly || c.excludeLast));
 
 export function botNightAct(room, i) {
   const s = room.seats[i];
@@ -85,6 +94,13 @@ export function submitNightActionState(room, { playerToken, targets = [], charac
     ? [...new Set(targets.map(Number).filter(n => Number.isInteger(n) && n >= 0 && n < N))]
     : [];
   const cleanChars = Array.isArray(characters) ? [...new Set(characters.map(String).filter(k => roleDef(k)))] : [];
+  const ed = editionOf(room);
+  // 不允许把越界、重复目标或未知角色清洗成一次有效的主动放弃。
+  if (ed.strictNightInput && (!Array.isArray(targets) || !Array.isArray(characters)
+    || cleanTargets.length !== targets.length || cleanChars.length !== characters.length
+    || !targets.every(Number.isInteger) || !characters.every(k => typeof k === 'string'))) {
+    throw new Error('夜间选择含有重复或无效的玩家或角色');
+  }
   const skipped = Boolean(choice?.optional) && !cleanTargets.length && !cleanChars.length;
 
   if (!skipped) {
@@ -94,7 +110,13 @@ export function submitNightActionState(room, { playerToken, targets = [], charac
     if (choice?.notSelf && cleanTargets.includes(idx)) {
       throw new Error(`【${roleName(role)}】必须选择除你自己以外的一名玩家`);
     }
-    if (choice?.aliveOnly && cleanTargets.some(t => !room.seats[t].alive)) {
+    if (choice?.excludeLast && cleanTargets.some(t => choice.exclude?.includes(t))) {
+      throw new Error('不能连续两晚选择同一名玩家');
+    }
+    if (choice?.deadOnly && cleanTargets.some(t => room.seats[t].alive)) {
+      throw new Error('只能选择死亡的玩家');
+    }
+    if (choice?.aliveOnly && cleanTargets.some(t => !apparentAlive(room, t))) {
       throw new Error(`【${roleName(role)}】只能选择存活的玩家`);
     }
     if (choice?.characters) {
@@ -111,7 +133,6 @@ export function submitNightActionState(room, { playerToken, targets = [], charac
   s.nightChars = skipped ? [] : cleanChars;
   s.nightRole = role;
   s.nightDone = true;
-  const ed = editionOf(room);
   ed.onSubmit?.(room, idx, role, s.nightTargets);
   const note = ed.actionNote?.(room, idx, role, s.nightTargets, s.nightChars);
   addLog(room, note || `第 ${room.day} 夜：你已确认闭眼，静候黎明钟声。`, { seat: idx, cue: note ? role : null });
@@ -142,7 +163,12 @@ function beginNightResolution(room) {
     autoRest: false,
     // 黎明前玩家看到的存活状态与私密信息都冻结在入夜时：死亡与信息在黎明统一公布，
     // 避免从"谁先收到信息/谁先变成死亡"推断夜里发生了什么。
-    aliveAtStart: room.seats.map(s => s.alive),
+    aliveAtStart: room.seats.map((s, i) => apparentAlive(room, i)),
+    // 本人看到的自己（身份、阵营、获得的能力、死后保留能力）同样冻结在入夜时，见 rules/view.mjs 的 frozenSelfOf。
+    seatAtStart: room.seats.map((s, i) => ({
+      role: getApparentRole(s) || null, align: alignOf(room, i) || null,
+      ...ed.selfIdentity?.(room, i), ability: s.ability || null, keepsAbility: Boolean(s.keepsAbility)
+    })),
     outbox: [],
     pendingInfo,
     startedAt: clockNow(),
@@ -180,7 +206,9 @@ function nightStepSeats(room, step) {
 export function runNightQueue(room) {
   if (!room.night) return;
   const ed = editionOf(room);
-  for (const step of nightOrder(room)) {
+  let order = nightOrder(room);
+  for (let k = 0; k < order.length; k++) {
+    const step = order[k];
     for (const idx of nightStepSeats(room, step)) {
       const key = `${step}:${idx}`;
       if (room.night.done.includes(key)) continue;
@@ -193,6 +221,20 @@ export function runNightQueue(room) {
       if (decision && !settleDecision(room, { ...decision, stepKey: key })) return;
       room.night.done.push(key);
     }
+    // 这一步可能让别人当晚获得"开局得知"类能力（哲学家选了钟表匠、麻脸巫婆造出镜像双子）：按新的顺序继续排后面的步骤。
+    // 暗流涌动的夜晚顺序整夜不变，这里不会改动。
+    const again = nightOrder(room);
+    const at = again.indexOf(step);
+    if (at !== -1 && (again.length !== order.length || again.some((x, j) => x !== order[j]))) {
+      order = again;
+      k = at;
+    }
+  }
+  // 无需唤醒某名玩家的整夜裁定。与普通步骤共用挂起、续跑和去重机制。
+  if (ed.beforeDawn && !room.night.done.includes('beforeDawn')) {
+    const decision = ed.beforeDawn(room);
+    if (decision && !settleDecision(room, { ...decision, stepKey: 'beforeDawn' })) return;
+    room.night.done.push('beforeDawn');
   }
   if (room.night.holdUntil && clockNow() < room.night.holdUntil) {
     room.night.awaitDawn = true;
@@ -276,8 +318,9 @@ export function resolveBotWake(room) {
 /** 下一个到点要处理的时刻（夜晚最短时长、唤醒超时）；没有时为 null。服务端与浏览器房主据此设定时器。 */
 export function nextTimerAt(room) {
   const n = room.night;
+  const p = room.stPending;
   const at = [
-    room.stPending?.awaiting === 'timer' ? room.stPending.readyAt : null,
+    p?.readyAt != null && (p.awaiting === 'timer' || p.awaiting === 'advisor') ? p.readyAt : null,
     n?.wake ? n.wake.deadline : null,
     n?.awaitDawn ? n.holdUntil || 0 : null,
     editionOf(room).timerAt?.(room) ?? null
@@ -292,11 +335,10 @@ export function runTimers(room) {
     return true;
   }
   // AI 说书人回复白天的私下请求（博学者、艺术家……）：统一延迟 4–8 秒，避免从回复快慢推断说书人是否"想了很久"。
+  // 大模型顾问在回复时刻之前给出的选择存在 p.held；到点还没给出时按统计推荐回复。
   const p = room.stPending;
-  if (p?.awaiting === 'timer' && clockNow() >= p.readyAt) {
-    resolvePending(room, p.recommended, null, 'AI');
-    room.updatedAt = clockNow();
-    return true;
+  if (p?.readyAt != null && (p.awaiting === 'timer' || p.awaiting === 'advisor') && clockNow() >= p.readyAt) {
+    return resolveTimedDecision(room);
   }
   const n = room.night;
   if (!n) return false;
@@ -341,7 +383,7 @@ function finishDawn(room) {
   room.stPending = null;
   room.lastExecutedSeat = null;
   const names = deaths.map(i => `${i + 1} 号「${room.seats[i].name}」`);
-  if (room.day === 1) {
+  if (room.day === 1 && (!names.length || !editionOf(room).announceFirstNightDeaths)) {
     addLog(room, '☀ 第 1 天黎明到来，昨夜是个平安夜，无人死亡。');
   } else if (names.length) {
     addLog(room, `☀ 第 ${room.day} 天黎明到来，昨夜 ${names.join('、')} 惨遭杀害！`);
@@ -363,7 +405,9 @@ function finishDawn(room) {
   if (checkWin(room)) return;
   recordForecast(room, 'dawn');
 
-  addLog(room, `进入第 ${room.day} 天自由讨论与提名阶段。存活玩家可在公屏或私聊交流，点击圆桌座位可发起提名（任何人都可以公开宣称猎手开枪）。`);
+  // 剧本里没有猎手时（梦殒春宵）不提公开开枪。
+  const slayerHint = scriptRoles(room).slayer ? '（任何人都可以公开宣称猎手开枪）' : '';
+  addLog(room, `进入第 ${room.day} 天自由讨论与提名阶段。存活玩家可在公屏或私聊交流，点击圆桌座位可发起提名${slayerHint}。`);
   const aliveBots = room.seats.filter(s => s.alive && s.occupantType === 'bot');
   if (aliveBots.length > 0) {
     const speaker = pick(aliveBots, miscRand);

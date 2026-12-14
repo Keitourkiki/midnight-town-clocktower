@@ -2,7 +2,7 @@
 
 import { currentFeatures } from '../ai/evaluate.mjs';
 import { analyzeRoom } from '../ai/policy.mjs';
-import { WIN_FEATURES } from '../ai/winmodel.mjs';
+import { winFeaturesOf } from '../ai/winmodel.mjs';
 import { clockNow } from '../core/clock.mjs';
 import { KNOWLEDGE } from '../editions/tb/knowledge.mjs';
 import { editionOf, roleAlign, roleDef, roleTeam } from './registry.mjs';
@@ -10,6 +10,7 @@ import { redHerringSeat } from './reminders.mjs';
 import { findSeatByToken, isStorytellerToken } from './room.mjs';
 import { alignOf } from './seats.mjs';
 import { getBaseSetup } from './setup-counts.mjs';
+import { winAlignOf } from './win.mjs';
 
 // ───────────────────────── 开局：配板与发身份 ─────────────────────────
 
@@ -61,7 +62,7 @@ export function recordAssignmentHistory(room) {
 }
 
 export function recordResults(room) {
-  const winAlign = String(room.winner || '').includes('邪恶') ? 'evil' : 'good';
+  const winAlign = winAlignOf(room.winner);
   room.seats.forEach((s, i) => {
     if (s.occupantType !== 'human') return;
     const h = room.playerHistory?.[historyKey(room, i)];
@@ -103,17 +104,20 @@ export function isStandardSetup(roles, room = null) {
  * 并把 seats[].profileId 替换成不可逆的匿名编号。
  */
 export function buildGameRecord(room) {
-  const winAlign = String(room.winner || '').includes('邪恶') ? 'evil' : 'good';
+  const winAlign = winAlignOf(room.winner);
   const roles = room.setupRoles || room.seats.map(s => s.role);
+  // 结束时间取终局那一刻（checkWin 记下的 endedAt）；旧存档没有这个字段时退回当前时间。
+  const endTs = room.endedAt || clockNow();
   return scrubNames({
     type: 'game',
-    v: 2,
+    v: 3,
     id: room.recordId,
+    edition: room.edition || 'tb',
     startedAt: room.startedAt ? new Date(room.startedAt).toISOString() : null,
-    endedAt: new Date(clockNow()).toISOString(),
-    durationMin: room.startedAt ? Math.round((clockNow() - room.startedAt) / 6000) / 10 : null,
+    endedAt: new Date(endTs).toISOString(),
+    durationMin: room.startedAt ? Math.round((endTs - room.startedAt) / 6000) / 10 : null,
     knowledge: KNOWLEDGE.version,
-    features: WIN_FEATURES,
+    features: winFeaturesOf(room),
     players: room.seats.length,
     humans: room.seats.filter(s => s.occupantType === 'human').length,
     config: room.stConfig,

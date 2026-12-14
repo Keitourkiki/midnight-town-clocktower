@@ -1,0 +1,51 @@
+{
+  "generatedAt": "2026-12-10T01:00:25.760Z",
+  "commit": "5397047233a22b758b267fd79e675d102b7a7828",
+  "dirty": false,
+  "machine": {
+    "cpu": "Intel(R) Core(TM) i7-14650HX",
+    "cores": 24,
+    "os": "Windows_NT 10.0.26300",
+    "node": "v26.13.0"
+  },
+  "knowledge": "2026-12-ai-3",
+  "edition": "tb",
+  "rows": [
+    {
+      "players": 5,
+      "decisions": 82,
+      "p50": 0.04,
+      "p95": 0.128,
+      "max": 0.233
+    },
+    {
+      "players": 7,
+      "decisions": 147,
+      "p50": 0.034,
+      "p95": 0.233,
+      "max": 0.703
+    },
+    {
+      "players": 10,
+      "decisions": 219,
+      "p50": 0.098,
+      "p95": 0.708,
+      "max": 0.963
+    },
+    {
+      "players": 13,
+      "decisions": 243,
+      "p50": 0.581,
+      "p95": 5.919,
+      "max": 8.938
+    },
+    {
+      "players": 15,
+      "decisions": 364,
+      "p50": 1.531,
+      "p95": 12.246,
+      "max": 19.069
+    }
+  ],
+  "seconds": 7
+}

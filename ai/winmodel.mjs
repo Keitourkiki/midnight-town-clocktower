@@ -24,7 +24,7 @@ export const WIN_FEATURES = [
   // v2：人数（按人数分组时用来选系数，也作为组内的线性项）与开局强度 z 分（发身份时由配板评估算出，记在 room.setupZ）。
   'seats', 'setupZ',
   // v2：第一天、第二天的截距。按局等权拟合时，样本大多来自第四天以后（大局尤甚），只靠线性的 day 项，
-  // v1 系数在开局和前两天普遍高估善良 7–15 个百分点（docs/baseline/tb-v1.md 的第一天预测偏差）。
+  // v1 系数在开局和前两天普遍高估善良 7–15 个百分点（v1 基线报表的第一天预测偏差，见第一阶段技术报告）。
   'd1', 'd2'
 ];
 // 由 scripts/calibrate.mjs --sim 1650 拟合（牛顿法，每局总权重 1，按整局分组 5 折交叉验证 Brier 0.186；第三轮改推理模型、加大局修正后重拟合）。
@@ -52,7 +52,16 @@ export function winCoefFor(seats) {
   return modelVariant().coef === 'v1' ? WIN_COEF : WIN_COEF_V2[winGroupOf(seats)];
 }
 
-export function stateFeatures(room, roles, alive, demonSeat, pTrue, pendingInfo = 0) {
+/** 房间所用的胜率模型：剧本自己的（梦殒春宵）或暗流涌动的。 */
+const winModelOf = room => editionOf(room).winModel || null;
+
+/** 房间的胜率特征名（对局记录与校准使用）。 */
+export const winFeaturesOf = room => winModelOf(room)?.names ?? WIN_FEATURES;
+
+/** extra：剧本模型需要的额外输入（梦殒春宵：公开视角下恶魔是涡流的概率、裁量假设里将要醉/毒的座位）；暗流涌动不用。 */
+export function stateFeatures(room, roles, alive, demonSeat, pTrue, pendingInfo = 0, extra = null) {
+  const wm = winModelOf(room);
+  if (wm) return wm.features(room, roles, alive, demonSeat, pTrue, pendingInfo, extra);
   const aliveIdx = roles.map((_, i) => i).filter(i => alive[i]);
   const A = aliveIdx.length;
   if (demonSeat === -1) return { terminal: 0.98 };
@@ -100,10 +109,10 @@ export function stateFeatures(room, roles, alive, demonSeat, pTrue, pendingInfo 
   return { x, shift: 0 };
 }
 
-export function winChance(room, roles, alive, demonSeat, pTrue, pendingInfo) {
-  const f = stateFeatures(room, roles, alive, demonSeat, pTrue, pendingInfo);
+export function winChance(room, roles, alive, demonSeat, pTrue, pendingInfo, extra = null) {
+  const f = stateFeatures(room, roles, alive, demonSeat, pTrue, pendingInfo, extra);
   if (f.terminal != null) return f.terminal;
-  const coef = winCoefFor(roles.length);
+  const coef = winModelOf(room)?.coefFor(roles.length) ?? winCoefFor(roles.length);
   const z = f.x.reduce((a, v, k) => a + v * (coef[k] || 0), 0) + f.shift;
   return clamp01(logistic(z));
 }

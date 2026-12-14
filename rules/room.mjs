@@ -221,6 +221,14 @@ function takeOverSeat(room, target, playerToken, cleanName) {
   s.ready = true;
   room.seatHistory[playerToken] = target;
   room.joinRequests = room.joinRequests.filter(r => r.token !== playerToken);
+  // 私聊只按令牌显示：把本局里与这个座位有关的私聊交给接管者（之前的局、大厅里的私聊不带过去）。
+  if (room.startedAt != null) {
+    for (const l of room.logs) {
+      if (l.kind !== 'whisper' || l.phase === 'lobby' || (l.at ?? 0) < room.startedAt) continue;
+      if (l.fromSeat === target) l.fromToken = playerToken;
+      if (l.toSeat === target) l.toToken = playerToken;
+    }
+  }
   addLog(room, `「${cleanName}」接管了 ${target + 1} 号座位。`);
   const r = roleDef(getApparentRole(s));
   if (r) addLog(room, `你接管了 ${target + 1} 号位。你的秘密身份是【${r.name}】（${alignOf(room, target) === 'evil' ? '邪恶阵营' : '善良阵营'} · ${r.teamName}）：${r.ability}`, { seat: target, cue: `reveal:${r.key}` });
@@ -334,23 +342,25 @@ export function claimSeatState(room, { playerToken, targetSeat, name }) {
 }
 
 export function claimStorytellerState(room, { playerToken, name, leave = false }) {
+  // 入座和离席都是明确请求，重复入座不能把正在等待真人的裁定交给 AI。
+  const seated = isStorytellerToken(room, playerToken);
+  if (seated && leave !== true) return;
+  if (!seated && leave === true) return;
   const curIdx = findSeatByToken(room, playerToken);
   const cleanName = cleanPlayerName(
     name || (curIdx !== -1 ? room.seats[curIdx].name : room.storyteller?.playerToken === playerToken ? room.storyteller.name : ''),
     '说书人'
   );
 
-  if (leave || isStorytellerToken(room, playerToken)) {
-    if (isStorytellerToken(room, playerToken)) {
-      const oldName = room.storyteller.name;
-      room.storyteller = null;
-      addLog(room, `📖 「${oldName}」离开了说书人席位（转为自动说书人模式）。`);
-      if (room.phase === 'lobby' && findSeatByToken(room, playerToken) === -1) {
-        joinRoomState(room, { name: cleanName, playerToken });
-      }
-      resumeAutoStoryteller(room);
-      room.updatedAt = clockNow();
+  if (leave === true) {
+    const oldName = room.storyteller.name;
+    room.storyteller = null;
+    addLog(room, `📖 「${oldName}」离开了说书人席位（转为自动说书人模式）。`);
+    if (room.phase === 'lobby' && curIdx === -1) {
+      joinRoomState(room, { name: cleanName, playerToken });
     }
+    resumeAutoStoryteller(room);
+    room.updatedAt = clockNow();
     return;
   }
 

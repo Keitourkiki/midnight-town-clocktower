@@ -43,7 +43,7 @@ export function settleDecision(room, d) {
     (room.decisionQueue = room.decisionQueue || []).push(d);
     return false;
   }
-  const ranked = rankCandidates(room, d.candidates, d.meta || { seat: d.infoSeat });
+  const ranked = rankCandidates(room, d.candidates, { ...(d.meta || { seat: d.infoSeat }), kind: d.kind, title: d.title });
   const kept = trimCandidates(ranked.sorted, ranked.recommended);
   const pending = {
     id: `${room.day}-${d.stepKey || d.kind}-${room.stLog.length}-${Math.floor(idRand() * 1e6)}`,
@@ -57,7 +57,9 @@ export function settleDecision(room, d) {
     allowCustom: Boolean(d.allowCustom),
     pBefore: ranked.pBefore,
     target: ranked.target,
-    recommended: ranked.recommended,
+    // 必须由真人判断的内容在无人确认时退回，不能把随机推荐当成事实。
+    recommended: d.manualFallback ?? ranked.recommended,
+    ...(d.manualFallback ? { manualOnly: true } : {}),
     candidates: kept,
     more: ranked.sorted.filter(c => !kept.includes(c)).slice(0, 60),
     advisorKeys: advisorPool(ranked.sorted),
@@ -68,7 +70,10 @@ export function settleDecision(room, d) {
   const pause = normalizeStConfig(room.stConfig).pause;
   const branching = pending.candidates.length + pending.more.length > 1;
   const humanReview = room.storyteller && !room.night?.autoRest && (branching || (pause === 'all' && pending.allowCustom));
-  const advisorReview = !room.storyteller && room.advisor === 'llm' && !room.night?.autoRest && branching && !room.llmPaused;
+  const advisorReview = !pending.manualOnly && !room.storyteller && room.advisor === 'llm' && !room.night?.autoRest && branching && !room.llmPaused;
+  // AI 说书人回复白天的私下请求时，回复时刻固定在 readyAt：大模型顾问早到的建议先保存、到点再生效，
+  // 迟到的建议作废、按统计推荐回复，避免从回复快慢推断这条信息有没有分歧（例如醉/毒时才有两个候选）。
+  if (!room.storyteller && d.delayMs) pending.readyAt = d.readyAt ?? clockNow() + d.delayMs;
   if (humanReview || advisorReview) {
     pending.awaiting = humanReview ? 'storyteller' : 'advisor';
     room.stPending = pending;
@@ -77,7 +82,6 @@ export function settleDecision(room, d) {
   }
   if (!room.storyteller && d.delayMs) {
     pending.awaiting = 'timer';
-    pending.readyAt = clockNow() + d.delayMs;
     room.stPending = pending;
     room.updatedAt = clockNow();
     return false;
@@ -153,6 +157,8 @@ export function runDecisionQueue(room) {
 
 /** 白天结束前把所有没处理的白天裁量点按推荐处理掉（真人说书人没来得及处理时也是如此）。 */
 export function flushDayDecisions(room, by = 'AI（白天结束）') {
+  // 还在等大模型的私下请求先退回模板（博学者得到模板候选、艺术家的自由提问不消耗能力），再一起按推荐处理。
+  editionOf(room).flushLlmTasks?.(room);
   let guard = 0;
   while ((room.stPending && !room.stPending.stepKey) && guard++ < 50) resolvePending(room, room.stPending.recommended, null, by);
 }
@@ -164,11 +170,20 @@ export function resumeAutoStoryteller(room) {
     return;
   }
   if (!room.stPending) return;
-  if (room.advisor === 'llm' && room.stPending.candidates.length > 1) {
+  if (!room.stPending.manualOnly && room.advisor === 'llm' && room.stPending.candidates.length > 1) {
     room.stPending.awaiting = 'advisor';
     return;
   }
   resolvePending(room, room.stPending.recommended, null, 'AI');
+}
+
+// 到达白天回复时刻后，无论定时器和顾问回调谁先执行，都只采用此前保存的选择或统计推荐。
+export function resolveTimedDecision(room) {
+  const p = room.stPending;
+  const late = p.awaiting === 'advisor';
+  resolvePending(room, p.held?.key ?? p.recommended, null, p.held?.by ?? 'AI', p.held?.note ?? (late ? '大模型超时，采用统计推荐' : null));
+  room.updatedAt = clockNow();
+  return true;
 }
 
 /**
@@ -180,15 +195,42 @@ export function applyAdvisorResult(room, { pendingId, key = null, reason = '', m
   ensureRoomFields(room);
   const p = room.stPending;
   if (!p || p.id !== pendingId) return false;
+  if (p.awaiting === 'timer') return false;
+  if (p.awaiting === 'advisor' && p.readyAt != null && clockNow() >= p.readyAt) return resolveTimedDecision(room);
   const valid = key != null && Boolean(findCandidate(p, key));
   if (p.awaiting === 'advisor') {
     const allowed = valid && p.advisorKeys.includes(key);
     const note = allowed ? `大模型（${model}）：${reason}`.slice(0, 160) : `大模型${error ? '不可用' : '建议越界'}，采用统计推荐`;
     p.advice = allowed ? { key, reason, model } : { error: error || '建议不在允许范围内', model };
-    resolvePending(room, allowed ? key : p.recommended, null, allowed ? 'AI（大模型）' : 'AI', note);
+    const choice = { key: allowed ? key : p.recommended, by: allowed ? 'AI（大模型）' : 'AI', note };
+    if (p.readyAt != null) {
+      // 白天的私下回复：结果先存着，到 readyAt 再发出（runTimers）。
+      p.held = choice;
+      p.awaiting = 'timer';
+    } else {
+      resolvePending(room, choice.key, null, choice.by, choice.note);
+    }
   } else {
     p.advice = valid ? { key, reason: String(reason).slice(0, 200), model } : { error: error || '大模型返回了无效选项', model };
   }
+  room.updatedAt = clockNow();
+  return true;
+}
+
+/** 等待服务端大模型处理的剧本任务（梦殒春宵：艺术家自由提问的翻译、博学者的陈述提议）。 */
+export const llmTasksOf = room => (Array.isArray(room.llmTasks) ? room.llmTasks : []);
+
+/**
+ * 服务端大模型任务的回调（不经过玩家令牌）：result 为解析、校验后的结果，error 为失败原因。
+ * 任务已处理或不存在时返回 false；超时未处理的任务由剧本按失败退回。
+ */
+export function applyLlmTaskResult(room, { id, result = null, error = '' }) {
+  ensureRoomFields(room);
+  const task = llmTasksOf(room).find(t => t.id === id);
+  if (!task) return false;
+  if (!error && task.deadline != null && clockNow() >= task.deadline) error = '大模型没有在时限内完成';
+  room.llmTasks = llmTasksOf(room).filter(t => t !== task);
+  editionOf(room).applyLlmTask?.(room, task, error ? null : result, error);
   room.updatedAt = clockNow();
   return true;
 }

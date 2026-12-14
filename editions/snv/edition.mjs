@@ -5,13 +5,15 @@ import {
   snakecharmerStep, snvApplyDecision, sweetheartSeats, sweetheartStep, vigormortisStep, vortoxStep, witchStep
 } from './act.mjs';
 import { snvExtraPoisoned } from './common.mjs';
-import { SNV_DAY, autoKlutz, klutzAfterExecute, klutzHoldsNight, klutzTimer, klutzTimerAt } from './day.mjs';
+import { SNV_INFO_EVIDENCE, SNV_PUBLIC_EVIDENCE, snvPublicEvidence, snvWorldFacts, snvWorldPrior, snvWorlds } from './evidence.mjs';
+import { SNV_DAY, autoKlutz, klutzAfterExecute, klutzHoldsNight, klutzTimer, klutzTimerAt, snvApplyLlmTask, snvLlmTaskAt, snvLlmTaskTimer } from './day.mjs';
 import { madCase, madToday, madnessSummary, putMadOnBlock, snvMadAtDusk } from './madness.mjs';
 import { snvViewerExtras } from './view.mjs';
+import { SNV_WIN_MODEL } from './winmodel.mjs';
 import { endDay } from '../../rules/day.mjs';
 import { SNV_GUIDE } from './guide.mjs';
 import {
-  refreshVigor, snvBlocksGoodWin, snvOnDeath, snvOnDusk, snvOnExecute, snvOnInfoGiven, snvOnNominate, snvOnVotesDone
+  SNV_REMINDER_WHILE, snvBlocksGoodWin, snvOnDeath, snvOnDusk, snvOnExecute, snvOnInfoGiven, snvOnNominate, snvOnRoleChange, snvOnVotesDone
 } from './hooks.mjs';
 import {
   clockmakerDecision, dreamerDecision, flowergirlDecision, jugglerDecision, mathematicianDecision, oracleDecision, sageDecision,
@@ -75,6 +77,14 @@ export function snvEdition() {
         : ['dreamer', 'flowergirl', 'towncrier', 'oracle', 'seamstress', 'juggler', 'mathematician']),
       // 梦殒春宵的 AI 说书人局：每晚（含首夜）至少 15 秒加 0–5 秒随机。
       nightPace: { fromNight: 1, minMs: 15000, jitterMs: 5000 },
+      // AI 的公开信念：证据种类、带"是不是涡流"类型的世界、公开的局面事实（editions/snv/evidence.mjs）。
+      infoEvidence: SNV_INFO_EVIDENCE,
+      publicEvidence: SNV_PUBLIC_EVIDENCE,
+      publicEvidenceOf: snvPublicEvidence,
+      worlds: snvWorlds,
+      worldFacts: snvWorldFacts,
+      worldPrior: snvWorldPrior,
+      winModel: SNV_WIN_MODEL,
       botTargets: snvBotTargets,
       actionNote: snvActionNote,
       nightPrompt: snvNightPrompt,
@@ -95,10 +105,17 @@ export function snvEdition() {
       },
       afterExecute: klutzAfterExecute,
       holdNight: klutzHoldsNight,
-      timerAt: klutzTimerAt,
-      runTimer: klutzTimer,
+      timerAt: room => {
+        const xs = [klutzTimerAt(room), snvLlmTaskAt(room)].filter(x => x != null);
+        return xs.length ? Math.min(...xs) : null;
+      },
+      runTimer: room => klutzTimer(room) || snvLlmTaskTimer(room),
+      // 服务端大模型任务（艺术家自由提问的翻译、博学者的陈述提议）：结果、白天结束时退回模板。
+      applyLlmTask: snvApplyLlmTask,
+      flushLlmTasks: room => snvLlmTaskTimer(room, true),
       anyPhaseAbilities: new Set(['klutz']),
-      onRoleChange: room => refreshVigor(room),
+      onRoleChange: snvOnRoleChange,
+      reminderWhile: SNV_REMINDER_WHILE,
       stTools: { mad_execute: madExecuteTool },
       stView: room => ({ madness: madnessSummary(room), klutz: room.klutzPending ? { seat: room.klutzPending.seat, deadline: room.klutzPending.deadline ?? null } : null }),
       botLines: BOT_LINES,

@@ -11,6 +11,7 @@
 
 import fs from 'node:fs';
 import path from 'node:path';
+import crypto from 'node:crypto';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
@@ -67,6 +68,23 @@ function topLevelNames(src) {
   return [...src.matchAll(/^(?:const|let|class|(?:async\s+)?function)\s+([A-Za-z_$][\w$]*)/gm)].map(m => m[1]);
 }
 
+/**
+ * 单文件版没有 HTTP 响应头，用 <meta> 带上内容安全策略：脚本只允许这一段内联脚本（按 SHA-256 摘要），
+ * 页面里被注入的 onerror= 之类的内联事件、外部脚本一律不执行。连接只放行同源接口、本机服务端（直接打开本地文件时）
+ * 与两个公共 MQTT broker（127.0.0.1 供本机调试与端到端测试的本地 broker）。
+ */
+export function singleFileCsp(inlineScript) {
+  const hash = crypto.createHash('sha256').update(inlineScript, 'utf8').digest('base64');
+  return [
+    "default-src 'self'",
+    `script-src 'sha256-${hash}'`,
+    "style-src 'self' 'unsafe-inline'",
+    "img-src 'self' data:",
+    "connect-src 'self' http://localhost:3000 http://127.0.0.1:* ws://127.0.0.1:* wss://broker-cn.emqx.io:8084 wss://broker.emqx.io:8084",
+    "base-uri 'none'"
+  ].join('; ');
+}
+
 /** 生成单文件版 HTML 的完整内容（不写文件）。 */
 export function buildHtml() {
   const seen = new Map();
@@ -86,11 +104,14 @@ export function buildHtml() {
   const html = read('dist/index.html');
   const linkTag = '<link rel="stylesheet" href="style.css">';
   const scriptTag = '<script type="module" src="app.js"></script>';
-  if (!html.includes(linkTag) || !html.includes(scriptTag)) throw new Error('dist/index.html 结构已变化，请同步更新 build.mjs');
+  const charsetTag = '<meta charset="utf-8">';
+  if (!html.includes(linkTag) || !html.includes(scriptTag) || !html.includes(charsetTag)) throw new Error('dist/index.html 结构已变化，请同步更新 build.mjs');
+  const inline = `\n${js}\n`;
   return html
     .replace('<!doctype html>', '<!doctype html>\n<!-- 由 scripts/build.mjs 自动生成，请修改 dist/ 与 *.mjs 源文件后重新生成 -->')
+    .replace(charsetTag, () => `${charsetTag}\n  <meta http-equiv="Content-Security-Policy" content="${singleFileCsp(inline)}">`)
     .replace(linkTag, () => `<style>\n${css}\n  </style>`)
-    .replace(scriptTag, () => `<script>\n${js}\n</script>`);
+    .replace(scriptTag, () => `<script>${inline}</script>`);
 }
 
 /** 根目录的单文件版是否与源文件一致（换行符差异不算）。返回不一致的文件名列表。 */

@@ -1,5 +1,6 @@
 // 开局：配板、说书人审阅配板、发身份、邪恶阵营互认。
 
+import { normalizeStConfig, targetWithJitter } from '../ai/config.mjs';
 import { describeSetup, evaluateSetup, planSetup, setupZ, washerwomanStranded } from '../ai/setup.mjs';
 import { clockNow } from '../core/clock.mjs';
 import { pick, setupRand, shuffle } from '../core/random.mjs';
@@ -25,6 +26,7 @@ export function startGameState(room, { playerToken, clientHistory }) {
   if (room.hostToken !== playerToken && !isSt) {
     throw new Error('仅房主或说书人可以开启新对局');
   }
+  if (editionOf(room).preview) throw new Error('该剧本尚未开放');
   mergeClientHistory(room, clientHistory, playerToken);
 
   const N = room.seats.length;
@@ -36,7 +38,11 @@ export function startGameState(room, { playerToken, clientHistory }) {
     }
     Object.assign(s, {
       ready: true, alive: true, ghostVote: true, role: null, drunkAs: null, align: null,
-      virginUsed: false, slayerUsed: false, slayerHit: false, nightDone: false, nightTargets: [], dayEndReady: false
+      virginUsed: false, slayerUsed: false, slayerHit: false, nightDone: false, nightTargets: [], dayEndReady: false,
+      // 剧本写在座位上的单局状态（哲学家获得的能力、亡骨魔留下的死后能力、夜里选的角色、博学者与杂耍艺人的使用记录）：
+      // 同房再开一局、换剧本时不清掉，上一局的能力会盖过新身份、死人还能在夜里行动、白天能力被判为"已经用过"。
+      ability: null, abilityFrom: null, keepsAbility: false, nightChars: [], nightRole: null, savantDay: null, artistFreeFails: 0, juggle: null,
+      feigned: false, bmrOncePer: {}, lastExorcist: null, lastDevilsAdvocate: null, pukkaCharge: false, poCharge: false
     });
   });
   Object.assign(room, {
@@ -44,12 +50,21 @@ export function startGameState(room, { playerToken, clientHistory }) {
     nominated: [], nominators: [], voteState: null, onTheBlock: null, bluffs: [], bluffKeys: [],
     ledger: [], stLog: [], stPending: null, night: null, setupDraft: null, setupSummary: null, setupRoles: null,
     forecasts: [], coverWorld: null, feedback: {}, recordId: null, joinRequests: [], midGameHost: false,
+    // 单局的记账标记：终局时刻（checkWin 写入）与服务端是否已写入对局记录、是否收问卷（server.mjs 写入，随房间持久化）。
+    endedAt: null, recordWritten: false, recordKept: false,
+    // 排队中的裁量点与大模型任务、剧本的挂起状态（梦殒春宵的 snvOnSetup 只在下一局仍是梦殒春宵时才重置这些）。
+    decisionQueue: [], llmTasks: [], pendingBotVotes: null, fangguJumped: false, sweetheartDied: false, sweetheartHandled: false, sweetheartSeat: null, barberPending: null, klutzPending: null,
     grimoireSeen: room.storyteller ? [room.storyteller.playerToken] : [],
     seatHistory: Object.fromEntries(room.seats.filter(s => s.occupantType === 'human').map(s => [s.playerToken, s.index])),
     startedAt: clockNow(),
     stTargetJitter: Math.round(((setupRand() + setupRand() + setupRand() - 1.5) / 1.5) * (KNOWLEDGE.storyteller?.targetJitter ?? 0) * 1000) / 1000
   });
   delete room.coverWorlds;
+  // 从黯月初升切换到其他剧本时，新剧本不会清理上一局的延长或伪装身份。
+  delete room.bmrMastermind;
+  delete room.bmrMoonchildPending;
+  delete room.bmrLunaticDemon;
+  editionOf(room).onReset?.(room);
 
   const locks = room.allowPresets ? resolvePreset(room.code, N) : {};
   room.presetLocks = Object.keys(locks).length;
@@ -67,7 +82,9 @@ export function startGameState(room, { playerToken, clientHistory }) {
 /** 按房间剧本出开局方案：暗流涌动用 ai/setup.mjs 的按局势配板，其他剧本用剧本自己的 planSetup。 */
 function planFor(room, locks) {
   const ed = editionOf(room);
-  return ed.planSetup ? ed.planSetup(room, { locks }) : planSetup({ seatInfo: seatInfoOf(room), locks, config: room.stConfig });
+  if (ed.planSetup) return ed.planSetup(room, { locks, seatInfo: seatInfoOf(room) });
+  const targetOverride = targetWithJitter(normalizeStConfig(room.stConfig), room.stTargetJitter);
+  return planSetup({ seatInfo: seatInfoOf(room), locks, config: room.stConfig, targetOverride });
 }
 
 function validateSetupDraft(room, d) {
@@ -99,14 +116,14 @@ function validateSetupDraft(room, d) {
   return { roles, drunkAs, redHerring, bluffKeys };
 }
 
-export function storytellerSetupState(room, { playerToken, op, roles, drunkAs, redHerring, bluffKeys, twin }) {
+export function storytellerSetupState(room, { playerToken, op, roles, drunkAs, redHerring, bluffKeys, twin, grandchild, lunaticDemon, lunaticMinions, lunaticBluffs }) {
   requireStoryteller(room, playerToken);
   if (room.phase !== 'setup' || !room.setupDraft) throw new Error('当前不在发身份阶段');
   if (op === 'regen') {
     const plan = planFor(room, room.allowPresets ? resolvePreset(room.code, room.seats.length) : {});
     room.setupDraft = { ...plan, edited: false, ai: { roles: [...plan.roles], pGood: plan.pGood } };
   } else if (op === 'update') {
-    const draft = validateSetupDraft(room, { roles, drunkAs, redHerring, bluffKeys, twin });
+    const draft = validateSetupDraft(room, { roles, drunkAs, redHerring, bluffKeys, twin, grandchild, lunaticDemon, lunaticMinions, lunaticBluffs });
     const ed = editionOf(room);
     const desc = ed.describeSetup ? ed.describeSetup(draft) : describeSetup({ ...draft, seatInfo: seatInfoOf(room) });
     if (!ed.describeSetup && !isStandardSetup(draft.roles)) {
@@ -164,10 +181,13 @@ export function applySetupPlan(room, plan, by) {
   addLog(room, `═══ 钟声敲响，${N} 人局新故事开启（${humanCount} 真人 / ${N - humanCount} AI${stDesc} · 标准基准 ${baseDist.townsfolk}镇/${baseDist.outsider}外/${baseDist.minion}爪/${baseDist.demon}恶魔）═══`);
   addLog(room, '第 1 夜降临。所有旅人请闭眼，查看右侧你的秘密身份与首夜指引。');
   room.seats.forEach((s, i) => {
-    const r = roleDef(getApparentRole(s));
-    addLog(room, `你的秘密身份是【${r.name}】（${alignOf(room, i) === 'evil' ? '邪恶阵营' : '善良阵营'} · ${r.teamName}）。能力：${r.ability}`, { seat: i, cue: `reveal:${r.key}` });
+    const mask = editionOf(room).selfIdentity?.(room, i);
+    const r = roleDef(mask?.role ?? getApparentRole(s));
+    const align = mask?.align ?? alignOf(room, i);
+    addLog(room, `你的秘密身份是【${r.name}】（${align === 'evil' ? '邪恶阵营' : '善良阵营'} · ${r.teamName}）。能力：${r.ability}`, { seat: i, cue: `reveal:${r.key}` });
   });
   announceEvilTeam(room);
+  editionOf(room).afterDeal?.(room, plan);
   setupNight(room);
 }
 

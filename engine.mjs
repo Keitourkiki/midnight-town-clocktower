@@ -18,13 +18,13 @@ export { historyKey, scrubNames, buildGameRecord, submitFeedbackState } from './
 export { buildGameReview } from './rules/review.mjs';
 export { startGameState, storytellerSetupState } from './rules/setup.mjs';
 export { submitNightActionState, submitWakeChoiceState, releaseDawn, nextTimerAt, runTimers, WAKE_MS, nightChoiceFor, isRichChoice } from './rules/night.mjs';
-export { applyAdvisorResult } from './rules/decision.mjs';
+export { applyAdvisorResult, applyLlmTaskResult, llmTasksOf } from './rules/decision.mjs';
 export {
   setStorytellerConfigState, storytellerDecideState, storytellerAutoState, storytellerToolState
 } from './rules/st-tools.mjs';
-export { checkWin } from './rules/win.mjs';
+export { checkWin, winAlignOf } from './rules/win.mjs';
 export { slayerShotState, nominateState, castVoteState, finishVote, advanceDayState } from './rules/day.mjs';
 export { sendChatState, sendWhisperState } from './rules/chat.mjs';
 export {
-  buildStorytellerView, buildNightPromptForRole, publicLogFields, sanitizeRoomForViewer, wakePrompt, editionViewerExtras, grimoireReminders
+  buildStorytellerView, buildNightPromptForRole, publicLogFields, sanitizeRoomForViewer, wakePrompt, editionViewerExtras, grimoireReminders, nightPendingCount, frozenSelfOf
 } from './rules/view.mjs';

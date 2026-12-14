@@ -131,6 +131,7 @@ export function storytellerToolState(room, { playerToken, tool, seat, text, role
   }
 
   pushStLog(room, { title: '魔典工具', chosen: desc, by: '说书人' });
+  editionOf(room).onStTool?.(room, tool, s ? i : null);
   if (['kill', 'revive', 'end'].includes(tool)) checkWin(room);
   room.updatedAt = clockNow();
 }

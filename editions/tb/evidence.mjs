@@ -18,6 +18,7 @@ const RH_MISS = 0.3; // 占卜师"是"但两人都不是恶魔：可能是红鲱
 // 例如洗衣妇"两人之一是某镇民"几乎总与世界相容（两人同为邪恶的概率很小），所以它几乎不能说明来源可靠；
 // 共情者的 0/1/2 只有三分之一的机会碰巧对上。
 const pairNotBothEvil = {
+  symmetric: true,
   holds: (ev, d, mask) => !(worldBit(mask, ev.a) && worldBit(mask, ev.b)),
   noise: (ev, N, m) => 1 - ((m + 1) * m) / ((N - 1) * (N - 2))
 };
@@ -27,6 +28,7 @@ export const TB_INFO_EVIDENCE = {
   pair_tf: pairNotBothEvil,
   pair_out: pairNotBothEvil,
   pair_min: {
+    symmetric: true,
     // 现在的恶魔若是之后才继任的，当晚他还是爪牙。
     holds(ev, d, mask, N, alive, tm) {
       const minion = i => worldBit(mask, i) && (i !== d || laterHeir(d, mask, N, alive, tm, [i]));

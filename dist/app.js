@@ -1,10 +1,11 @@
 import { ROLES, ROLE_GROUPS, SETUP_TABLE, clampSeatCount, getBaseSetup, roleAlign } from './core.mjs';
 import {
-  BOT_NAMES, SEAT_SYMBOLS, randomCode, secureCode, createRoomState, applyAction, sanitizeRoomForViewer, cueFromText, nextTimerAt, runTimers, editionOf
+  BOT_NAMES, SEAT_SYMBOLS, randomCode, secureCode, createRoomState, applyAction, sanitizeRoomForViewer, cueFromText, nextTimerAt, runTimers,
+  editionById, allEditions, roleDef, DEFAULT_EDITION
 } from './engine.mjs';
 import {
-  createCloudSnapshot, decodeCloudSnapshotForViewer, cloudCryptoAvailable, MqttRoomBus,
-  ensureCloudKeys, sealCommand, openCommand, keyFingerprint, cloudTopics
+  createSnapshotPublisher, createCloudCommandFilter, decodeCloudSnapshotForViewer, cloudCryptoAvailable, MqttRoomBus,
+  ensureCloudKeys, sealCommand, openCommand, keyFingerprint, cloudTopics, verifyPinnedSnapshot, verifyServerKeys, sealCommandForSnapshot
 } from './cloud.mjs';
 import { ST_MODES, ST_INTENSITIES } from './storyteller.mjs';
 
@@ -14,6 +15,16 @@ const txt = (id, v) => { const e = $(id); if (e) e.textContent = v; };
 const show = (id, on, d = 'block') => { const e = $(id); if (e) e.style.display = on ? d : 'none'; };
 const myName = () => ($('playerName').value || '旅人').trim() || '旅人';
 const distText = n => { const d = getBaseSetup(n); return `${d.townsfolk}镇民 · ${d.outsider}外来 · ${d.minion}爪牙 · ${d.demon}恶魔`; };
+
+// 房间所用的剧本。视图里只有非暗流涌动的房间才带 edition 字段；暗流涌动的界面沿用 ROLES / ROLE_GROUPS，与 v1 逐字相同。
+const roomEdition = () => editionById(room?.edition?.id || DEFAULT_EDITION);
+const nonTbRoom = () => Boolean(room?.edition);
+/** 角色数据 [名称, 类别名, 能力, 图标, 默认阵营]：暗流涌动的角色直接取 ROLES，其他剧本的角色按登记表查；未知为 null。 */
+const roleRow = k => ROLES[k] || (d => (d ? [d.name, d.teamName, d.ability, d.icon, d.align] : null))(k ? roleDef(k) : null);
+const roleGroupsOf = () => (nonTbRoom() ? roomEdition().groups : ROLE_GROUPS);
+const EDITION_EN = { tb: 'TROUBLE BREWING', snv: 'SECTS & VIOLETS', bmr: 'BAD MOON RISING' };
+// 角色图鉴里的配比修正说明。
+const EDITION_MODS = { tb: '男爵在场 +2 外来 / -2 镇民', bmr: '教父在场时外来者加一或减一，镇民反向调整', snv: '方古在场 +1 外来 / -1 镇民；亡骨魔在场 -1 外来 / +1 镇民' };
 
 const TOKEN = (() => {
   try { return sessionStorage.getItem('mt-token') || (sessionStorage.setItem('mt-token', 'p_' + secureCode(14)), sessionStorage.getItem('mt-token')); }
@@ -26,8 +37,13 @@ const PROFILE_ID = (() => {
 })();
 const LS = 'midnight-town-room-';
 const bc = typeof BroadcastChannel !== 'undefined' ? new BroadcastChannel('midnight-town-room-sync') : null;
-const seenCmds = new Set();
+const acceptCloudCommand = (() => {
+  try { return createCloudCommandFilter({ storage: sessionStorage }); }
+  catch { return createCloudCommandFilter(); }
+})();
 let serverOn = false, apiBase = './api', currentCode = null, room = null, selected = [], tab = 'all', hidden = false, streamOk = false;
+// 非暗流涌动剧本：夜里选的角色（洗脑师、哲学家……）。
+let selectedChars = [];
 // 开发/演示用：URL 带 ?dev=1 时，本地房间允许用 IMP001 这类房间号锁定身份（服务端由 ENABLE_PRESETS 控制）。
 const QS = new URLSearchParams(location.search);
 const DEV_MODE = QS.get('dev') === '1';
@@ -98,6 +114,13 @@ const CS = {
 const csQueue = [];
 let seenLog = null, reviewPending = false, scrollTimer = null; // seenLog：已见过的日志编号集合
 
+// 其他剧本的角色没有专门的过场动画：按角色的图标、名称与类别播放通用动画。
+const CS_TEAM_COLOR = { townsfolk: '#7fd0ff', outsider: '#9ec5d6', minion: '#c58af9', demon: '#e0453a' };
+function roleCs(k) {
+  const d = k ? roleDef(k) : null;
+  return d ? [d.icon, `${d.name} · ${d.teamName}`, d.team === 'demon' ? 'fx-slash' : 'fx-ring', CS_TEAM_COLOR[d.team] || '#c9a676'] : null;
+}
+
 function cutscene(type, sub) {
   const last = csQueue[csQueue.length - 1];
   if (last && last[0] === type) last[1] = sub || last[1];
@@ -114,7 +137,7 @@ function nextCs() {
     if (reviewPending && room?.phase === 'end') { reviewPending = false; showReviewModal(room); }
     return;
   }
-  const c = CS[item[0]] || CS.check;
+  const c = CS[item[0]] || roleCs(item[0]) || CS.check;
   void el.offsetWidth;
   el.style.setProperty('--cs', c[3]);
   el.className = `show ${item[0]} ${c[2]}`;
@@ -182,21 +205,42 @@ const setPin = (code, fp) => { try { if (fp) localStorage.setItem(PIN_KEY(code),
   const code = new URLSearchParams(location.search).get('room');
   if (m && code) setPin(code.toUpperCase(), m[1]);
 })();
+// 服务端云桥的签名公钥指纹：链接带 #s=（服务端启动时打印）时记下，之后只用这台服务端公布的公钥加密建房命令。
+const SERVER_PIN_KEY = `mt-server-pin-${TOPICS.ns}`;
+const getServerPin = () => { try { return localStorage.getItem(SERVER_PIN_KEY) || ''; } catch { return ''; } };
+(() => {
+  const m = location.hash.match(/[#&]s=([A-Za-z0-9_-]{8,40})/);
+  if (m && TOPICS.ns) try { localStorage.setItem(SERVER_PIN_KEY, m[1]); } catch {}
+})();
+
+// 已通过签名与指纹校验的最新快照。公共主题上谁都能发包，bus.retainedCache 里的最后一帧未必可信，
+// 发令、等待新快照都只看这里（或现场验签）。
+const trustedSnaps = new Map();
+function rememberSnap(snap) {
+  const cur = trustedSnaps.get(snap.code);
+  if (!cur || (snap.updatedAt || 0) >= (cur.updatedAt || 0)) trustedSnaps.set(snap.code, snap);
+}
+async function trustSnap(snap, code) {
+  if (!snap || snap.code !== code) return false;
+  const fp = await verifyPinnedSnapshot(snap, getPin(code));
+  if (!fp) return false;
+  setPin(code, fp);
+  rememberSnap(snap);
+  return true;
+}
 
 async function decodeSnap(snap) {
   const v = await decodeCloudSnapshotForViewer(snap, TOKEN, getPin(snap.code));
   setPin(snap.code, v.hostKeyFp);
+  rememberSnap(snap);
   return v;
 }
 
-const publish = r => {
-  const b = getBus();
-  if (b && r.cloudKeys) createCloudSnapshot(r).then(s => b.publish(TOPICS.state(r.code), s, true)).catch(() => {});
-};
+const snapshotPublisher = createSnapshotPublisher(getBus, TOPICS.state);
 const loadLocal = code => { try { return JSON.parse(localStorage.getItem(LS + code)); } catch { return null; } };
 function saveLocal(r) {
   try { localStorage.setItem(LS + r.code, JSON.stringify(r)); bc?.postMessage({ code: r.code }); } catch {}
-  publish(r);
+  snapshotPublisher.publish(r);
   scheduleRoomTimers(r);
 }
 
@@ -227,42 +271,56 @@ function localAction(code, action, payload, token = TOKEN) {
   return sanitizeRoomForViewer(r, TOKEN);
 }
 
+// ok 可以是异步的（验签）：只有 ok 为真的包才会结束等待，伪造包抢先到达也不会让等待提前返回。
 function waitTopic(topic, ok, ms) {
   const b = getBus();
   if (!b) return Promise.resolve(null);
   return new Promise(resolve => {
-    if (ok(b.retainedCache.get(topic))) return resolve(b.retainedCache.get(topic));
-    const done = v => { unsub(); clearTimeout(t); resolve(v); };
-    const unsub = b.subscribe(topic, s => ok(s) && done(s));
-    const t = setTimeout(() => done(ok(b.retainedCache.get(topic)) ? b.retainedCache.get(topic) : null), ms);
+    let settled = false, unsub = null, t = null;
+    const done = v => { if (settled) return; settled = true; unsub?.(); clearTimeout(t); resolve(v); };
+    const check = async s => { try { if (s && !settled && (await ok(s))) done(s); } catch {} };
+    unsub = b.subscribe(topic, check);
+    t = setTimeout(() => done(null), ms);
+    check(b.retainedCache.get(topic));
   });
 }
 
-const waitSnap = (code, ms = 3200, minTs = 0) =>
-  waitTopic(TOPICS.state(code), s => s && s.code === code && (s.updatedAt || 0) >= minTs, ms);
+// 只返回验签通过、且与已信任指纹一致的快照。
+function waitSnap(code, ms = 3200, minTs = 0) {
+  const known = trustedSnaps.get(code);
+  if (known && (known.updatedAt || 0) >= minTs) return Promise.resolve(known);
+  return waitTopic(TOPICS.state(code), async s => (s.updatedAt || 0) >= minTs && trustSnap(s, code), ms);
+}
 
 // 命令用房主（或服务端）公布的公钥加密后再发到公共主题：令牌不会以明文出现在网络上。
+// 公钥必须来自验签通过的快照 / 公钥公告，否则拒绝发送（防止有人发一份带自己公钥的假快照骗取令牌）。
 async function cloudCmd(code, action, payload = {}) {
   const b = getBus();
   if (!b) throw new Error('当前环境无法使用跨网云同步（需 HTTPS 或本地文件）');
-  const cmd = { ...payload, code, action, playerToken: TOKEN, profileId: PROFILE_ID, name: myName() };
+  const fields = action === 'llm_unlock' ? { unlockCode: payload.code } : payload;
+  const cmd = { ...fields, code, action, playerToken: TOKEN, profileId: PROFILE_ID, name: myName() };
   if (action === 'create') {
     // 服务端每分钟重发一次公钥；5 分钟没更新说明服务端已下线，直接改为本机开房。
     // 只有带了 ?ns= 的页面才会去找服务端云桥（服务端必须设置同一个 CLOUD_NAMESPACE）。
     if (!TOPICS.ns) return false;
-    const keys = await waitTopic(TOPICS.serverKeys, k => k?.ecdh?.x && Date.now() - (k.at || 0) < 300000, 1500);
+    const keys = await waitTopic(TOPICS.serverKeys, async k => Boolean(await verifyServerKeys(k, getServerPin())), 1500);
     if (!keys) return false;
     b.publish(TOPICS.lobby, await sealCommand(keys.ecdh, cmd));
     return true;
   }
   const snap = await waitSnap(code, 2500);
   if (!snap?.hostKeys?.ecdh) throw new Error(`未找到房间 ${code}，请确认房间号正确`);
-  b.publish(TOPICS.cmd(code), await sealCommand(snap.hostKeys.ecdh, cmd));
+  const { fp, packet } = await sealCommandForSnapshot(snap, getPin(code), cmd);
+  setPin(code, fp);
+  b.publish(TOPICS.cmd(code), packet);
   return true;
 }
 
+// 只探测同源的 ./api（直接打开本地文件时探测本机 3000 端口）：静态托管的页面不去扫访问者本机的端口。
+// 带 ?ns= 的页面明确要走服务端云桥，不探测服务端，直接连跨网云。
 async function checkServer() {
-  for (const base of ['./api', 'http://localhost:3000/api']) {
+  const bases = TOPICS.ns ? [] : location.protocol === 'file:' ? ['http://localhost:3000/api'] : ['./api'];
+  for (const base of bases) {
     try {
       const res = await fetch(`${base}/health`, { cache: 'no-store', signal: AbortSignal.timeout(1500) });
       if (res.ok && (await res.json()).ok) { apiBase = base; serverOn = true; return badge(); }
@@ -309,13 +367,16 @@ async function act(code, action, payload = {}) {
     try {
       const { res, data } = await api(`/rooms/${encodeURIComponent(code)}`, { ...payload, action });
       if (res.ok && data.ok) return data.room;
-      if (res.status !== 404) throw new Error(data.error || '请求失败');
-    } catch (e) { if (!/fetch|JSON/i.test(e.message)) throw e; }
+      if (action === 'llm_unlock' || res.status !== 404) throw new Error(data.error || '请求失败');
+    } catch (e) {
+      // 解锁码只交给当前服务端，请求失败时不能转发到同号云房间。
+      if (action === 'llm_unlock' || !/fetch|JSON/i.test(e.message)) throw e;
+    }
   }
   if (loadLocal(code)) return localAction(code, action, { ...payload, name: myName(), profileId: PROFILE_ID });
   const b = getBus();
   if (!b) throw new Error(`未找到房间 ${code}`);
-  const prev = b.retainedCache.get(TOPICS.state(code));
+  const prev = trustedSnaps.get(code);
   await cloudCmd(code, action, payload);
   const snap = await waitSnap(code, 5500, prev?.updatedAt ? prev.updatedAt + 1 : 0);
   if (snap) return decodeSnap(snap);
@@ -334,6 +395,8 @@ async function fetchRoom(code) {
 function disconnect() {
   try { sse?.abort(); } catch {}
   unsubs.forEach(u => u());
+  for (const timer of roomTimers.values()) clearTimeout(timer);
+  roomTimers.clear();
   clearInterval(poll);
   sse = null; unsubs = [];
 }
@@ -390,6 +453,9 @@ function openStream(code) {
 
 function connect(code) {
   disconnect();
+  // 退房或切房后，已在解密、轮询中的旧回调也不能再恢复房间或触发自动入座。
+  const subscriptions = unsubs;
+  const active = () => subscriptions === unsubs;
   currentCode = code;
   history.replaceState({}, '', `${pageQuery(code)}${location.hash}`);
   if (serverOn) sse = openStream(code);
@@ -398,15 +464,15 @@ function connect(code) {
   const b = serverOn ? null : getBus();
   if (local?.hostToken === TOKEN && b) {
     (async () => {
-      if (!local.cloudKeys) { await ensureCloudKeys(local); saveLocal(local); }
-      publish(local);
+      if (!local.cloudKeys) {
+        await ensureCloudKeys(local);
+        if (active()) saveLocal(local);
+      } else snapshotPublisher.publish(local);
     })().catch(() => {});
     unsubs.push(b.subscribe(TOPICS.cmd(code), async pkt => {
       const r = loadLocal(code);
       const cmd = r?.cloudKeys ? await openCommand(r.cloudKeys.ecdh.priv, pkt) : null;
-      if (!cmd?.action || !cmd.playerToken || !cmd.cid || seenCmds.has(cmd.cid)) return;
-      seenCmds.add(cmd.cid);
-      while (seenCmds.size > 5000) seenCmds.delete(seenCmds.values().next().value);
+      if (!active() || !cmd?.action || !cmd.playerToken || !acceptCloudCommand(cmd)) return;
       try { setRoom(localAction(code, cmd.action, cmd, String(cmd.playerToken))); } catch {}
     }));
   } else if (b) {
@@ -415,6 +481,7 @@ function connect(code) {
       if (snap?.code !== currentCode) return;
       let v;
       try { v = await decodeSnap(snap); } catch (e) { return toast(e.message); }
+      if (!active()) return;
       setRoom(v);
       if (!rejoined && v.viewer.seat === -1 && !v.viewer.isStoryteller && v.seats.some(s => s.occupantType !== 'human')) {
         rejoined = true;
@@ -425,7 +492,7 @@ function connect(code) {
   // 有服务端推送时只做低频兜底轮询。
   poll = setInterval(async () => {
     if (serverOn && streamOk) return;
-    try { const r = await fetchRoom(currentCode); if (!room || r.updatedAt !== room.updatedAt) setRoom(r); } catch {}
+    try { const r = await fetchRoom(code); if (active() && (!room || r.updatedAt !== room.updatedAt)) setRoom(r); } catch {}
   }, serverOn ? 15000 : 3000);
 }
 
@@ -438,7 +505,9 @@ function setRoom(next) {
   if (prev && next.updatedAt && prev.code === next.code && next.updatedAt < prev.updatedAt) return;
   room = next;
   if (next.myHistory) try { localStorage.setItem('mt-player-history', JSON.stringify(next.myHistory)); } catch {}
-  if (prev?.phase !== next.phase || prev?.day !== next.day) selected = [];
+  if (prev?.phase !== next.phase || prev?.day !== next.day) { selected = []; selectedChars = []; }
+  // 非暗流涌动剧本：夜里被单独唤醒（或唤醒结束）时清空之前的点选，避免把行动阶段选的人带进唤醒选择。
+  else if (next.edition && Boolean(prev?.viewer?.wake) !== Boolean(next.viewer?.wake)) selected = [];
   detectCutscenes(prev, next);
   render();
 }
@@ -452,7 +521,10 @@ async function run(action, payload = {}, msg) {
     } catch {}
   }
   try {
-    setRoom(await act(room.code, action, payload));
+    const subscriptions = unsubs;
+    const next = await act(room.code, action, payload);
+    if (subscriptions !== unsubs) return;
+    setRoom(next);
     if (msg) toast(msg);
   } catch (e) { toast(e.message); render(); }
 }
@@ -504,21 +576,21 @@ function showReviewModal(r) {
   const mvp = rv.mvp;
   const mvpHtml = mvp ? `<div class="rolecard" style="border-color:var(--gold);margin-bottom:14px;background:color-mix(in srgb,var(--gold) 9%,var(--bg))">
     <div style="display:flex;justify-content:space-between;align-items:center">
-      <b>🏆 本局 MVP：${mvp.seat + 1}号「${esc(mvp.name)}」· ${mvp.roleSymbol} ${esc(mvp.roleName)}</b>
-      <span class="badge">${esc(mvp.title)} · ${mvp.score}分</span>
+      <b>🏆 本局 MVP：${Number(mvp.seat) + 1}号「${esc(mvp.name)}」· ${esc(mvp.roleSymbol)} ${esc(mvp.roleName)}</b>
+      <span class="badge">${esc(mvp.title)} · ${Number(mvp.score) || 0}分</span>
     </div>
     <p style="color:var(--text);margin-top:6px">高光表现：${mvp.highlights.map(esc).join(' ｜ ')}</p>
   </div>` : '';
   const rosterHtml = `<h4 class="role-section-title">🎭 全员真实身份与战绩榜</h4><div class="rolegrid">${(rv.roster || []).map(p =>
-    `<div class="rolecard" data-cs-role="${p.role}">
-      <b>${p.seat + 1}号 ${esc(p.name)} · ${p.roleSymbol} ${esc(p.roleName)}</b>
-      <small> · ${p.align === 'evil' ? '邪恶' : '善良'} · ${p.alive ? '存活' : '阵亡'} · <span class="gold">${p.score}分</span></small>
+    `<div class="rolecard" data-cs-role="${esc(p.role)}">
+      <b>${Number(p.seat) + 1}号 ${esc(p.name)} · ${esc(p.roleSymbol)} ${esc(p.roleName)}</b>
+      <small> · ${p.align === 'evil' ? '邪恶' : '善良'} · ${p.alive ? '存活' : '阵亡'} · <span class="gold">${Number(p.score) || 0}分</span></small>
       <p>${p.highlights.map(esc).join('；')}</p>
     </div>`).join('')}</div>`;
   const timeHtml = `<h4 class="role-section-title">⏳ 全局真相时间轴复盘</h4><div>${(rv.timeline || []).map(l =>
-    `<div class="log"><small>${l.day > 0 ? `第 ${l.day} 天` : '开局'} · ${esc(l.time || '')}</small>${esc(l.text)}</div>`).join('')}</div>`;
+    `<div class="log"><small>${Number(l.day) > 0 ? `第 ${Number(l.day)} 天` : '开局'} · ${esc(l.time || '')}</small>${esc(l.text)}</div>`).join('')}</div>`;
   const decHtml = rv.decisions?.length ? `<h4 class="role-section-title">📖 说书人裁定记录</h4>${rv.setup ? `<p class="muted">开局配板评估：善良胜率约 ${pct(rv.setup.pGood)}（${esc(rv.setup.by)}）</p>` : ''}<div>${rv.decisions.map(d =>
-    `<div class="log"><small>${d.day ? `第 ${d.day} 天` : '开局'} · ${esc(d.by || '')}</small>${esc(d.title)}：${esc(d.chosen)}${d.pAfter != null ? `（裁定后善良约 ${pct(d.pAfter)}）` : ''}</div>`).join('')}</div>` : '';
+    `<div class="log"><small>${Number(d.day) ? `第 ${Number(d.day)} 天` : '开局'} · ${esc(d.by || '')}</small>${esc(d.title)}：${esc(d.chosen)}${d.pAfter != null ? `（裁定后善良约 ${pct(d.pAfter)}）` : ''}</div>`).join('')}</div>` : '';
   const storyHtml = rv.story ? `<h4 class="role-section-title">🕯 说书人讲述</h4><p class="review-story">${esc(rv.story).replace(/\n/g, '<br>')}</p>` : '';
   modal(`📜 终局复盘 · ${r.winner || ''}`, `<div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:10px">
     <span class="gold">正在自动向下滚动复盘全局真相与 MVP 评选（滚轮可手动浏览）</span>
@@ -538,29 +610,53 @@ function showSkillModal() {
   modal('⚡ 发动公开技能 · 猎手开枪', `<p>${isReal ? '你是真正的【猎手】！若射中恶魔，恶魔将当场死亡（每局仅限一次）。' : '你当前并非猎手，但可公开<b>伪装成【猎手】开枪</b>（公屏将广播你开枪且无事发生，可用于混淆视听或替真猎手挡刀，每局仅限一次）。'}</p><div style="margin-top:12px">${btns}</div>`);
 }
 
-const TAG = (t, cls = '') => `<span class="seattag ${cls}">${t}</span>`;
+const TAG = (t, cls = '') => `<span class="seattag ${cls}">${esc(t)}</span>`;
 
 function seatTag(p, i, phase, st) {
   if (phase === 'lobby') return p.isHostSeat ? TAG('房主', 'ready') : p.occupantType === 'human' ? TAG(p.ready ? '已准备' : '未准备', p.ready ? 'ready' : '') : TAG(p.occupantType === 'bot' ? 'AI 补位' : '点击入座');
   if (!p.alive) return TAG(`亡灵·${p.ghostVote ? '1票' : '无票'}`, 'dead');
-  if (room.onTheBlock?.seat === i && !room.onTheBlock.tied) return TAG(`处决台·${room.onTheBlock.votes}票`, 'dead');
+  if (room.onTheBlock?.seat === i && !room.onTheBlock.tied) return TAG(`处决台·${Number(room.onTheBlock.votes) || 0}票`, 'dead');
   // 别人的"行动中/已闭眼"不下发（会暴露谁有夜间目标），只显示自己的；说书人能看到全部。
   if (phase === 'night' && p.occupantType === 'human' && typeof p.nightDone === 'boolean') return TAG(p.nightDone ? '已闭眼' : '行动中', p.nightDone ? 'ready' : '');
   if (phase === 'vote' && room.voteState) { const v = room.voteState.votes?.[i]; return TAG(v === true ? '举手赞成' : v === false ? '弃票' : '思考中…', v ? 'ready' : ''); }
   if (st && p.roleName) {
-    const g = room.grimoire || {}, f = [g.poisoned === i && '毒', g.stPoison === i && '毒(手动)', g.monkProtected === i && '盾', g.redHerring === i && '天敌'].filter(Boolean);
+    const g = room.grimoire || {};
+    // 非暗流涌动剧本：按魔典上生效中的提醒标记显示（暗流涌动沿用红鲱鱼/中毒/僧侣保护）。
+    const f = room.edition
+      ? [...new Set((g.reminders || []).filter(r => r.seat === i && r.active && SNV_FLAGS[r.key]).map(r => SNV_FLAGS[r.key]))]
+      : [g.poisoned === i && '毒', g.stPoison === i && '毒(手动)', g.monkProtected === i && '盾', g.redHerring === i && '天敌'].filter(Boolean);
     return TAG(p.roleName + (f.length ? '·' + f.join('/') : ''));
   }
   return '';
 }
+const SNV_FLAGS = { poisoned: '毒', drunk: '醉', protected: '盾', red_herring: '天敌', master: '主人', cursed: '咒', mad: '疯', twin: '双子' };
+
+/** 非暗流涌动剧本：夜里点选座位的限制（不能选自己、只能选存活、不能选的座位）；可以选时返回空串。 */
+function pickBlock(v, i) {
+  const r = v.wake || v.nightChoice || {};
+  if (r.notSelf && i === v.seat) return '不能选择你自己';
+  if (r.aliveOnly && !room.seats[i]?.alive) return '只能选择存活的玩家';
+  if (r.deadOnly && room.seats[i]?.alive) return '只能选择死亡的玩家';
+  if (r.excludeLast && r.exclude?.includes(i)) return '不能连续两晚选择同一名玩家';
+  if (v.wake?.exclude?.includes(i)) return '不能选择这名玩家';
+  return '';
+}
 
 function render() {
+  document.body.classList.toggle('in-room', !!room);
+  document.body.classList.toggle('in-game', !!room && room.phase !== 'lobby');
   const N = room?.seats.length || clampSeatCount($('createSeatCountSelect').value);
   const seats = room?.seats || Array.from({ length: N }, (_, i) => ({ index: i, name: BOT_NAMES[i], occupantType: 'empty', alive: true }));
   const v = room?.viewer || {}, mySeat = v.seat ?? -1, me = seats[mySeat], st = !!v.isStoryteller, mgr = !!(v.isHost || st);
   const phase = room?.phase || 'idle', dist = distText(N);
 
-  txt('scriptArtSub', `${N}人圆桌 · 完整22角色`);
+  const ed = room?.edition ? roomEdition() : null;
+  txt('scriptArtSub', ed ? `${N}人圆桌 · ${ed.name} ${Object.values(ed.groups).flat().length}角色` : `${N}人圆桌 · 完整22角色`);
+  txt('scriptArtName', ed ? ed.name : '暗流涌动');
+  txt('scriptArtEn', ed ? EDITION_EN[ed.id] || ed.id.toUpperCase() : EDITION_EN.tb);
+  show('editionNote', !!ed);
+  if (ed) txt('editionNote', ed.id === 'bmr' ? '黯月初升为实验性剧本，AI 说书人已用模拟对局校准，真人桌的胜率可能不同。'
+    : '梦殒春宵为实验性剧本：规则与局势平衡已接入 AI 说书人，但系数主要来自自对局，仍需真实对局校准。');
   txt('scriptMetaDist', dist);
   show('lobbyControls', !room, 'flex');
   show('inRoomControls', !!room, 'flex');
@@ -584,6 +680,22 @@ function render() {
   if (room) {
     txt('roomCodeDisplay', room.code);
     txt('roomSubHeader', `· 房间 ${room.code}（${N}人局）`);
+    show('hostChecklist', phase === 'lobby', 'grid');
+    if (phase === 'lobby') {
+      const humans = seats.filter(s => s.occupantType === 'human');
+      const ready = humans.filter(s => s.ready).length;
+      const checklist = {
+        invite: [humans.length > 1 || room.fillBots, humans.length > 1 ? `${humans.length} 名真人已入座` : room.fillBots ? '空位会由 AI 补齐' : '复制邀请码，或打开 AI 补位'],
+        script: [true, `${roomEdition().name} · ${ST_MODES[room.stConfig?.mode]?.label || '平衡局'}`],
+        start: [mgr && humans.every(s => s.ready), mgr ? (humans.every(s => s.ready) ? '可以开启故事' : `真人准备 ${ready}/${humans.length}`) : '等待房主或说书人开局']
+      };
+      $('hostChecklist')?.querySelectorAll('li').forEach(li => {
+        const [done, text] = checklist[li.dataset.step] || [false, ''];
+        li.classList.toggle('done', !!done);
+        const span = li.querySelector('span');
+        if (span) span.textContent = text;
+      });
+    }
     const rs = $('roomSeatCountSelect');
     rs.value = String(N);
     rs.disabled = !(phase === 'lobby' && mgr);
@@ -599,6 +711,10 @@ function render() {
     show('fillBotsBtn', phase === 'lobby' && mgr);
     txt('fillBotsBtn', room.fillBots ? '切换：仅等待真人入座' : '切换：空位由 AI 自动补齐');
     const cfg = room.stConfig, cfgOn = !!cfg && (phase === 'lobby' || phase === 'end');
+    show('editionRow', true, 'flex');
+    const es = $('editionSelect');
+    es.value = room.edition?.id || DEFAULT_EDITION;
+    es.disabled = !(mgr && (phase === 'lobby' || phase === 'end'));
     show('stModeRow', cfgOn, 'flex');
     show('stIntensityRow', cfgOn, 'flex');
     show('stSeatingRow', cfgOn, 'flex');
@@ -617,15 +733,17 @@ function render() {
   box.classList.toggle('crowded', N >= 9 && N <= 11);
   box.classList.toggle('very-crowded', N >= 12);
   const rx = N >= 12 ? 42 : N >= 9 ? 40.5 : 39, ry = rx - 1;
+  // 非暗流涌动剧本：夜里正在点选时，把不能选的座位标暗。
+  const picking = !!room?.edition && phase === 'night' && !st && (v.wake || (v.nightChoice?.players && !me?.nightDone));
   box.innerHTML = seats.map((p, i) => {
     const a = (-90 + i * 360 / N) * Math.PI / 180;
     const onBlock = room?.onTheBlock?.seat === i && !room.onTheBlock.tied;
     const reveal = (phase === 'end' || st) && p.roleName;
     const status = !room ? '等待开局' : reveal ? `${p.roleName} · ${p.occupantType === 'human' ? '真人' : 'AI'}` : p.occupantType === 'human' ? (p.isMe ? '你的座位' : '真人玩家') : p.occupantType === 'bot' ? 'AI 补位' : '空座位';
     const icon = (reveal || p.isMe) && p.roleSymbol ? p.roleSymbol : SEAT_SYMBOLS[i % SEAT_SYMBOLS.length];
-    const cls = [p.isMe && 'me', !p.alive && 'dead', selected.includes(i) && 'selected', phase === 'lobby' && p.ready && p.occupantType === 'human' && 'ready', onBlock && 'onblock'].filter(Boolean).join(' ');
+    const cls = [p.isMe && 'me', !p.alive && 'dead', selected.includes(i) && 'selected', phase === 'lobby' && p.ready && p.occupantType === 'human' && 'ready', onBlock && 'onblock', picking && pickBlock(v, i) && 'nopick'].filter(Boolean).join(' ');
     return `<button class="seat ${cls}" data-seat="${i}" style="left:${50 + rx * Math.cos(a)}%;top:${50 + ry * Math.sin(a)}%">
-      <span class="token">${icon}${room ? seatTag(p, i, phase, st) : ''}<span class="seatnum">${i + 1}</span></span>
+      <span class="token">${esc(icon)}${room ? seatTag(p, i, phase, st) : ''}<span class="seatnum">${i + 1}</span></span>
       <span class="seatname">${esc(p.name)}${p.isMe ? ' · 你' : ''}</span><span class="seatstatus">${esc(status)}</span></button>`;
   }).join('');
 
@@ -639,9 +757,11 @@ function render() {
   $('blockBanner').classList.toggle('active-block', ob?.seat != null && !ob.tied);
 
   renderAction({ N, seats, v, mySeat, me, st, mgr, phase, dist, need });
+  renderSnvPanel();
   renderNotice();
   renderStConsole();
   renderLogs();
+  tickDeadlines();
 }
 
 // 桌面下方的提示区：测试预设局、中途接管申请（房主审批）、大模型解锁。
@@ -650,7 +770,7 @@ function renderNotice() {
   if (!el) return;
   const v = room?.viewer || {}, parts = [];
   if (room && room.presetLocks > 0 && room.phase !== 'lobby') {
-    parts.push(`<div class="st-block notice-warn">🧪 测试预设局：本局有 ${room.presetLocks} 个身份由房间号锁定，不是 AI 说书人按局势分配的，也不会计入对局数据。</div>`);
+    parts.push(`<div class="st-block notice-warn">🧪 测试预设局：本局有 ${Number(room.presetLocks) || 0} 个身份由房间号锁定，不是 AI 说书人按局势分配的，也不会计入对局数据。</div>`);
   }
   if (v.joinPending) parts.push('<div class="st-block">⏳ 对局进行中，已向房主申请接管一个 AI 托管座位，批准后会自动入座。</div>');
   if (v.watchOnly) parts.push('<div class="st-block">📖 你本局看过魔典，终局前只能旁观。</div>');
@@ -683,6 +803,266 @@ function renderNotice() {
   el.querySelectorAll('[data-keep]').forEach(x => { if (x.dataset.keep in keep) x.value = keep[x.dataset.keep]; });
 }
 
+// ── 非暗流涌动剧本（梦殒春宵）的桌面下方面板：呆瓜选人、疯狂要求、白天能力、公开声明身份、举报疯狂 ──
+// 暗流涌动的房间里这个面板始终隐藏且为空。面板只在内容变化时重画，并保留已填的选项（与说书人控制台相同的做法）。
+
+// 艺术家的结构化提问：种类 → [选择框里的说明, 需要填写的字段]。字段与 rules/statements.mjs 的陈述相同。
+const ASK_KINDS = {
+  role_is: ['某名玩家是某个角色吗', ['seat', 'role']],
+  align_is: ['某名玩家是某个阵营吗', ['seat', 'align']],
+  team_is: ['某名玩家是某个类别吗', ['seat', 'team']],
+  same_align: ['两名玩家是同一阵营吗', ['a', 'b']],
+  role_in_play: ['某个角色在场吗', ['role']],
+  demon_is_role: ['恶魔是某个角色吗', ['demonRole']],
+  demon_among: ['恶魔在这几名玩家之中吗', ['seats']],
+  evil_count_among: ['这几名玩家中有 n 名邪恶玩家吗', ['seats', 'n']],
+  outsider_count: ['场上有 n 名外来者吗', ['n']],
+  evil_neighbors: ['某名玩家的存活邻座里有 n 名邪恶玩家吗', ['seat', 'n']],
+  dead_evil_count: ['死亡的玩家里有 n 名邪恶玩家吗', ['n']],
+  minion_next_to_demon: ['有爪牙与恶魔相邻而坐吗', []]
+};
+const ALIGN_CN = { good: '善良', evil: '邪恶' };
+let artistKind = 'role_is', snvDirty = false;
+
+/** 结构化提问的中文（与 rules/statements.mjs 的 statementText 相同的说法）。 */
+function askText(q) {
+  if (!q) return '';
+  const sn = i => `${i + 1}号`, ss = xs => xs.map(sn).join('、'), rn = k => roleNameOf(k);
+  return {
+    role_is: () => `${sn(q.seat)}的角色是【${rn(q.role)}】`,
+    align_is: () => `${sn(q.seat)}是${ALIGN_CN[q.align]}阵营`,
+    team_is: () => `${sn(q.seat)}是${TEAM_LABEL[q.team]}`,
+    same_align: () => `${sn(q.a)}与${sn(q.b)}是同一阵营`,
+    role_in_play: () => `【${rn(q.role)}】在场`,
+    demon_is_role: () => `恶魔是【${rn(q.role)}】`,
+    demon_among: () => `恶魔在 ${ss(q.seats)} 之中`,
+    evil_count_among: () => `${ss(q.seats)} 之中有 ${q.n} 名邪恶玩家`,
+    outsider_count: () => `场上有 ${q.n} 名外来者`,
+    evil_neighbors: () => `${sn(q.seat)}的存活邻座里有 ${q.n} 名邪恶玩家`,
+    dead_evil_count: () => `死亡的玩家里有 ${q.n} 名邪恶玩家`,
+    minion_next_to_demon: () => '有爪牙与恶魔相邻而坐'
+  }[q.k]?.() || '';
+}
+
+/** 从面板读出当前填写的结构化提问；没填完整时为 null。 */
+function readAsk() {
+  const el = $('snvPanel'), k = artistKind, need = ASK_KINDS[k]?.[1];
+  if (!need) return null;
+  const val = f => el.querySelector(`[data-ask="${f}"]`)?.value ?? '';
+  const q = { k };
+  for (const f of need) {
+    if (f === 'seats') {
+      q.seats = [...el.querySelectorAll('[data-ask-seat]:checked')].map(x => +x.value).sort((a, b) => a - b);
+      if (!q.seats.length) return null;
+    } else if (f === 'demonRole') {
+      q.role = val(f);
+      if (!q.role) return null;
+    } else if (['seat', 'a', 'b', 'n'].includes(f)) {
+      const x = val(f);
+      if (x === '' || !Number.isInteger(+x) || +x < 0) return null;
+      q[f] = +x;
+    } else {
+      q[f] = val(f);
+      if (!q[f]) return null;
+    }
+  }
+  if (k === 'same_align' && q.a === q.b) return null;
+  return q;
+}
+
+function updateAskPreview() {
+  const el = $('snvPanel')?.querySelector('[data-ask-preview]');
+  if (el && room?.edition?.id === 'bmr') { el.textContent = readAsk() ? askText(readAsk()) + '。' : '请填完整声明'; return; }
+  if (el) el.textContent = readAsk() ? `「${askText(readAsk())}？」` : '（请把问题填完整）';
+}
+
+function askFieldHtml(f, seatOpts) {
+  const sel = (key, ph, opts) => `<select class="mini-select" data-ask="${key}" data-keep="ask-${key}"><option value="">${ph}</option>${opts}</select>`;
+  if (f === 'seat' || f === 'a') return sel(f, '选择玩家…', seatOpts);
+  if (f === 'b') return sel(f, '另一名玩家…', seatOpts);
+  if (f === 'role') return sel(f, '选择角色…', roleOptions(null));
+  if (f === 'demonRole') return sel(f, '选择恶魔角色…', keyOptions(roleGroupsOf().demon, null));
+  if (f === 'align') return sel(f, '选择阵营…', Object.entries(ALIGN_CN).map(([k, x]) => `<option value="${k}">${x}阵营</option>`).join(''));
+  if (f === 'team') return sel(f, '选择类别…', Object.entries(TEAM_LABEL).map(([k, x]) => `<option value="${k}">${x}</option>`).join(''));
+  if (f === 'n') return `<label class="tiny">n = <input type="number" min="0" max="15" step="1" data-ask="n" data-keep="ask-n" placeholder="0"></label>`;
+  if (f === 'seats') return `<span>${room.seats.map((s, i) => `<label class="tiny"><input type="checkbox" data-ask-seat="1" value="${i}" data-keep="ask-s${i}">${i + 1}号</label>`).join(' ')}</span>`;
+  return '';
+}
+
+function bmrDayPanel(v, me, seatOpt, allSeats) {
+  const parts = [];
+  if (v.moonchild) {
+    const opts = room.seats.map((s, i) => s.alive && i !== v.seat ? seatOpt(s, i) : '').join('');
+    parts.push(`<div class="st-block snv-urgent"><b>🌙 月之子 · 公开选择一名存活玩家</b>
+      <p class="muted">若对方是善良玩家，今晚将会死亡。剩余 <b data-deadline="${Number(v.moonchild.deadline)}"></b> 秒，超时由 AI 代选。</p>
+      <div class="st-actions"><select class="mini-select" id="moonSeat" data-keep="moon-seat"><option value="">选择其他玩家…</option>${opts}</select>
+      <button type="button" class="primary" data-snv="moonchild">公开选择</button></div></div>`);
+  }
+  if (room.phase !== 'day' || !me.alive) return parts.join('');
+  if (v.declaredToday || v.declarationPending) {
+    parts.push(`<div class="st-block">📣 ${v.declarationPending ? '声明正在等待判断' : '今天已发表公开声明'}</div>`);
+  } else {
+    const kinds = Object.keys(ASK_KINDS);
+    if (!kinds.includes(artistKind)) artistKind = kinds[0];
+    const fields = ASK_KINDS[artistKind][1].map(f => askFieldHtml(f, allSeats)).join('');
+    parts.push(`<div class="st-block"><b>📣 公开声明</b>
+      <small class="muted">每名存活玩家每天都可声明一次。全镇能看到内容，无需公开身份。</small>
+      <div class="st-actions"><select class="mini-select" data-ask-kind="1">${kinds.map(k => `<option value="${esc(k)}" ${k === artistKind ? 'selected' : ''}>${esc(ASK_KINDS[k][0])}</option>`).join('')}</select>${fields}</div>
+      <div class="st-actions"><b class="snv-preview" data-ask-preview="1"></b><button type="button" class="primary" data-snv="gossip">发表声明</button></div>
+      ${v.freeDeclaration ? '<textarea id="gossipFree" data-keep="gossip-free" maxlength="200" rows="2" placeholder="也可直接写一句能判断真假的话"></textarea><div class="st-actions"><button type="button" class="mini-btn" data-snv="gossip-free">发表自由声明</button></div>' : ''}
+      </div>`);
+  }
+  return parts.join('');
+}
+
+function snvPanelHtml() {
+  const v = room?.viewer || {}, me = room?.seats?.[v.seat], phase = room?.phase;
+  if (!room?.edition || !me || v.isStoryteller) return '';
+  const ed = roomEdition(), parts = [], daytime = phase === 'day' || phase === 'vote';
+  const seatOpt = (s, i) => `<option value="${i}">${i + 1}号 ${esc(s.name)}${s.alive ? '' : '（亡）'}</option>`;
+  const allSeats = room.seats.map(seatOpt).join('');
+  if (ed.id === 'bmr') return bmrDayPanel(v, me, seatOpt, allSeats);
+  if (v.klutz) {
+    const opts = room.seats.map((s, i) => (s.alive && i !== v.seat ? seatOpt(s, i) : '')).join('');
+    parts.push(`<div class="st-block snv-urgent"><b>🤡 你是呆瓜，你已得知自己死亡：请公开选择一名存活的玩家</b>
+      <p class="muted">如果他是邪恶的，你的阵营落败。${v.klutz.deadline ? `剩余 <b data-deadline="${Number(v.klutz.deadline)}"></b> 秒，超时由 AI 代选。` : '白天结束前还没选，会由 AI 代选。'}</p>
+      <div class="st-actions"><select class="mini-select" id="klutzSeat" data-keep="klutz-seat"><option value="">选择一名存活的玩家…</option>${opts}</select>
+      <button type="button" class="primary" data-snv="klutz">🤡 公开选择</button></div></div>`);
+  }
+  if (v.mad && daytime) {
+    parts.push(`<div class="st-block snv-mad"><b>🌀 今天你要疯狂地证明自己是【${esc(roleNameOf(v.mad.role))}】</b>
+      <small class="muted">请用下方的「📣 公开声明身份」声明为该角色。最后一次声明是别的角色，或者没有声明又被人举报，都算违反疯狂，说书人可能处决你。</small></div>`);
+  }
+  if (phase === 'day') {
+    for (const a of v.dayAbilities || []) {
+      if (a.key === 'savant') {
+        parts.push(`<div class="st-block"><b>${esc(a.label)}</b><div class="st-actions"><button type="button" class="primary" data-snv="savant">📜 拜访说书人</button></div>
+          <small class="muted">说书人会私下告诉你两条信息：一条为真、一条为假。每天一次。</small></div>`);
+      } else if (a.key === 'artist') {
+        const kinds = (a.kinds || Object.keys(ASK_KINDS)).filter(k => ASK_KINDS[k]);
+        if (!kinds.includes(artistKind)) artistKind = kinds[0];
+        const fields = (ASK_KINDS[artistKind]?.[1] || []).map(f => askFieldHtml(f, allSeats)).join('');
+        parts.push(`<div class="st-block"><b>${esc(a.label)}</b>
+          <div class="st-actions"><select class="mini-select" data-ask-kind="1">${kinds.map(k => `<option value="${k}" ${k === artistKind ? 'selected' : ''}>${ASK_KINDS[k][0]}</option>`).join('')}</select>${fields}</div>
+          <div class="st-actions"><span>问题：<b class="snv-preview" data-ask-preview="1"></b></span><button type="button" class="primary" data-snv="artist">🎨 提交提问</button></div>
+          ${a.free ? `<textarea id="artistFree" data-keep="artist-free" maxlength="200" rows="2" placeholder="或者自由提一个是非问题（由说书人判断是/否）"></textarea>
+          <div class="st-actions"><button type="button" class="mini-btn" data-snv="artist-free">🎨 提交自由提问</button></div>` : ''}
+          <small class="muted">每局只能问一次，说书人会私下回答"是"或"否"。</small></div>`);
+      } else if (a.key === 'juggler') {
+        const rows = Array.from({ length: a.max || 5 }, (_, k) => `<div class="st-actions">
+          <select class="mini-select" data-jg-seat="${k}" data-keep="jg-seat-${k}"><option value="">第 ${k + 1} 个猜测：选择玩家…</option>${allSeats}</select>
+          <select class="mini-select" data-jg-role="${k}" data-keep="jg-role-${k}"><option value="">选择角色…</option>${roleOptions(null)}</select></div>`).join('');
+        parts.push(`<div class="st-block"><b>${esc(a.label)}</b>${rows}
+          <div class="st-actions"><button type="button" class="primary" data-snv="juggler">🤹 公开提交猜测</button></div>
+          <small class="muted">只填想猜的行即可。猜测会公开到公屏，当晚你会得知猜对了几个。</small></div>`);
+      }
+    }
+  }
+  if (ed.madness && daytime) {
+    const others = room.seats.map((s, i) => (i !== v.seat ? seatOpt(s, i) : '')).join('');
+    parts.push(`<div class="st-block"><b>📣 公开声明 · 📮 举报疯狂</b>
+      <div class="st-actions"><select class="mini-select" id="declareRole" data-keep="declare-role"><option value="">选择要声明的角色…</option>${roleOptions(v.mad?.role || null)}</select>
+      <button type="button" class="mini-btn" data-snv="declare">📣 公开声明身份</button></div>
+      <div class="st-actions"><select class="mini-select" id="reportSeat" data-keep="report-seat"><option value="">选择要举报的玩家…</option>${others}</select>
+      <button type="button" class="mini-btn" data-snv="report">📮 举报疯狂</button></div>
+      <small class="muted">声明会出现在公屏，任何人都可以用，用了不代表你被要求"疯狂"。举报只有说书人能看到，你只会收到一条中性的回执。</small></div>`);
+  }
+  return parts.join('');
+}
+
+function renderSnvPanel(force = false) {
+  const el = $('snvPanel');
+  if (!el) return;
+  const html = snvPanelHtml();
+  show('snvPanel', !!html);
+  if (!force && el.dataset.sig === html) return;
+  const a = document.activeElement;
+  if (!force && html && el.contains(a) && /^(INPUT|TEXTAREA|SELECT)$/.test(a.tagName)) { snvDirty = true; return; }
+  snvDirty = false;
+  const keep = {};
+  el.querySelectorAll('[data-keep]').forEach(x => { keep[x.dataset.keep] = x.type === 'checkbox' ? x.checked : x.value; });
+  el.dataset.sig = html;
+  el.innerHTML = html;
+  el.querySelectorAll('[data-keep]').forEach(x => {
+    if (!(x.dataset.keep in keep)) return;
+    if (x.type === 'checkbox') x.checked = keep[x.dataset.keep];
+    else if ([...(x.options || [])].some(o => o.value === keep[x.dataset.keep]) || !x.options) x.value = keep[x.dataset.keep];
+  });
+  updateAskPreview();
+  tickDeadlines();
+}
+
+/** 倒计时（呆瓜选人、夜里被唤醒）：只更新带 data-deadline 的数字，不重画整个界面。 */
+function tickDeadlines() {
+  const els = document.querySelectorAll('[data-deadline]');
+  els.forEach(x => { x.textContent = String(Math.max(0, Math.ceil((+x.dataset.deadline - Date.now()) / 1000))); });
+  clearTimeout(tickDeadlines.t);
+  if (els.length) tickDeadlines.t = setTimeout(tickDeadlines, 1000);
+}
+
+$('snvPanel').addEventListener('change', e => {
+  if (e.target.dataset.askKind) {
+    artistKind = e.target.value;
+    return renderSnvPanel(true);
+  }
+  updateAskPreview();
+});
+$('snvPanel').addEventListener('input', updateAskPreview);
+$('snvPanel').addEventListener('focusout', () => setTimeout(() => snvDirty && renderSnvPanel(), 0));
+
+function onSnvButton(kind) {
+  const el = $('snvPanel');
+  if (kind === 'moonchild') {
+    const t = $('moonSeat')?.value;
+    if (!t) return toast('请先选择其他存活玩家');
+    if (!confirm('确定公开选择 ' + (+t + 1) + ' 号？')) return;
+    return run('day_ability', { ability: 'moonchild', targetSeat: +t }, '已公开选择');
+  }
+  if (kind === 'gossip' || kind === 'gossip-free') {
+    const free = kind === 'gossip-free';
+    const statement = free ? null : readAsk();
+    const text = free ? $('gossipFree')?.value.trim() : askText(statement);
+    if (!text) return toast('请先填完整声明');
+    if (!confirm('确定公开声明「' + text + '」？今天只能声明一次。')) return;
+    return run('declare_public', free ? { text } : { statement }, '已提交声明');
+  }
+  if (kind === 'klutz') {
+    const t = $('klutzSeat')?.value;
+    if (!t) return toast('请先选择一名存活的玩家');
+    if (!confirm(`确定公开选择 ${+t + 1} 号？如果他是邪恶的，你的阵营落败。`)) return;
+    return run('day_ability', { ability: 'klutz', targetSeat: +t }, `已公开选择 ${+t + 1} 号`);
+  }
+  if (kind === 'savant') return run('day_ability', { ability: 'savant' }, '已拜访说书人，请稍候私密回复');
+  if (kind === 'artist') {
+    const q = readAsk();
+    if (!q) return toast('请先把问题填完整');
+    if (!confirm(`确定向说书人提问「${askText(q)}？」艺术家每局只能问一次。`)) return;
+    return run('day_ability', { ability: 'artist', question: q }, '已向说书人提问，请稍候私密回复');
+  }
+  if (kind === 'artist-free') {
+    const text = ($('artistFree')?.value || '').trim();
+    if (!text) return toast('请输入要问的是非问题');
+    if (!confirm(`确定向说书人提问「${text}」？艺术家每局只能问一次。`)) return;
+    return run('day_ability', { ability: 'artist', text }, '已向说书人提问，请稍候私密回复');
+  }
+  if (kind === 'juggler') {
+    const guesses = [...el.querySelectorAll('[data-jg-seat]')].map(s => ({ seat: s.value, role: el.querySelector(`[data-jg-role="${s.dataset.jgSeat}"]`)?.value || '' }))
+      .filter(g => g.seat !== '' && g.role).map(g => ({ seat: +g.seat, role: g.role }));
+    if (!guesses.length) return toast('请至少填写一行：玩家与角色');
+    return run('day_ability', { ability: 'juggler', guesses }, `已公开提交 ${guesses.length} 个猜测`);
+  }
+  if (kind === 'declare') {
+    const role = $('declareRole')?.value;
+    if (!role) return toast('请先选择要声明的角色');
+    return run('declare', { role }, `已公开声明：我是【${roleNameOf(role)}】`);
+  }
+  if (kind === 'report') {
+    const t = $('reportSeat')?.value;
+    if (!t) return toast('请先选择要举报的玩家');
+    return run('report', { targetSeat: +t }, '举报已送达说书人');
+  }
+}
+
 function setStage(badge, round, icon, title, sub, aTitle, aText, btn, disabled) {
   txt('phaseBadge', badge); txt('round', round); txt('centerIcon', icon); txt('centerTitle', title); txt('centerSub', sub);
   txt('actionTitle', aTitle); txt('actionText', aText); txt('advance', btn); $('advance').disabled = disabled;
@@ -708,40 +1088,60 @@ function renderAction({ N, seats, v, mySeat, me, st, mgr, phase, dist, need }) {
   if (phase === 'setup') {
     setStage(`发身份中 · ${room.code}（${N}人）`, `ROOM ${room.code} · SETUP`, '📖', st ? '请分配身份' : '说书人发身份中',
       st ? '在下方控制台确认 AI 方案或手动调整' : '说书人正在按人数与角色强度分配身份…',
-      st ? '你是本局说书人' : '请稍候', st ? 'AI 已按人数、角色强度、真人/AI 分布与玩家历史生成方案，可直接确认，也可逐个座位调整。' : '确认后每位玩家会收到自己的秘密身份。',
-      st ? '请在下方确认 ↓' : '等待发身份…', true);
+      st ? '你是本局说书人' : '请稍候', st ? (room.edition ? 'AI 已按人数、开局强度、本局隐藏目标与恶魔多样性生成方案；点右侧按钮直接确认，或在下方逐个座位调整。' : 'AI 已按人数、角色强度、真人/AI 分布与玩家历史生成方案；点右侧按钮直接确认，或在下方逐个座位调整。') : '确认后每位玩家会收到自己的秘密身份。',
+      st ? '✓ 确认发牌，开始首夜' : '等待发身份…', !st);
     id.innerHTML = st ? '<div class="seal">📖</div><h3>说书人魔典</h3><p>身份确认后在此查看全员真实身份。</p>' : '<div class="seal">?</div><h3>等待发牌</h3><p>说书人确认后你将收到秘密身份。</p>';
     return;
   }
   const names = { night: '暗夜行动', day: '白天讨论', vote: '全员表决', end: '故事终章' };
   const title = phase === 'end' ? room.winner : { night: '长夜将至', vote: '钟声表决', day: '天光初现' }[phase];
   const base = [`第 ${room.day} 天 · ${names[phase]}`, `CHAPTER ${String(room.day).padStart(2, '0')} · ${N} PLAYERS`, phase === 'night' ? '☾' : phase === 'end' ? '♛' : '☼', title,
-    phase === 'end' ? '全员真实身份已揭晓' : phase === 'night' ? '请根据角色能力完成夜间操作' : '交流线索，点击座位提名、开枪或私聊'];
+    phase === 'end' ? '全员真实身份已揭晓' : phase === 'night' ? '请根据角色能力完成夜间操作' : room.edition ? '交流线索，点击座位提名或私聊' : '交流线索，点击座位提名、开枪或私聊'];
 
   if (phase === 'night') {
     const wake = v.wake;
-    const n = wake ? wake.count : v.nightNeed || 0, waiting = st || (!wake && (!me?.alive || me.nightDone));
+    // 非暗流涌动剧本里死后保留能力的爪牙（亡骨魔）夜里照常行动；暗流涌动没有 keepsAbility，判断与 v1 相同。
+    const n = wake ? wake.count : v.nightNeed || 0, waiting = st || (!wake && (!(me?.alive || v.keepsAbility) || me.nightDone));
     const pendingText = !room.storytellerView?.resolving && v.nightPending ? `（还有 ${v.nightPending} 名玩家未完成）` : '';
     const stPending = st && room.storytellerView?.pending;
+    // 非暗流涌动剧本的夜间选择规格（选角色、可以不使用能力）；暗流涌动的视图里没有 nightChoice。
+    const nc = room.edition && !wake && !waiting ? v.nightChoice : null, cc = nc?.characters?.count || 0;
+    let btn = stPending ? '⭐ 采纳 AI 建议' : waiting ? '等待天亮…' : n ? `提交行动 (${selected.length}/${n})` : '确认闭眼 →';
+    let off = stPending ? false : waiting || (n > 0 && selected.length !== n);
+    if (cc) {
+      btn = `提交行动 (${n ? `玩家 ${selected.length}/${n} · ` : ''}角色 ${selectedChars.length}/${cc})`;
+      off = selected.length !== n || selectedChars.length !== cc;
+    }
     setStage(...base, st ? (stPending ? '暗夜结算 · 待你裁定' : '暗夜进行中（魔典视角）') : me?.nightDone ? `等待其他旅人闭眼…${pendingText}` : '暗夜降临', v.nightPrompt || '等待夜间行动完成…',
-      stPending ? '请在下方裁定 ↓' : waiting ? '等待天亮…' : n ? `提交行动 (${selected.length}/${n})` : '确认闭眼 →', waiting || (n > 0 && selected.length !== n));
+      btn, off);
     if (wake) {
       const left = Math.max(0, Math.ceil((wake.deadline - Date.now()) / 1000));
       txt('actionTitle', `你被唤醒了 · 剩余 ${left} 秒`);
       clearTimeout(renderAction.tick);
       renderAction.tick = setTimeout(render, 1000);
     }
+    if (nc) {
+      const pool = nc.characters?.pool || [];
+      ch.innerHTML = (cc ? `<div class="char-pick"><small>请选择${esc(nc.characters.label || '一个角色')}${nc.once ? '（每局限一次）' : ''}：</small>${pool.map(k => {
+        const r = roleRow(k);
+        return r ? `<button type="button" data-pick-char="${esc(k)}" class="${selectedChars.includes(k) ? 'primary-choice' : ''}">${r[3]} ${esc(r[0])}</button>` : '';
+      }).join('')}</div>` : '') + (nc.optional ? '<button type="button" id="skipNightBtn">🌙 今晚不使用能力</button>' : '');
+    } else if (room.edition && wake?.optional) {
+      ch.innerHTML = '<button type="button" id="skipNightBtn">不选择，直接提交</button>';
+    }
   } else if (phase === 'day') {
-    setStage(...base, '自由讨论 · 提名 · 技能', '点击玩家可【⚖ 提名】【⚡ 发动技能/伪装开枪】【🤫 私聊】；讨论完毕点击「结束白天」。',
+    const tbDay = !room.edition; // 猎手开枪是暗流涌动的公开技能，其他剧本不显示
+    setStage(...base, '自由讨论 · 提名 · 技能', tbDay ? '点击玩家可【⚖ 提名】【⚡ 发动技能/伪装开枪】【🤫 私聊】；讨论完毕点击「结束白天」。' : room.edition?.id === 'bmr' ? '可提名存活或死亡的玩家。公开声明在桌面下方。' : '点击玩家可【⚖ 提名】【🤫 私聊】；白天能力、公开声明与举报在桌面下方；讨论完毕点击「结束白天」。',
       me?.dayEndReady && !mgr ? '已确认入夜' : '结束白天 / 入夜 →', !!(me?.dayEndReady && !mgr));
     if (selected.length === 1) {
       const t = selected[0], ts = seats[t], canNom = (me?.alive || st);
       const iNom = !st && room.nominators?.includes(mySeat), tNom = room.nominated?.includes(t);
-      const label = !ts.alive ? `${t + 1} 号已死亡` : iNom ? '你今日已提名过' : tNom ? `${t + 1} 号今日已被提名` : `⚖ 提名 ${t + 1} 号「${esc(ts.name)}」`;
-      ch.innerHTML = (canNom ? `<button id="nominateBtn" class="primary-choice" ${ts.alive && !iNom && !tNom ? '' : 'disabled'}>${label}</button>` : '') +
-        (me?.alive && !me.slayerUsed && ts.alive ? `<button id="slayerShotBtn" class="primary-choice">⚡ 发动技能：猎手向 ${t + 1} 号开枪${me.role === 'slayer' ? '' : '（伪装）'}</button>` : '') +
+      const eligible = ts.alive || room.edition?.id === 'bmr';
+      const label = !eligible ? `${t + 1} 号已死亡` : iNom ? '你今日已提名过' : tNom ? `${t + 1} 号今日已被提名` : `⚖ 提名 ${t + 1} 号「${esc(ts.name)}」`;
+      ch.innerHTML = (canNom ? `<button id="nominateBtn" class="primary-choice" ${eligible && !iNom && !tNom ? '' : 'disabled'}>${label}</button>` : '') +
+        (tbDay && me?.alive && !me.slayerUsed && ts.alive ? `<button id="slayerShotBtn" class="primary-choice">⚡ 发动技能：猎手向 ${t + 1} 号开枪${me.role === 'slayer' ? '' : '（伪装）'}</button>` : '') +
         (t !== mySeat ? `<button data-whisper="${t}">🤫 私聊 ${t + 1} 号</button>` : '');
-    } else if (me?.alive && !me.slayerUsed) {
+    } else if (tbDay && me?.alive && !me.slayerUsed) {
       ch.innerHTML = `<button id="skillModalBtn">⚡ 发动公开技能（猎手开枪 / 伪装开枪）</button>`;
     }
   } else if (phase === 'vote' && room.voteState) {
@@ -759,23 +1159,54 @@ function renderAction({ N, seats, v, mySeat, me, st, mgr, phase, dist, need }) {
   }
 
   if (st) {
-    const g = room.grimoire || {}, sn = i => i != null ? `${i + 1}号 ${seats[i]?.name || ''}` : '无';
-    id.innerHTML = hidden ? '<div class="seal">📖</div><h3>魔典已折叠</h3>' : `<h3>📖 说书人全知魔典</h3><div class="grimoire-box">${seats.map((s, i) =>
-      `<div class="grimoire-item"><span>${i + 1}号 ${esc(s.name)} ${s.alive ? '' : '💀'}</span><b class="gold">${s.roleSymbol || ''} ${esc(s.roleName || '未知')}${s.nightTargets?.length ? ` → ${s.nightTargets.map(x => x + 1 + '号').join(',')}` : ''}</b></div>`).join('')}
+    const g = room.grimoire || {}, sn = i => i != null ? `${Number(i) + 1}号 ${seats[i]?.name || ''}` : '无';
+    if (room.edition) id.innerHTML = hidden ? '<div class="seal">📖</div><h3>魔典已折叠</h3>' : editionGrimoireHtml(seats, g);
+    else id.innerHTML = hidden ? '<div class="seal">📖</div><h3>魔典已折叠</h3>' : `<h3>📖 说书人全知魔典</h3><div class="grimoire-box">${seats.map((s, i) =>
+      `<div class="grimoire-item"><span>${i + 1}号 ${esc(s.name)} ${s.alive ? '' : '💀'}</span><b class="gold">${esc(s.roleSymbol)} ${esc(s.roleName || '未知')}${s.nightTargets?.length ? ` → ${s.nightTargets.map(x => Number(x) + 1 + '号').join(',')}` : ''}</b></div>`).join('')}
       ${[['🎯 红鲱鱼', sn(g.redHerring)], ['⚗ 中毒', sn(g.poisoned)], ['☸ 僧侣保护', sn(g.monkProtected)], ['🎭 恶魔伪装', (g.bluffs || []).join('、') || '无']]
         .map(([k, x]) => `<div class="grimoire-item"><span>${k}</span><b>${esc(x)}</b></div>`).join('')}</div>`;
-  } else if (me?.role && ROLES[me.role]) {
-    const r = ROLES[me.role];
-    id.innerHTML = hidden ? '<div class="seal">?</div><h3>身份已隐藏</h3>' : `<div class="seal" data-cs-role="${me.role}" title="点击播放角色过场动画" style="cursor:pointer">${r[3]}</div><h3>${esc(me.roleName || r[0])}</h3><p><span class="gold">${r[4] === 'evil' ? '邪恶' : '善良'}阵营 · ${r[1]}</span><br>${r[2]}</p>`;
+  } else if (me?.role && roleRow(me.role)) {
+    const r = roleRow(me.role), al = v.align || r[4]; // 非暗流涌动剧本的阵营可能与角色默认阵营不同（舞蛇人、方古）
+    const tip = roomEdition().guide?.tips?.[me.role];
+    const coach = tip ? `<p class="tip coach-tip">💡 <b>新手建议</b>：${esc(tip)}</p>` : '';
+    id.innerHTML = hidden ? '<div class="seal">?</div><h3>身份已隐藏</h3>' : `<div class="seal" data-cs-role="${esc(me.role)}" title="点击播放角色过场动画" style="cursor:pointer">${r[3]}</div><h3>${esc(me.roleName || r[0])}</h3><p><span class="gold">${al === 'evil' ? '邪恶' : '善良'}阵营 · ${r[1]}</span><br>${r[2]}</p>${coach}${room.edition ? identityExtraHtml(v) : ''}`;
   } else id.innerHTML = '<div class="seal">?</div><h3>旁观视角</h3><p>可入座说书人席或等待终局揭晓。</p>';
+}
+
+// ── 非暗流涌动剧本（梦殒春宵）的身份面板与魔典 ──
+
+const roleNameOf = k => roleRow(k)?.[0] || k || '未知';
+
+/** 本人身份面板的附加信息：获得的能力（哲学家）、死后保留能力、疯狂要求、呆瓜选人。 */
+function identityExtraHtml(v) {
+  const parts = [];
+  const a = v.ability ? roleRow(v.ability) : null;
+  if (a) parts.push(`<p class="tip">🦉 已获得【${esc(a[0])}】的能力：${esc(a[2])}</p>`);
+  if (v.keepsAbility) parts.push('<p class="tip">💀 你已死亡，但仍保留能力：夜里照常行动。</p>');
+  if (v.mad && (room.phase === 'day' || room.phase === 'vote')) parts.push(`<p class="tip gold">🌀 今天你要疯狂地证明自己是【${esc(roleNameOf(v.mad.role))}】：请用『公开声明身份』按钮声明</p>`);
+  if (v.klutz) parts.push('<p class="tip gold">🤡 你需要公开选择一名存活的玩家（见桌面下方）。</p>');
+  return parts.join('');
+}
+
+/** 说书人魔典：座位（含获得的能力、今夜选的角色、死后保留能力）与提醒标记。 */
+function editionGrimoireHtml(seats, g) {
+  const rows = seats.map((s, i) => {
+    const extra = [room.storytellerView?.edition?.feigning?.includes(i) && '假死，实际存活', s.ability && `能力【${esc(roleNameOf(s.ability))}】`, s.nightChars?.length && `选【${s.nightChars.map(k => esc(roleNameOf(k))).join('、')}】`, s.keepsAbility && '死后保留能力']
+      .filter(Boolean).join(' · ');
+    return `<div class="grimoire-item"><span>${i + 1}号 ${esc(s.name)} ${s.alive ? '' : '💀'}</span><b class="gold">${esc(s.roleSymbol)} ${esc(s.roleName || '未知')}${s.nightTargets?.length ? ` → ${s.nightTargets.map(x => Number(x) + 1 + '号').join(',')}` : ''}${extra ? `<small> · ${extra}</small>` : ''}</b></div>`;
+  }).join('');
+  const rem = (g.reminders || []).map(r => `<div class="grimoire-item ${r.active ? '' : 'off'}"><span>🔖 ${r.seat != null ? `${Number(r.seat) + 1}号` : '—'}${r.by != null ? `（来自 ${Number(r.by) + 1}号）` : ''}</span><b>${esc(r.text)}${r.active ? '' : '（未生效）'}</b></div>`).join('');
+  return `<h3>📖 说书人全知魔典</h3><div class="grimoire-box">${rows}
+    ${rem || '<div class="grimoire-item"><span>🔖 提醒标记</span><b>无</b></div>'}
+    <div class="grimoire-item"><span>🎭 恶魔伪装</span><b>${esc((g.bluffs || []).join('、') || '无')}</b></div></div>`;
 }
 
 // ── 说书人控制台 ──
 const TEAM_LABEL = { townsfolk: '镇民', outsider: '外来者', minion: '爪牙', demon: '恶魔' };
 const pct = p => (p == null ? '—' : `${Math.round(p * 100)}%`);
-const roleOptions = sel => Object.entries(ROLE_GROUPS).map(([t, keys]) =>
-  `<optgroup label="${TEAM_LABEL[t]}">${keys.map(k => `<option value="${k}" ${k === sel ? 'selected' : ''}>${ROLES[k][3]} ${ROLES[k][0]}</option>`).join('')}</optgroup>`).join('');
-const keyOptions = (keys, sel) => keys.map(k => `<option value="${k}" ${k === sel ? 'selected' : ''}>${ROLES[k][0]}</option>`).join('');
+const roleOptions = sel => Object.entries(roleGroupsOf()).map(([t, keys]) =>
+  `<optgroup label="${TEAM_LABEL[t]}">${keys.map(k => `<option value="${k}" ${k === sel ? 'selected' : ''}>${roleRow(k)[3]} ${roleRow(k)[0]}</option>`).join('')}</optgroup>`).join('');
+const keyOptions = (keys, sel) => keys.map(k => `<option value="${esc(k)}" ${k === sel ? 'selected' : ''}>${esc(roleNameOf(k))}</option>`).join('');
 let stSig = '', stDirty = false, stToolsOpen = false, stLogOpen = false, stMoreOpen = false;
 
 function stMeter(p, target, label) {
@@ -797,12 +1228,12 @@ function stHeaderHtml(c = {}, llm = null) {
 }
 
 function stSetupHtml(d) {
-  const roles = d.roles, seats = room.seats;
-  const outTf = ROLE_GROUPS.townsfolk.filter(r => !roles.includes(r));
+  const roles = d.roles, seats = room.seats, G = roleGroupsOf();
+  const outTf = G.townsfolk.filter(r => !roles.includes(r));
   const goodSeats = seats.filter(s => roleAlign(roles[s.index]) === 'good');
-  const pool = [...ROLE_GROUPS.townsfolk, ...ROLE_GROUPS.outsider].filter(r => r !== 'drunk' && r !== d.drunkAs && !roles.includes(r));
-  const rows = seats.map(s => `<label class="st-seat"><span>${s.index + 1}号 ${esc(s.name)} <small>${s.occupantType === 'human' ? '真人' : 'AI'}</small></span>
-    <select class="mini-select" data-st-setup-role="${s.index}">${roleOptions(roles[s.index])}</select></label>`).join('');
+  const pool = [...G.townsfolk, ...G.outsider].filter(r => r !== 'drunk' && r !== d.drunkAs && !roles.includes(r));
+  const rows = seats.map(s => `<label class="st-seat"><span>${Number(s.index) + 1}号 ${esc(s.name)} <small>${s.occupantType === 'human' ? '真人' : 'AI'}</small></span>
+    <select class="mini-select" data-st-setup-role="${Number(s.index)}">${roleOptions(roles[s.index])}</select></label>`).join('');
   const bluffs = [0, 1, 2].map(k => {
     const cur = d.bluffKeys[k];
     const opts = [cur, ...pool.filter(r => !d.bluffKeys.includes(r))].filter(Boolean);
@@ -815,7 +1246,10 @@ function stSetupHtml(d) {
     <div class="st-seat-grid">${rows}</div>
     <div class="st-extras">
       ${roles.includes('drunk') ? `<label>🍺 酒鬼以为自己是 <select class="mini-select" data-st-setup="drunkAs">${keyOptions(outTf, d.drunkAs)}</select></label>` : ''}
-      ${roles.includes('fortune') ? `<label>🎯 红鲱鱼 <select class="mini-select" data-st-setup="redHerring">${goodSeats.map(s => `<option value="${s.index}" ${s.index === d.redHerring ? 'selected' : ''}>${s.index + 1}号 ${esc(s.name)}</option>`).join('')}</select></label>` : ''}
+      ${roles.includes('fortune') ? `<label>🎯 红鲱鱼 <select class="mini-select" data-st-setup="redHerring">${goodSeats.map(s => `<option value="${Number(s.index)}" ${s.index === d.redHerring ? 'selected' : ''}>${Number(s.index) + 1}号 ${esc(s.name)}</option>`).join('')}</select></label>` : ''}
+      ${roles.includes('grandmother') ? `<label>祖母的孙子 <select class="mini-select" data-st-setup="grandchild">${goodSeats.filter(s => roles[s.index] !== 'grandmother').map(s => `<option value="${Number(s.index)}" ${s.index === d.grandchild ? 'selected' : ''}>${Number(s.index) + 1}号 ${esc(s.name)}</option>`).join('')}</select></label>` : ''}
+      ${roles.includes('lunatic') ? `<label>疯子所见恶魔 <select class="mini-select" data-st-setup="lunaticDemon">${keyOptions(G.demon, d.lunaticDemon)}</select></label>` : ''}
+      ${roles.includes('eviltwin') ? `<label>👥 镜像双子的对立双子 <select class="mini-select" data-st-setup="twin">${goodSeats.map(s => `<option value="${Number(s.index)}" ${s.index === d.twin ? 'selected' : ''}>${Number(s.index) + 1}号 ${esc(s.name)}（${esc(roleNameOf(roles[s.index]))}）</option>`).join('')}</select></label>` : ''}
       ${seats.length >= 7 ? `<label>🎭 恶魔伪装 ${bluffs}</label>` : ''}
     </div>
     <div class="st-actions">
@@ -826,19 +1260,57 @@ function stSetupHtml(d) {
 }
 
 function stAnalysisHtml(a) {
-  const sus = a.suspects.map(x => `<span class="st-sus ${x.seat === a.demonSeat ? 'demon' : ''}" title="被视为邪恶的概率 ${pct(x.evil)}">${x.seat + 1}号 ${pct(x.p)}${x.seat === a.demonSeat ? ' ♆' : ''}</span>`).join('');
+  const sus = a.suspects.map(x => `<span class="st-sus ${x.seat === a.demonSeat ? 'demon' : ''}" title="被视为邪恶的概率 ${pct(x.evil)}">${Number(x.seat) + 1}号 ${pct(x.p)}${x.seat === a.demonSeat ? ' ♆' : ''}</span>`).join('');
   return `<div class="st-block">${stMeter(a.pGood, a.target, '实时局势估算')}
     <div class="st-sus-row"><small>按公开信息推断的恶魔嫌疑：</small>${sus}</div>
     <ul class="st-notes">${a.notes.map(n => `<li>${esc(n)}</li>`).join('')}</ul></div>`;
 }
 
+function stPartBadges(c, all) {
+  const bal = c.parts?.balance;
+  const bestBal = Math.max(...all.map(x => x.parts?.balance ?? -Infinity));
+  const out = [];
+  const add = (key, good, text, title) => {
+    const v = c.parts?.[key];
+    if (v != null && (good ? v > 0.0004 : v < -0.0004)) out.push(`<em class="st-tag ${good ? 'ok' : ''}" title="${esc(title)}：${v > 0 ? '+' : ''}${Number(v)}">${text}</em>`);
+  };
+  if (bal != null && bestBal > -Infinity) {
+    const worstBal = Math.min(...all.map(x => x.parts?.balance ?? Infinity));
+    const spread = worstBal < Infinity ? bestBal - worstBal : 0;
+    if (spread > 0.004 && bestBal - bal <= 0.004) out.push('<em class="st-tag ok" title="在所有合法选项里最贴近本局目标胜率">贴近目标</em>');
+    else if (bestBal - bal >= 0.02) out.push('<em class="st-tag" title="这项会让局面明显偏离目标胜率">偏离目标</em>');
+  }
+  // 悬念与牵强度都是“0 = 不额外扣分”的相对项；零值会被服务端精简掉，所以这里与所有合法候选比较，而不是要求服务端给出正数。
+  const relative = (key, goodText, goodTitle, badText, badTitle, goodOnly = false) => {
+    const vals = all.map(x => x.parts?.[key] ?? 0);
+    const best = Math.max(...vals);
+    const worst = Math.min(...vals);
+    const spread = best - worst;
+    const v = c.parts?.[key] ?? 0;
+    if (spread > 0.004 && best - v <= 0.004) out.push(`<em class="st-tag ok" title="${esc(goodTitle)}">${goodText}</em>`);
+    else if (!goodOnly && spread > 0.004 && best - v >= 0.02) out.push(`<em class="st-tag" title="${esc(badTitle)}">${badText}</em>`);
+  };
+  relative('suspense', '保留悬念', '在合法选项里最不容易让领先方锁死局面', '容易锁死', '相比其他合法选项，这项会让领先方更接近锁定胜局');
+  relative('plausibility', '说法可信', '在合法选项里与公开信息最相容', '略显牵强', '相比其他合法选项，与公开信息相容的世界较少，玩家可能察觉不对');
+  add('natural', true, '说法自然', '顺着恶魔伪装或避开撞车身份');
+  add('natural', false, '容易穿帮', '与别人自认的身份冲突');
+  add('continuity', true, '前后一致', '静态局面下沿用同一条假答案，维持同一个虚构世界');
+  add('fatigue', false, '连续被操纵', '这名玩家此前已经多次收到假信息，再发假信息会更像针对');
+  add('mercy', true, '让TA喘口气', '这名玩家此前已经多次收到假信息，这次给真信息更像真人尺度');
+  add('redundant', false, '醉毒重叠', '目标已经醉/毒，继续选他新增效果有限');
+  add('spread', false, '操纵堆同人', '这名玩家此前已被假信息或醉毒反复影响');
+  add('rule', true, '维护威慑', '违反疯狂若总是不受罚，机制会失去意义');
+  return out.join('');
+}
+
 function stPendingHtml(p, llm) {
   const adv = p.advice;
+  const allCands = [...(p.candidates || []), ...(p.more || [])];
   const cand = c => {
     const rec = c.key === p.recommended, byLlm = adv?.key === c.key;
     const prob = c.prob != null && c.prob >= 0.005 ? `<small class="muted" title="AI 不总是选效用最高的一项，而是按这个概率抽取，避免被老玩家摸清套路">抽中 ${pct(c.prob)}</small>` : '';
     return `<label class="st-cand ${rec ? 'rec' : ''}" data-cand-text="${esc(`${c.label} ${c.tag || ''}`.toLowerCase())}"><input type="radio" name="stc" value="${esc(c.key)}" ${rec ? 'checked' : ''}>
-      <span>${esc(c.label)}</span>${c.tag ? `<em class="st-tag ${c.truthful ? 'ok' : ''}">${esc(c.tag)}</em>` : ''}${c.cover ? '<em class="st-tag ok" title="与虚构的掩护世界一致，多晚假信息前后自洽">掩护一致</em>' : ''}
+      <span>${esc(c.label)}</span>${c.tag ? `<em class="st-tag ${c.truthful ? 'ok' : ''}">${esc(c.tag)}</em>` : ''}${c.cover ? '<em class="st-tag ok" title="与虚构的掩护世界一致，多晚假信息前后自洽">掩护一致</em>' : ''}${stPartBadges(c, allCands)}
       <b>${pct(c.pGood)}</b>${prob}${rec ? '<i>⭐ AI 推荐</i>' : ''}${byLlm ? '<i>🤖 大模型</i>' : ''}</label>`;
   };
   const cands = p.candidates.map(cand).join('');
@@ -862,6 +1334,7 @@ function stPendingHtml(p, llm) {
       <button type="button" class="mini-btn" data-st-decide="ai">⭐ 采纳 AI 建议</button>
       ${adv?.key ? '<button type="button" class="mini-btn" data-st-decide="llm">🤖 采纳大模型建议</button>' : ''}
       <button type="button" class="mini-btn" data-st-decide="auto">⏩ 本夜剩余全部采纳 AI</button>
+      <small class="muted">快捷键：Enter = 采纳 AI 建议</small>
     </div></div>`;
 }
 
@@ -869,17 +1342,21 @@ function stToolsHtml(c = {}) {
   const r = c.rulings || {};
   const ruling = (k, yes, no) => `<select class="mini-select" data-st-ruling="${k}">${[['ai', 'AI 按局势决定'], ['yes', yes], ['no', no]]
     .map(([val, l]) => `<option value="${val}" ${r[k] === val ? 'selected' : ''}>${l}</option>`).join('')}</select>`;
-  const seatOpts = room.seats.map(s => `<option value="${s.index}">${s.index + 1}号 ${esc(s.name)}${s.alive ? '' : '（亡）'}</option>`).join('');
-  return `<details class="st-block" data-st-details="tools" ${stToolsOpen ? 'open' : ''}><summary>🧰 魔典工具 · 白天即时裁定预设</summary>
-    <div class="st-rulings">
+  const seatOpts = room.seats.map(s => `<option value="${Number(s.index)}">${Number(s.index) + 1}号 ${esc(s.name)}${s.alive ? '' : '（亡）'}</option>`).join('');
+  // 白天即时裁定预设（猎手射陌客、间谍提名贞洁者）只属于暗流涌动。
+  const tbRulings = !room.edition;
+  return `<details class="st-block" data-st-details="tools" ${stToolsOpen ? 'open' : ''}><summary>🧰 魔典工具${tbRulings ? ' · 白天即时裁定预设' : ''}</summary>
+    ${tbRulings ? `<div class="st-rulings">
       <label>猎手射击陌客时 ${ruling('recluseSlayer', '登记为恶魔（陌客死亡）', '不登记（无事发生）')}</label>
       <label>间谍提名贞洁者时 ${ruling('spyVirgin', '登记为镇民（间谍被处决）', '不登记（正常投票）')}</label>
       <small class="muted">白天的这两种情况会当场结算，不暂停等待说书人，以免停顿暴露身份。</small>
-    </div>
+    </div>` : ''}
+    ${room.edition?.id === 'bmr' ? '<div class="st-rulings"><label>和平主义者 ' + ruling('pacifist', '保护善良玩家', '照常结算') + '</label></div>' : ''}
     <div class="st-tools">
       <select class="mini-select" id="stToolSeat" data-keep="tool-seat"><option value="">选择玩家…</option>${seatOpts}</select>
       <input id="stToolText" data-keep="tool-text" maxlength="200" placeholder="私下告知该玩家的信息">
       <button type="button" class="mini-btn" data-st-tool="info">📨 发送信息</button>
+      ${room.edition?.id === 'bmr' ? '<button type="button" class="mini-btn" data-st-tool="tinker_kill">修补匠死亡</button>' : ''}
       <button type="button" class="mini-btn" data-st-tool="kill">☠ 宣布死亡</button>
       <button type="button" class="mini-btn" data-st-tool="revive">✨ 复活</button>
       <button type="button" class="mini-btn" data-st-tool="poison">⚗ 设为中毒</button>
@@ -896,9 +1373,60 @@ function stToolsHtml(c = {}) {
 
 function stLogHtml(log = []) {
   if (!log.length) return '';
-  const rows = [...log].reverse().map(d => `<div class="st-log-item"><small>${d.day ? `第 ${d.day} 天` : '开局'} · ${esc(d.by || '')}${d.followed === false && d.recommended ? ' · 未采纳 AI' : ''}</small>
+  const rows = [...log].reverse().map(d => `<div class="st-log-item"><small>${d.day ? `第 ${Number(d.day)} 天` : '开局'} · ${esc(d.by || '')}${d.followed === false && d.recommended ? ' · 未采纳 AI' : ''}</small>
     <b>${esc(d.title)}</b>：${esc(d.chosen)}${d.pAfter != null ? ` <em>→ 善良约 ${pct(d.pAfter)}</em>` : ''}${d.followed === false && d.recommended ? `<br><small>AI 建议：${esc(d.recommended)}</small>` : ''}</div>`).join('');
   return `<details class="st-block" data-st-details="log" ${stLogOpen ? 'open' : ''}><summary>📜 裁定记录（${log.length}）</summary>${rows}</details>`;
+}
+
+/** 非暗流涌动剧本的说书人控制台附加块：疯狂与举报（可按违反疯狂处决）、呆瓜选人、夜里的唤醒、排队中的白天请求。 */
+function bmrStoryPanel(ev, who) {
+  const line = (label, value) => `<div class="grimoire-item"><span>${label}</span><b>${value || '无'}</b></div>`;
+  const player = i => i == null ? '' : who(i);
+  const list = xs => xs?.join('、');
+  const rows = [
+    line('假死的僵怖', list(ev.feigning?.map(who))),
+    line('祖母的孙子', player(ev.grandchild)),
+    line('普卡中毒', player(ev.pukkaTarget)),
+    line('魔鬼代言人选择', player(ev.devilsAdvocateSeat)),
+    line('驱魔人选择', player(ev.exorcistTarget) + (ev.exorcisedSeat != null ? '（驱魔成功）' : '')),
+    line('珀', ev.poCharge ? '已蓄力' : '未蓄力'),
+    line('主谋', ev.mastermind ? `第 ${Number(ev.mastermind.day) + 1} 天为额外一天` : '未触发')
+  ];
+  for (const x of ev.protection || []) rows.push(line('保护 · ' + esc(roleNameOf(x.source)), who(x.seat)));
+  for (const x of ev.drunkenness || []) {
+    const until = x.untilDay != null ? '第 ' + Number(x.untilDay) + ' 夜前' : '第 ' + Number(x.expireAtDusk) + ' 天黄昏';
+    rows.push(line('醉酒 · ' + esc(roleNameOf(x.source)), who(x.seat) + ' 至' + until + (x.active ? '' : '（暂停）')));
+  }
+  const statements = (ev.gossipToday || []).map(x => line(who(x.seat),
+    esc(x.text) + '（' + (x.truth == null ? '未判断' : x.truth ? '真' : '假') + '）'));
+  const p = ev.moonchildPending;
+  return `<div class="st-block"><b>黯月初升 · 当前状态</b>${rows.join('')}
+    <b>今日公开声明</b>${statements.join('') || '<p class="muted">尚无声明</p>'}</div>
+    ${p ? `<div class="st-block snv-urgent">🌙 月之子 ${who(p.seat)} 正在选人，剩余 <b data-deadline="${Number(p.deadline)}"></b> 秒。</div>` : ''}`;
+}
+
+function editionStHtml(sv) {
+  const ev = sv.edition || {}, parts = [];
+  const who = i => `${Number(i) + 1}号 ${esc(room.seats[Number(i)]?.name || '')}`;
+  if (room.edition?.id === 'bmr') parts.push(bmrStoryPanel(ev, who));
+  if (ev.klutz) {
+    parts.push(`<div class="st-block snv-urgent">🤡 呆瓜 ${who(ev.klutz.seat)} 已得知自己死亡，正在公开选择一名存活的玩家${ev.klutz.deadline ? `（剩余 <b data-deadline="${Number(ev.klutz.deadline)}"></b> 秒，超时由 AI 代选）` : '（白天结束前没选，由 AI 代选）'}。</div>`);
+  }
+  if (sv.wake) parts.push(`<div class="st-block">⏰ 正在等待 ${who(sv.wake.seat)} 被唤醒后做选择（【${esc(roleNameOf(sv.wake.role))}】，剩余 <b data-deadline="${Number(sv.wake.deadline)}"></b> 秒，超时由 AI 代选）。</div>`);
+  const m = ev.madness;
+  if (m && (room.phase === 'day' || room.phase === 'vote') && (m.mad.length || m.reports.length || m.executedToday)) {
+    const canExec = room.phase === 'day' && !m.executedToday;
+    const rows = m.mad.map(x => `<div class="st-actions snv-mad-row ${x.violation ? 'violated' : ''}">
+      <span>🌀 ${who(x.seat)} · ${x.kind === 'mutant' ? '畸形秀演员（不能声称自己是外来者）' : `洗脑师要求：疯狂地证明自己是【${esc(roleNameOf(x.role))}】`}</span>
+      ${x.violation ? `<em class="st-tag">⚠ 违反：${esc(x.violation)}</em>` : '<em class="st-tag ok">暂未违反</em>'}
+      <button type="button" class="mini-btn ${x.violation ? 'danger' : ''}" data-st-mad="${Number(x.seat)}" ${canExec && room.seats[Number(x.seat)] ? '' : 'disabled'}>⚖ 按违反疯狂处决</button></div>`).join('');
+    const reps = m.reports.length ? `<div><small>📮 今天收到的举报：</small>${m.reports.map(r => `${Number(r.by) + 1}号 → ${Number(r.x) + 1}号`).join('、')}</div>` : '';
+    parts.push(`<div class="st-block"><b>🌀 疯狂与举报</b>${rows || '<p class="muted">今天没有被要求疯狂的玩家。</p>'}${reps}
+      ${m.executedToday ? '<small class="gold">今天已按违反疯狂处决。</small>' : ''}
+      <small class="muted">按违反疯狂处决算作今天的处决，处决后直接入夜（只能在白天自由讨论阶段使用；投票进行中请先结束投票）。</small></div>`);
+  }
+  if (sv.queue > 0) parts.push(`<div class="st-block">⏳ 还有 ${Number(sv.queue)} 项白天的私下请求在排队，处理完当前裁定后会依次出现。</div>`);
+  return parts.join('');
 }
 
 function renderStConsole() {
@@ -923,8 +1451,9 @@ function renderStConsole() {
     if (v.analysis) parts.push(stAnalysisHtml(v.analysis));
     if (v.pending) parts.push(stPendingHtml(v.pending, v.llm));
     else if (room.phase === 'night' && v.waiting.length) {
-      parts.push(`<div class="st-block"><b>等待玩家夜间行动：</b>${v.waiting.map(i => `${i + 1}号`).join('、')} <button type="button" class="mini-btn" data-st-tool="skip_night">跳过等待</button></div>`);
+      parts.push(`<div class="st-block"><b>等待玩家夜间行动：</b>${v.waiting.map(i => `${Number(i) + 1}号`).join('、')} <button type="button" class="mini-btn" data-st-tool="skip_night">跳过等待</button></div>`);
     }
+    if (room.edition) parts.push(editionStHtml(v));
     if (room.phase !== 'end') parts.push(stToolsHtml(v.config));
   }
   parts.push(stLogHtml(v.log));
@@ -958,6 +1487,12 @@ function applyCandFilter() {
 $('stConsole').addEventListener('input', e => { if (e.target.dataset.stFilter) applyCandFilter(); });
 
 function sendSetupDraft(d, msg) {
+  // 非暗流涌动剧本没有酒鬼与红鲱鱼；镜像双子在场时带上对立双子的座位。
+  if (room?.edition?.id === 'bmr') {
+    const { roles, bluffKeys, grandchild, lunaticDemon, lunaticMinions, lunaticBluffs } = d;
+    return run('st_setup', { op: 'update', roles, bluffKeys, grandchild, lunaticDemon, lunaticMinions, lunaticBluffs }, msg);
+  }
+  if (room?.edition) return run('st_setup', { op: 'update', roles: d.roles, bluffKeys: d.bluffKeys, twin: d.twin }, msg);
   return run('st_setup', { op: 'update', roles: d.roles, drunkAs: d.drunkAs, redHerring: d.redHerring, bluffKeys: d.bluffKeys }, msg);
 }
 
@@ -973,7 +1508,7 @@ $('stConsole').addEventListener('change', e => {
     roles[i] = t.value;
     return sendSetupDraft({ ...d, roles });
   }
-  if (t.dataset.stSetup) return sendSetupDraft({ ...d, [t.dataset.stSetup]: t.dataset.stSetup === 'redHerring' ? +t.value : t.value });
+  if (t.dataset.stSetup) return sendSetupDraft({ ...d, [t.dataset.stSetup]: ['redHerring', 'twin', 'grandchild'].includes(t.dataset.stSetup) ? +t.value : t.value });
   if (t.dataset.stSetupBluff != null) {
     const b = [...d.bluffKeys];
     b[+t.dataset.stSetupBluff] = t.value;
@@ -984,6 +1519,11 @@ $('stConsole').addEventListener('change', e => {
 function onStorytellerButton(b) {
   const v = room?.storytellerView;
   if (!v) return;
+  if (b.dataset.stMad != null) {
+    const seat = +b.dataset.stMad;
+    if (!confirm(`确定按违反疯狂处决 ${seat + 1} 号？这算作今天的处决，处决后直接入夜。`)) return;
+    return run('st_tool', { tool: 'mad_execute', seat }, `已按违反疯狂处决 ${seat + 1} 号`);
+  }
   if (b.dataset.stSetupOp) {
     const op = b.dataset.stSetupOp, d = v.setupDraft;
     if (op === 'restore') return sendSetupDraft({ ...d, roles: d.ai.roles }, '已恢复 AI 方案的身份分配');
@@ -1010,6 +1550,7 @@ function onStorytellerButton(b) {
     return run('st_tool', { tool: 'end', align: good ? 'good' : 'evil' });
   }
   if (seat == null) return toast('请先在魔典工具里选择一名玩家');
+  if (tool === 'tinker_kill' && !confirm('确定发动 ' + (seat + 1) + ' 号修补匠的死亡能力？')) return;
   if (tool === 'kill' && !confirm(`确定宣布 ${seat + 1} 号死亡？`)) return;
   const payload = { tool, seat };
   if (tool === 'info') {
@@ -1028,7 +1569,7 @@ function renderLogs() {
   txt('privateBadge', all.filter(l => l.kind === 'private').length || '·');
   txt('whisperBadge', all.filter(l => l.kind === 'whisper').length);
   const label = l => ({ private: '🔒 私密线索', whisper: `🤫 ${esc(l.senderName || '私聊')}`, chat: `💬 ${esc(l.senderName || '旅人')}` }[l.kind] || ({ lobby: '大厅', night: '夜晚', day: '白天', vote: '表决', end: '终局' }[l.phase] || '纪事'));
-  el.innerHTML = list.length ? list.map(l => `<div class="log ${l.kind || 'system'}"><small>${l.day > 0 ? `第 ${l.day} 天 · ` : ''}${label(l)} · ${esc(l.time || '')}</small>${esc(l.text)}</div>`).join('')
+  el.innerHTML = list.length ? list.map(l => `<div class="log ${esc(l.kind || 'system')}"><small>${Number(l.day) > 0 ? `第 ${Number(l.day)} 天 · ` : ''}${label(l)} · ${esc(l.time || '')}</small>${esc(l.text)}</div>`).join('')
     : '<div class="log empty">暂无对应记录。</div>';
   el.scrollTop = el.scrollHeight;
 }
@@ -1063,12 +1604,19 @@ const joinRoom = code => {
 
 if ($('genCodeBtn')) $('genCodeBtn').onclick = () => { $('customCodeInput').value = randomCode(6); };
 $('createRoomBtn').onclick = () => enterRoom(createRoom(true), r => `房间 ${r.code}（${r.seats.length}人局）创建成功！`);
+$('quickMultiBtn').onclick = async () => {
+  const r = await enterRoom(createRoom(true), x => `房间 ${x.code} 已创建，邀请链接已复制`);
+  if (r) $('copyInviteBtn')?.click();
+};
 $('soloStartBtn').onclick = async () => { if (await enterRoom(createRoom(true))) run('start', {}, '单人演练开始！'); };
+$('quickSoloBtn').onclick = () => $('soloStartBtn').click();
 $('joinRoomBtn').onclick = () => joinRoom();
 $('roomCodeInput').onkeydown = e => e.key === 'Enter' && joinRoom();
 $('createSeatCountSelect').onchange = () => !room && render();
 $('roomSeatCountSelect').onchange = e => run('set_seat_count', { seatCount: +e.target.value }, `已调整为 ${e.target.value} 人局`);
 $('stModeSelect').innerHTML = Object.entries(ST_MODES).map(([k, m]) => `<option value="${k}">${m.label}</option>`).join('');
+$('editionSelect').innerHTML = allEditions({ playableOnly: true }).map(ed => `<option value="${ed.id}">${esc(ed.name)}</option>`).join('');
+$('editionSelect').onchange = e => run('set_edition', { edition: e.target.value }, `剧本已切换为《${editionById(e.target.value).name}》`);
 $('stIntensitySelect').innerHTML = ST_INTENSITIES.map(x => `<option value="${x.value}">${x.label}</option>`).join('');
 $('stModeSelect').onchange = e => run('st_config', { mode: e.target.value }, `说书人风格：${ST_MODES[e.target.value].label}`);
 $('stIntensitySelect').onchange = e => run('st_config', { intensity: +e.target.value }, '干预强度已更新');
@@ -1096,21 +1644,34 @@ $('copyInviteBtn').onclick = async () => {
   navigator.clipboard?.writeText(`来「午夜镇 · 血染钟楼」同桌开局！房间号 ${room.code}：${u}`).then(() => toast('已复制邀请链接'), () => toast(u));
 };
 $('leaveRoomBtn').onclick = async () => {
+  if (!room) return;
   const code = room.code;
-  if (serverOn) try { await act(code, 'leave'); } catch {}
   disconnect();
   currentCode = room = null;
   selected = [];
   history.replaceState({}, '', `${location.pathname}${pageQuery('')}`);
   render();
   toast(`已离开房间 ${code}`);
+  // 先停掉旧订阅，避免收到自己的离房快照又自动入座。云客座只发命令，不等回包。
+  if (serverOn) await act(code, 'leave').catch(() => {});
+  else if (!loadLocal(code)) await cloudCmd(code, 'leave').catch(() => {});
 };
 
 $('advance').onclick = () => {
   if (!room) return;
   const mgr = room.viewer?.isHost || room.viewer?.isStoryteller;
   if (room.phase === 'lobby') return run(mgr ? 'start' : 'ready');
-  if (room.phase === 'night') return run(room.viewer?.wake ? 'night_wake' : 'night_action', { targets: selected });
+  if (room.phase === 'setup') {
+    if (room.viewer?.isStoryteller) return run('st_setup', { op: 'confirm' }, '身份已发放，首夜开始');
+    return;
+  }
+  if (room.phase === 'night') {
+    const pending = room.viewer?.isStoryteller ? room.storytellerView?.pending : null;
+    if (pending) return run('st_decide', { pendingId: pending.id, key: pending.recommended }, '已采纳 AI 建议');
+    if (room.viewer?.wake) return run('night_wake', { targets: selected });
+    // 非暗流涌动剧本可能还要选角色（洗脑师、麻脸巫婆、哲学家）。
+    return run('night_action', room.edition ? { targets: selected, characters: selectedChars } : { targets: selected });
+  }
   run('advance');
 };
 
@@ -1127,9 +1688,28 @@ $('chatForm').onsubmit = e => {
 };
 $('quickChat').onclick = e => { const b = e.target.closest('[data-msg]'); if (b) say(b.dataset.msg); };
 
+document.addEventListener('keydown', e => {
+  if (e.key !== 'Enter' || e.ctrlKey || e.metaKey || e.altKey || e.shiftKey) return;
+  const tag = document.activeElement?.tagName;
+  if (/^(INPUT|TEXTAREA|SELECT|BUTTON|A)$/.test(tag || '') || document.activeElement?.isContentEditable) return;
+  const btn = $('stConsole')?.querySelector('[data-st-decide="ai"]');
+  if (btn && $('stConsole').offsetParent) {
+    e.preventDefault();
+    btn.click();
+  }
+});
+
 document.addEventListener('click', e => {
-  const stBtn = e.target.closest('[data-st-tool],[data-st-decide],[data-st-setup-op]');
+  const stBtn = e.target.closest('[data-st-tool],[data-st-decide],[data-st-setup-op],[data-st-mad]');
   if (stBtn) return onStorytellerButton(stBtn);
+  const snvBtn = e.target.closest('[data-snv]');
+  if (snvBtn) return onSnvButton(snvBtn.dataset.snv);
+  const pc = e.target.closest('[data-pick-char]');
+  if (pc) {
+    const k = pc.dataset.pickChar, cnt = room?.viewer?.nightChoice?.characters?.count || 1;
+    selectedChars = selectedChars.includes(k) ? selectedChars.filter(x => x !== k) : [...selectedChars, k].slice(-cnt);
+    return render();
+  }
   const fbBtn = e.target.closest('[data-feedback]');
   if (fbBtn) {
     return run('feedback', { [fbBtn.dataset.feedback]: +fbBtn.dataset.value }).then(() => {
@@ -1157,7 +1737,7 @@ document.addEventListener('click', e => {
   }
   const csBtn = e.target.closest('[data-cs-role]');
   if (csBtn) {
-    const k = csBtn.dataset.csRole, r = ROLES[k];
+    const k = csBtn.dataset.csRole, r = roleRow(k);
     if (r) { stopAutoScroll(); $('modal').open && $('modal').close(); cutscene(k, `【${r[0]} · ${r[1]}】${r[2]}`); }
     return;
   }
@@ -1176,6 +1756,9 @@ document.addEventListener('click', e => {
   if (id === 'nominateBtn') return run('nominate', { targetSeat: s0 });
   if (id === 'slayerShotBtn') return run('slayer_shot', { targetSeat: s0 });
   if (id === 'voteYesBtn' || id === 'voteNoBtn') return run('vote', { yes: id === 'voteYesBtn' });
+  if (id === 'skipNightBtn') {
+    return room?.viewer?.wake ? run('night_wake', { targets: [] }, '已提交：不选择') : run('night_action', { targets: [], characters: [] }, '今晚不使用能力');
+  }
   if (id === 'confirmResetBtn') { $('modal').close(); return room?.viewer?.isHost || room?.viewer?.isStoryteller ? run('start') : $('createRoomBtn').onclick(); }
 
   const sb = e.target.closest('[data-seat]');
@@ -1187,12 +1770,15 @@ document.addEventListener('click', e => {
     return run('claim_seat', { targetSeat: i });
   }
   if (room.phase === 'end') {
-    const r = ROLES[p.role];
-    return modal(`${i + 1} 号 · ${p.name}`, r ? `<h3>${r[3]} ${esc(p.roleName || r[0])} <small class="gold">（${r[1]}）</small></h3><p>${r[2]}</p><button class="outline" data-cs-role="${p.role}" style="margin-top:10px">▶ 播放角色过场动画</button>` : '<p>未知身份</p>');
+    const r = roleRow(p.role);
+    return modal(`${i + 1} 号 · ${p.name}`, r ? `<h3>${r[3]} ${esc(p.roleName || r[0])} <small class="gold">（${r[1]}）</small></h3><p>${r[2]}</p><button class="outline" data-cs-role="${esc(p.role)}" style="margin-top:10px">▶ 播放角色过场动画</button>` : '<p>未知身份</p>');
   }
   if (room.phase === 'night') {
     const n = v.wake ? v.wake.count : v.nightNeed || 0;
-    if (!v.wake && (!me?.alive || me.nightDone || !n)) return i !== v.seat && whisperTo(i);
+    if (!v.wake && (!(me?.alive || v.keepsAbility) || me.nightDone || !n)) return i !== v.seat && whisperTo(i);
+    // 非暗流涌动剧本：不能选的座位（自己、死者、另一个恶魔……）直接提示，不加入选择。
+    const why = room.edition && !selected.includes(i) ? pickBlock(v, i) : '';
+    if (why) return toast(why);
     selected = selected.includes(i) ? selected.filter(x => x !== i) : [...selected, i].slice(-n);
   } else if (room.phase === 'day') selected = selected[0] === i ? [] : [i];
   render();
@@ -1205,16 +1791,17 @@ $('newGame').onclick = () => {
 };
 
 $('rolesNav').onclick = () => {
-  const tips = editionOf(room).guide?.tips || {};
-  const group = keys => `<div class="rolegrid">${keys.map(k => { const r = ROLES[k]; return `<div class="rolecard" data-cs-role="${k}"><b>${r[3]} ${r[0]}</b><small> · ${r[1]} · <span class="gold">▶ 动画</span></small><p>${r[2]}</p>${tips[k] ? `<p class="tip">💡 ${esc(tips[k])}</p>` : ''}</div>`; }).join('')}</div>`;
-  modal('角色图鉴 · 暗流涌动 22 角色（点击卡片可预览动画）', `<h4 class="role-section-title">👥 5–15 人配比（男爵在场 +2 外来 / -2 镇民）</h4>
+  const ed = roomEdition(), tb = ed.id === DEFAULT_EDITION;
+  const tips = ed.guide?.tips || {}, groups = tb ? ROLE_GROUPS : ed.groups;
+  const group = keys => `<div class="rolegrid">${keys.map(k => { const r = roleRow(k); return `<div class="rolecard" data-cs-role="${k}"><b>${r[3]} ${r[0]}</b><small> · ${r[1]} · <span class="gold">▶ 动画</span></small><p>${r[2]}</p>${tips[k] ? `<p class="tip">💡 ${esc(tips[k])}</p>` : ''}</div>`; }).join('')}</div>`;
+  modal(`角色图鉴 · ${ed.name} ${Object.values(groups).flat().length} 角色（点击卡片可预览动画）`, `<h4 class="role-section-title">👥 5–15 人配比（${EDITION_MODS[ed.id] || EDITION_MODS.tb}）</h4>
     <div class="setup-grid">${Object.keys(SETUP_TABLE).map(n => `<div class="setup-chip"><b>${n}人</b>：${distText(n)}</div>`).join('')}</div>` +
-    [['⚜ 镇民', 'townsfolk'], ['🍺 外来者', 'outsider'], ['⚗ 爪牙', 'minion'], ['♆ 恶魔', 'demon']].map(([t, k]) => `<h4 class="role-section-title">${t}</h4>${group(ROLE_GROUPS[k])}`).join(''));
+    [['⚜ 镇民', 'townsfolk'], ['🍺 外来者', 'outsider'], ['⚗ 爪牙', 'minion'], ['♆ 恶魔', 'demon']].map(([t, k]) => `<h4 class="role-section-title">${t}</h4>${group(groups[k])}`).join(''));
 };
 
 // 玩法指南：内容来自剧本数据（editions/*/guide.mjs），与 docs/玩法指南.md 相同。
 $('rulesNav').onclick = () => {
-  const g = editionOf(room).guide;
+  const g = roomEdition().guide;
   modal(g.title, g.sections.map(s => `<h4 class="role-section-title">${esc(s.h)}</h4>${s.items.map(x => `<p>${esc(x)}</p>`).join('')}`).join('') +
     '<p class="tip">💡 每个角色的玩法提示见"角色图鉴"。独立说书人席不占玩家位；右下角可公屏或一对一私聊；刀人、被刀、查验、处决均有过场动画（点击可跳过）。</p>');
 };

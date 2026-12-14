@@ -24,10 +24,21 @@ export function readRecordLines(dirOrFile) {
 /**
  * 把对局与评价按 recordId 合并。每点一题服务端就追加一行（内容是该玩家到目前为止的全部答案），
  * 所以同一局同一座位只保留时间最晚的一行。
+ * 旧记录的 outcome.winAlign 是按"判词里有没有'邪恶'"算的，"善良阵营获胜（邪恶的呆瓜选中了邪恶玩家）"会被记成邪恶获胜；
+ * 有判词时按开头重新算（与 rules/win.mjs 的 winAlignOf 相同；这里不引用前端模块）。
  */
+const recordWinAlign = winner => {
+  const s = String(winner || '');
+  return s.startsWith('善良') ? 'good' : s.startsWith('邪恶') ? 'evil' : null;
+};
+
 export function joinRecords(lines) {
   const games = new Map();
-  for (const l of lines) if (l.type === 'game' && l.id) games.set(l.id, { ...l, feedback: [] });
+  for (const l of lines) {
+    if (l.type !== 'game' || !l.id) continue;
+    const a = recordWinAlign(l.outcome?.winner);
+    games.set(l.id, { ...l, ...(a && a !== l.outcome.winAlign ? { outcome: { ...l.outcome, winAlign: a } } : {}), feedback: [] });
+  }
   const latest = new Map();
   for (const l of lines) {
     if (l.type !== 'feedback' || !games.has(l.recordId)) continue;

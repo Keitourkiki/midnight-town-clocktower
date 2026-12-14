@@ -10,12 +10,14 @@ import { miscChance } from './random.mjs';
 import { editionById, editionOf, roleAlign, roleName, roleTeam, scriptRoles } from './registry.mjs';
 import { masterOf } from './reminders.mjs';
 import { findSeatByToken, isStorytellerToken } from './room.mjs';
-import { alignOf, getApparentRole } from './seats.mjs';
+import { alignOf, apparentAlive, getApparentRole } from './seats.mjs';
 import { startGameState } from './setup.mjs';
 import { isHealthy } from './status.mjs';
 import { checkWin } from './win.mjs';
 
 export function slayerShotState(room, { playerToken, targetSeat }) {
+  // 公开开枪（含伪装开枪）只在剧本里有猎手时存在；梦殒春宵等没有猎手的剧本直接拒绝。
+  if (!scriptRoles(room).slayer) throw new Error('本剧本没有【猎手】，不能公开开枪');
   if (room.phase !== 'day') {
     throw new Error('只有在白天自由讨论阶段才能公开声称发动【猎手】开枪');
   }
@@ -87,8 +89,7 @@ export function nominateState(room, { playerToken, targetSeat }) {
   if (idx === -1 && !isSt) throw new Error('你尚未入座');
 
   if (!isSt) {
-    const me = room.seats[idx];
-    if (!me.alive) {
+    if (!apparentAlive(room, idx)) {
       throw new Error('亡灵可以发言和举手投票，但不能发起提名');
     }
     if (room.nominators.includes(idx)) {
@@ -100,7 +101,7 @@ export function nominateState(room, { playerToken, targetSeat }) {
     throw new Error('请选择有效的被提名座位');
   }
   const target = room.seats[targetSeat];
-  if (!target.alive) {
+  if (!target.alive && !editionOf(room).allowDeadNominees) {
     throw new Error('只能提名当前存活的玩家');
   }
   if (room.nominated.includes(targetSeat)) {
@@ -157,8 +158,9 @@ export function nominateState(room, { playerToken, targetSeat }) {
     target: targetSeat,
     votes: {}
   };
+  room.pendingBotVotes = null;
 
-  const aliveCount = room.seats.filter(s => s.alive).length;
+  const aliveCount = room.seats.filter((s, i) => apparentAlive(room, i)).length;
   const need = Math.ceil(aliveCount / 2);
   const blockNeed = room.onTheBlock ? Math.max(need, room.onTheBlock.votes + 1) : need;
 
@@ -173,28 +175,54 @@ export function nominateState(room, { playerToken, targetSeat }) {
 
   room.seats.forEach((s, i) => {
     if (s.occupantType !== 'bot') return;
-    if (!s.alive && !s.ghostVote) {
+    const alive = apparentAlive(room, i);
+    if (!alive && !s.ghostVote) {
       room.voteState.votes[i] = false;
       return;
     }
     const isEvil = alignOf(room, i) === 'evil';
     const targetEvil = alignOf(room, targetSeat) === 'evil';
     let p = isEvil ? (targetEvil ? 0.12 : 0.82) : 0.52;
-    if (!s.alive) p *= 0.5;
+    if (!alive) p *= 0.5;
     room.voteState.votes[i] = miscChance(p);
   });
 
+  // AI 补位的管家：主人已经弃票就弃票；主人是还没表决的真人时，先记下意向，等主人表决后再落票
+  // （主人赞成才按意向投，否则弃票）。意向记在 room.pendingBotVotes，不放进 voteState：voteState 对所有人可见，
+  // 圆桌上这一格显示"思考中…"，不会提前暴露谁是管家。随机数的消耗次数与顺序不变。
   room.seats.forEach((s, i) => {
     const master = masterOf(room, i);
     if (s.occupantType === 'bot' && s.alive && getApparentRole(s) === 'butler' && master != null) {
-      if (room.voteState.votes[master] === false) {
+      const mv = room.voteState.votes[master];
+      if (mv === false) {
         room.voteState.votes[i] = false;
+      } else if (typeof mv !== 'boolean') {
+        (room.pendingBotVotes ||= {})[i] = Boolean(room.voteState.votes[i]);
+        delete room.voteState.votes[i];
       }
     }
   });
 
   room.updatedAt = clockNow();
   checkVoteComplete(room);
+}
+
+/** 主人表决之后落下 AI 管家的待定票（主人也是待定的管家时一并收敛）。 */
+function settlePendingBotVotes(room) {
+  const pend = room.pendingBotVotes;
+  const votes = room.voteState?.votes;
+  if (!pend || !votes) return;
+  for (let moved = true; moved;) {
+    moved = false;
+    for (const k of Object.keys(pend)) {
+      const mv = votes[masterOf(room, Number(k))];
+      if (typeof mv !== 'boolean') continue;
+      votes[k] = mv ? pend[k] : false;
+      delete pend[k];
+      moved = true;
+    }
+  }
+  if (!Object.keys(pend).length) room.pendingBotVotes = null;
 }
 
 export function castVoteState(room, { playerToken, yes }) {
@@ -206,7 +234,7 @@ export function castVoteState(room, { playerToken, yes }) {
   const me = room.seats[idx];
   // 网页上大家是同时表决的；允许改票会让主人"先举后放"绕过管家限制，所以每人只能表决一次（对应线下按顺序数手）。
   if (typeof room.voteState.votes[idx] === 'boolean') throw new Error('你已经表决过了');
-  if (!me.alive && !me.ghostVote && yes) {
+  if (!apparentAlive(room, idx) && !me.ghostVote && yes) {
     throw new Error('你的亡灵票已耗尽，无法再投赞成票');
   }
 
@@ -232,12 +260,13 @@ export function checkVoteComplete(room) {
   if (room.phase !== 'vote' || !room.voteState) return;
   const allVoted = room.seats.every((s, i) => {
     if (s.occupantType !== 'human') return true;
-    if (!s.alive && !s.ghostVote) {
+    if (!apparentAlive(room, i) && !s.ghostVote) {
       room.voteState.votes[i] = false;
       return true;
     }
     return typeof room.voteState.votes[i] === 'boolean';
   });
+  settlePendingBotVotes(room);
   if (allVoted) {
     finishVote(room);
   }
@@ -246,19 +275,23 @@ export function checkVoteComplete(room) {
 export function finishVote(room) {
   if (room.phase !== 'vote' || !room.voteState) return;
   const { target, votes } = room.voteState;
+  // 强制提前结算时主人还没表决：待定的 AI 管家一律弃票（主人没有举手）。
+  settlePendingBotVotes(room);
+  for (const k of Object.keys(room.pendingBotVotes || {})) votes[k] = false;
+  room.pendingBotVotes = null;
   const targetSeat = room.seats[target];
   const voters = [];
 
   room.seats.forEach((s, i) => {
     if (votes[i]) {
-      if (!s.alive && s.ghostVote) {
+      if (!apparentAlive(room, i) && s.ghostVote) {
         s.ghostVote = false;
       }
       voters.push(i);
     }
   });
 
-  const aliveCount = room.seats.filter(s => s.alive).length;
+  const aliveCount = room.seats.filter((s, i) => apparentAlive(room, i)).length;
   const need = Math.ceil(aliveCount / 2);
   const yesCount = voters.length;
   const voterNames = voters.map(i => `${i + 1}号`).join('、') || '无人';
@@ -301,6 +334,7 @@ export function setEditionState(room, { playerToken, edition }) {
   if (room.hostToken !== playerToken && !isStorytellerToken(room, playerToken)) throw new Error('仅房主或说书人可以切换剧本');
   const ed = editionById(edition);
   if (ed.id !== edition) throw new Error('未知的剧本');
+  if (ed.preview) throw new Error('该剧本尚未开放');
   if (room.edition === ed.id) return;
   room.edition = ed.id;
   addLog(room, `📜 剧本切换为《${ed.name}》。`);
@@ -405,29 +439,37 @@ export function endDay(room) {
     const execIdx = block.seat;
     const execSeat = room.seats[execIdx];
     const wasAlive = execSeat.alive;
-    execSeat.alive = false;
+    const outcome = editionOf(room).resolveExecution?.(room, execIdx) ?? { died: true };
     room.lastExecutedSeat = execIdx;
-    room.ledger.push({ t: 'death', day: room.day, seat: execIdx, cause: 'exec', ...(block.mad ? { mad: true } : {}) });
-    if (wasAlive) onSeatDeath(room, execIdx, 'exec');
-    editionOf(room).onExecute?.(room, execIdx);
-    if (block.mad) {
-      if (block.replaced != null) addLog(room, `⚖ 每天最多处决一人：处决台上的 ${block.replaced + 1} 号「${room.seats[block.replaced].name}」今天不再被处决。`);
-      addLog(room, `⚔ 说书人宣布：${execIdx + 1} 号「${execSeat.name}」没有做到"疯狂"，被处决（算作今天的处决）！`, { cue: 'execute' });
+    if (!outcome.died) {
+      room.ledger.push({ t: 'execution', day: room.day, seat: execIdx, died: false });
+      // 假死对外仍按死亡公告，不公开免死来源。
+      const result = outcome.feigned ? '被正式处决' : '被处决但未死亡';
+      addLog(room, `⚔ 黄昏钟声敲响，处决台上的 ${execIdx + 1} 号「${execSeat.name}」${result}！`, { cue: 'execute' });
     } else {
-      addLog(room, `⚔ 黄昏钟声敲响，处决台上的 ${execIdx + 1} 号「${execSeat.name}」被正式处决！`, { cue: 'execute' });
-    }
+      execSeat.alive = false;
+      room.ledger.push({ t: 'death', day: room.day, seat: execIdx, cause: 'exec', ...(block.mad ? { mad: true } : {}) });
+      if (wasAlive) onSeatDeath(room, execIdx, 'exec');
+      editionOf(room).onExecute?.(room, execIdx);
+      if (block.mad) {
+        if (block.replaced != null) addLog(room, `⚖ 每天最多处决一人：处决台上的 ${block.replaced + 1} 号「${room.seats[block.replaced].name}」今天不再被处决。`);
+        addLog(room, `⚔ 说书人宣布：${execIdx + 1} 号「${execSeat.name}」没有做到"疯狂"，被处决（算作今天的处决）！`, { cue: 'execute' });
+      } else {
+        addLog(room, `⚔ 黄昏钟声敲响，处决台上的 ${execIdx + 1} 号「${execSeat.name}」被正式处决！`, { cue: 'execute' });
+      }
 
-    if (execSeat.role === 'saint' && isHealthy(room, execIdx)) {
-      addLog(room, `✟ 【圣徒殉道】被处决的 ${execIdx + 1} 号「${execSeat.name}」是善良的【圣徒】！圣徒蒙冤陨落，邪恶阵营立即获胜！`, { cue: 'saint' });
-      room.winner = '邪恶阵营获胜（圣徒死于处决）';
-      checkWin(room);
-      return;
-    }
+      if (execSeat.role === 'saint' && isHealthy(room, execIdx)) {
+        addLog(room, `✟ 【圣徒殉道】被处决的 ${execIdx + 1} 号「${execSeat.name}」是善良的【圣徒】！圣徒蒙冤陨落，邪恶阵营立即获胜！`, { cue: 'saint' });
+        room.winner = '邪恶阵营获胜（圣徒死于处决）';
+        checkWin(room);
+        return;
+      }
 
-    if (execSeat.role === 'imp') {
-      checkScarletWomanTakeover(room, aliveBefore);
+      if (execSeat.role === 'imp') {
+        checkScarletWomanTakeover(room, aliveBefore);
+      }
+      editionOf(room).afterExecute?.(room, execIdx);
     }
-    editionOf(room).afterExecute?.(room, execIdx);
     if (room.phase === 'end') return;
   } else {
     room.lastExecutedSeat = null;
@@ -450,6 +492,8 @@ export function endDay(room) {
     }
   }
 
+  // 处决已结算（包括无人被处决和处决未死亡），由剧本先处理当日的特殊胜负。
+  editionOf(room).afterDusk?.(room);
   if (checkWin(room)) {
     return;
   }

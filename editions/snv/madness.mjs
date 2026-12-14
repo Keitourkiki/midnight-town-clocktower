@@ -9,7 +9,7 @@ import { rankCandidates } from '../../ai/policy.mjs';
 import { pushStLog } from '../../rules/log.mjs';
 import { roleName, roleTeam } from '../../rules/registry.mjs';
 import { reminderActive, reminders } from '../../rules/reminders.mjs';
-import { hasAbility } from '../../rules/seats.mjs';
+import { abilityOf, hasAbility } from '../../rules/seats.mjs';
 import { isHealthy } from '../../rules/status.mjs';
 import { twinActive, twinPair } from './common.mjs';
 
@@ -22,7 +22,7 @@ export function madToday(room) {
     if (r.key === 'mad' && r.source === 'cerenovus' && r.day === room.day && reminderActive(room, r)) out.push({ seat: r.seat, kind: 'cerenovus', role: r.role });
   }
   for (const s of room.seats) {
-    if (s.role === 'mutant' && hasAbility(s) && isHealthy(room, s.index)) out.push({ seat: s.index, kind: 'mutant' });
+    if (abilityOf(s) === 'mutant' && hasAbility(s) && isHealthy(room, s.index)) out.push({ seat: s.index, kind: 'mutant' });
   }
   return out;
 }
@@ -78,7 +78,7 @@ export function snvMadAtDusk(room) {
       { key: 'exec', label: `处决 ${m.seat + 1}号（算作今天的处决）`, truthful: true, kills: room.seats[m.seat].alive ? [m.seat] : [] },
       { key: 'spare', label: '不处决', truthful: true }
     ];
-    const ranked = rankCandidates(room, cands, { highLeverage: true });
+    const ranked = rankCandidates(room, cands, { highLeverage: true, kind: 'madness', seat: m.seat });
     const cand = cands.find(c => c.key === ranked.recommended) || cands[1];
     pushStLog(room, { title, chosen: cand.label, recommended: cand.label, followed: true, by: 'AI', pBefore: ranked.pBefore, pAfter: cand.pGood, target: ranked.target, prob: cand.prob ?? null, options: 2, x: ranked.features });
     if (cand.key === 'exec') {

@@ -2,6 +2,11 @@
 
 import { editionOf, roleAlign, roleDef } from './registry.mjs';
 
+export const trulyAlive = (room, i) => room.seats[i].alive;
+
+// 公开投票资格与显示状态一致，胜负判定仍读取真实存活状态。
+export const apparentAlive = (room, i) => editionOf(room).apparentAlive?.(room, i) ?? trulyAlive(room, i);
+
 export function getApparentRole(seat) {
   if (!seat) return null;
   if (seat.role === 'drunk' && seat.drunkAs) return seat.drunkAs;
@@ -42,12 +47,14 @@ export function alignOf(room, i) {
   return s?.align ?? roleAlign(s?.role);
 }
 
-export function getTrueRoleDisplayName(seat) {
+export function getTrueRoleDisplayName(seat, room = null) {
   if (!seat || !seat.role || !roleDef(seat.role)) return '未知';
   if (seat.role === 'drunk' && seat.drunkAs && roleDef(seat.drunkAs)) {
     return `酒鬼(以为是${roleDef(seat.drunkAs).name})`;
   }
-  return roleDef(seat.role).name;
+  const mask = room && editionOf(room).selfIdentity?.(room, seat.index);
+  const name = roleDef(seat.role).name;
+  return mask ? `${name}(以为是${roleDef(mask.role).name})` : name;
 }
 
 export function livingNeighbors(room, idx) {

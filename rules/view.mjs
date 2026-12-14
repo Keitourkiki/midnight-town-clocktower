@@ -15,13 +15,15 @@ const isTb = room => editionOf(room).id === DEFAULT_EDITION;
 
 const REMINDER_TEXT = {
   poisoned: '中毒', drunk: '醉酒', protected: '保护', red_herring: '红鲱鱼', master: '主人', cursed: '诅咒', mad: '疯狂',
-  twin: '对立双子', used: '能力已用'
+  twin: '对立双子', used: '能力已用', grandchild: '孙子', sailor: '水手醉酒', innkeeper: '旅店老板醉酒',
+  minstrel: '吟游诗人醉酒', courtier: '侍臣醉酒', goon: '莽夫醉酒'
 };
 
 /** 魔典上的提醒标记（说书人视图）：[{ key, seat, by, text, active }]。 */
 export function grimoireReminders(room) {
   return reminders(room).map(r => ({
-    key: r.key, seat: r.seat, by: r.by ?? null, active: reminderActive(room, r),
+    key: r.key, seat: r.seat, by: r.by ?? null, active: reminderActive(room, r)
+      && (r.source !== 'innkeeper' || r.key !== 'protected' || (room.phase === 'night' && r.day === room.day)),
     text: `${REMINDER_TEXT[r.key] || r.key}${r.key === 'mad' && r.role ? `：${roleName(r.role)}` : ''}${r.key === 'used' && r.role ? `：${roleName(r.role)}` : ''}${r.source && roleDef(r.source) && r.key !== 'used' ? `（${roleName(r.source)}）` : r.source === 'st' ? '（说书人）' : ''}`
   }));
 }
@@ -36,6 +38,16 @@ function wakeFields(w) {
 }
 
 /**
+ * 黎明前（夜晚结算中）本人看到的自己：身份、阵营、获得的能力、死后保留能力冻结在入夜时，与存活状态、私密信息一样在黎明统一更新，
+ * 否则本人能从"自己的身份/阵营/能力在夜里变了"推出谁对自己做了什么（方古跳身、亡骨魔杀爪牙、舞蛇人交换……）。
+ * 被单独唤醒做选择的人看到实时状态，才能按新的身份操作。暗流涌动不冻结（视图与 v1 逐字节相同）。返回 null 表示用实时状态。
+ */
+export function frozenSelfOf(room, i) {
+  if (isTb(room) || i == null || i < 0 || !room.night?.seatAtStart || room.night.wake?.seat === i) return null;
+  return room.night.seatAtStart[i] || null;
+}
+
+/**
  * 暗流涌动之外的剧本给本人的额外字段：实际阵营、获得的能力、夜间选择规格（选角色、可以不选、只能选存活）、
  * 唤醒的限制、剧本自己的字段（呆瓜选人、疯狂要求、白天能力）。暗流涌动返回 null。
  */
@@ -43,9 +55,11 @@ export function editionViewerExtras(room, i) {
   if (isTb(room) || i == null || i < 0 || !room.seats[i]) return null;
   const ed = editionOf(room);
   const s = room.seats[i];
-  const x = { align: alignOf(room, i) };
-  if (s.ability) x.ability = s.ability;
-  if (s.keepsAbility) x.keepsAbility = true;
+  const f = frozenSelfOf(room, i);
+  const x = { align: f ? f.align : alignOf(room, i) };
+  const ability = f ? f.ability : s.ability;
+  if (ability) x.ability = ability;
+  if (f ? f.keepsAbility : s.keepsAbility) x.keepsAbility = true;
   if (room.phase === 'night' && !room.night) {
     const c = hasAbility(s) ? nightChoiceFor(room, i) : null;
     x.nightNeed = c?.players || 0;
@@ -54,9 +68,23 @@ export function editionViewerExtras(room, i) {
       x.nightPrompt = (c && ed.nightPrompt?.(room, i, c)) || `【${roleName(abilityOf(s))}】今夜无需手动选人，请点击「确认闭眼」以同步推进到黎明。`;
     }
   }
+  // 已经闭眼的人：等别人行动与说书人结算时看到同一句话（暗流涌动分成两句），看不出夜里是不是还在等某个死后保留能力的人。
+  // 存活与否按入夜时判断：结算中途被杀的人在黎明前看到的提示不变。
   const w = room.night?.wake;
+  const aliveNow = room.night?.aliveAtStart ? room.night.aliveAtStart[i] : s.alive;
+  if (room.phase === 'night' && aliveNow && (s.nightDone || room.night) && !(w && w.seat === i)) x.nightPrompt = '你已闭眼，等待天亮…';
   if (w && w.seat === i) x.wake = wakeFields(w);
-  return Object.assign(x, ed.viewerExtras?.(room, i) || {});
+  return Object.assign(x, ed.viewerExtras?.(room, i, f) || {});
+}
+
+/**
+ * 还没完成夜间行动的真人数。暗流涌动与 v1 相同；其他剧本里死后保留能力的爪牙（亡骨魔杀死的）不计入玩家看到的人数，
+ * 否则"存活的人都闭眼了、还差一人"会暴露有人死后仍在行动（说书人看到全部）。
+ */
+export function nightPendingCount(room, forStoryteller = false) {
+  const hide = !isTb(room) && !forStoryteller;
+  return room.seats.filter((s, i) => hasAbility(s) && s.occupantType === 'human' && !s.nightDone
+    && (!hide || (editionOf(room).apparentAlive?.(room, i) ?? s.alive))).length;
 }
 
 export function buildStorytellerView(room) {
@@ -66,7 +94,14 @@ export function buildStorytellerView(room) {
     analysis: room.phase === 'lobby' || room.phase === 'setup' ? null : analyzeRoom(room),
     pending: room.stPending,
     resolving: Boolean(room.night),
-    wake: room.night?.wake ? { seat: room.night.wake.seat, role: room.night.wake.role, deadline: room.night.wake.deadline } : null,
+    // optional（可以不选）、exclude（不能选的座位）只在有时下发，暗流涌动守鸦人的说书人视图不变。
+    wake: room.night?.wake
+      ? {
+          seat: room.night.wake.seat, role: room.night.wake.role, deadline: room.night.wake.deadline,
+          ...(room.night.wake.optional ? { optional: true } : {}),
+          ...(room.night.wake.exclude?.length ? { exclude: [...room.night.wake.exclude] } : {})
+        }
+      : null,
     waiting: room.phase === 'night' && !room.night
       ? room.seats.filter(s => hasAbility(s) && s.occupantType === 'human' && !s.nightDone).map(s => s.index)
       : [],
@@ -83,7 +118,10 @@ export function buildStorytellerView(room) {
           edited: Boolean(draft.edited),
           ai: draft.ai || null,
           target: draft.target ?? null,
-          ...(draft.twin != null ? { twin: draft.twin } : {})
+          ...(draft.twin != null ? { twin: draft.twin } : {}),
+          ...(draft.grandchild != null ? { grandchild: draft.grandchild } : {}),
+          ...(draft.lunaticDemon ? { lunaticDemon: draft.lunaticDemon, lunaticMinions: draft.lunaticMinions ?? [],
+            lunaticBluffs: draft.lunaticBluffs ?? [] } : {})
         }
       : null,
     setupSummary: room.setupSummary || null,
@@ -100,7 +138,7 @@ export function buildStorytellerView(room) {
 export function buildNightPromptForRole(appRole, day, alive, nightDone, isStoryteller, resolving = false) {
   if (isStoryteller) {
     return resolving
-      ? '【说书人】请在下方控制台按夜晚顺序逐条裁定，AI 已给出建议（可一键采纳）。'
+      ? '【说书人】点右侧按钮可直接采纳 AI 建议；想改判时再展开下方控制台逐条调整。'
       : '【说书人魔典视角】等待所有真人完成夜间行动，之后按夜晚顺序逐条裁定信息与死亡。';
   }
   if (resolving) {
@@ -153,10 +191,13 @@ export function sanitizeRoomForViewer(room, viewerToken) {
 
   const seats = room.seats.map((s, i) => {
     const canSeeRole = revealAll || i === mySeat;
-    const shownKey = revealAll ? s.role : i === mySeat ? getApparentRole(s) : null;
+    // 暗流涌动之外的剧本：黎明前本人看到的是入夜时的自己（见 frozenSelfOf）。
+    const frozen = i === mySeat && !revealAll ? frozenSelfOf(room, i) : null;
+    const self = frozen || (!revealAll && i === mySeat && editionOf(room).selfIdentity?.(room, i));
+    const shownKey = revealAll ? s.role : i === mySeat ? (self ? self.role : getApparentRole(s)) : null;
     const roleMeta = shownKey ? roleDef(shownKey) : null;
-    const roleName = revealAll && s.role === 'drunk' && s.drunkAs
-      ? getTrueRoleDisplayName(s)
+    const roleName = revealAll && roleMeta
+      ? getTrueRoleDisplayName(s, room)
       : (roleMeta ? roleMeta.name : null);
 
     return {
@@ -166,10 +207,11 @@ export function sanitizeRoomForViewer(room, viewerToken) {
       isHostSeat: Boolean(s.playerToken && s.playerToken === room.hostToken),
       isMe: i === mySeat,
       ready: s.ready,
-      alive: frozenAlive ? frozenAlive[i] : s.alive,
-      ghostVote: s.ghostVote,
+      alive: isStoryteller ? s.alive : frozenAlive ? frozenAlive[i] : (editionOf(room).apparentAlive?.(room, i) ?? s.alive),
+      ghostVote: isStoryteller ? s.ghostVote : room.night?.seatAtStart?.[i]?.ghostVote ?? s.ghostVote,
       // 夜里谁还在"行动中"会暴露谁有夜间目标（恶魔、投毒者、占卜师……），只有说书人和本人能看到。
-      nightDone: room.phase !== 'night' || isStoryteller || i === mySeat ? s.nightDone : null,
+      nightDone: isStoryteller || i === mySeat ? frozen?.nightDone ?? s.nightDone
+        : room.phase === 'night' || editionOf(room).privateNightDone ? null : s.nightDone,
       dayEndReady: s.dayEndReady,
       slayerUsed: Boolean(s.slayerUsed),
       masterSeat: (i === mySeat || isStoryteller) ? masterOf(room, i) : null,
@@ -178,8 +220,8 @@ export function sanitizeRoomForViewer(room, viewerToken) {
       roleTeam: roleMeta ? roleMeta.teamName : null,
       roleDesc: roleMeta ? roleMeta.ability : null,
       roleSymbol: roleMeta ? roleMeta.icon : null,
-      roleAlign: roleMeta ? alignOf(room, i) : null,
-      nightTargets: (i === mySeat || isStoryteller) ? s.nightTargets : [],
+      roleAlign: roleMeta ? (self ? self.align : alignOf(room, i)) : null,
+      nightTargets: (i === mySeat || isStoryteller) ? frozen?.nightTargets ?? s.nightTargets : [],
       // 梦殒春宵：获得的能力（哲学家）、夜里选的角色、死后保留能力，只给说书人看（本人的在 viewer 里）。
       ...(isStoryteller && s.ability ? { ability: s.ability } : {}),
       ...(isStoryteller && s.nightChars?.length ? { nightChars: [...s.nightChars] } : {}),
@@ -193,9 +235,9 @@ export function sanitizeRoomForViewer(room, viewerToken) {
     }
     if (l.kind === 'whisper') {
       if (isStoryteller) return true;
-      if (viewerToken && (l.fromToken === viewerToken || l.toToken === viewerToken)) return true;
-      if (mySeat !== -1 && (l.fromSeat === mySeat || l.toSeat === mySeat)) return true;
-      return false;
+      // 只按令牌：座位换了主人（大厅换座、离开后别人入座、下一局换座）不会把前任的私聊带给新的人。
+      // 对局中途接管 AI 座位时，本局与该座位有关的私聊由 takeOverSeat 改到接管者的令牌上。
+      return Boolean(viewerToken && (l.fromToken === viewerToken || l.toToken === viewerToken));
     }
     return true;
   }).map(publicLogFields);
@@ -210,7 +252,7 @@ export function sanitizeRoomForViewer(room, viewerToken) {
       myNightPrompt = buildNightPromptForRole(null, room.day, true, false, true, resolving);
     } else if (mySeat !== -1) {
       const me = room.seats[mySeat];
-      const appRole = getApparentRole(me);
+      const appRole = editionOf(room).selfIdentity?.(room, mySeat)?.role ?? getApparentRole(me);
       myNightNeed = me.alive && !resolving ? getNightRequiredCount(appRole, room.day) : 0;
       myNightPrompt = myWake ? wakePrompt(room, myWake) : buildNightPromptForRole(appRole, room.day, me.alive, me.nightDone, false, resolving);
     }
@@ -265,7 +307,7 @@ export function sanitizeRoomForViewer(room, viewerToken) {
       nightPrompt: myNightPrompt,
       wake: myWake,
       joinPending: Boolean(viewerToken && mySeat === -1 && (room.joinRequests || []).some(r => r.token === viewerToken)),
-      nightPending: room.phase === 'night' && !room.night ? room.seats.filter(s => hasAbility(s) && s.occupantType === 'human' && !s.nightDone).length : 0,
+      nightPending: room.phase === 'night' && !room.night ? nightPendingCount(room, isStoryteller) : 0,
       receivedInfo: room.phase === 'end' && mySeat !== -1 ? (room.ledger || []).some(e => e.t === 'info' && e.seat === mySeat) : null,
       watchOnly: Boolean(viewerToken && !isStoryteller && room.phase !== 'end' && (room.grimoireSeen || []).includes(viewerToken)),
       ...(extras || {})

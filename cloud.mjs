@@ -5,14 +5,16 @@
 //     所有座位的包补齐到相同长度；公开日志里没有任何私密日志的痕迹。说书人的魔典同理。令牌从不明文出现在公共主题上。
 //   · 命令：客户端发给房主的命令用房主公布的 ECDH 公钥做一次性密钥协商后加密（含令牌与时间戳），
 //     旁听者拿不到令牌，也无法篡改；房主按命令编号去重、拒绝过期命令以防重放。
+//     发令前必须先验签快照并核对已信任的指纹（sealCommandForSnapshot），令牌绝不加密给未经确认的公钥。
 //   · 完整性：快照由房主的 ECDSA 密钥签名。客户端首次见到某房间时记下房主公钥指纹（或从邀请链接
 //     的 #h= 片段预先得知），之后指纹不符的快照一律拒收，防止有人伪造公开状态。
+//     服务端公布的公钥（server_keys）同样带签名与时间戳，可用 #s= 片段固定服务端指纹。
 // 需要 WebCrypto（HTTPS、localhost 或直接打开本地文件）。
 
 import { poisonedSeat } from './core.mjs';
 import {
   getApparentRole, getNightRequiredCount, buildNightPromptForRole, buildStorytellerView, publicLogFields, randomCode, isGamePrivateLog, wakePrompt,
-  redHerringSeat, stPoisonSeat, protectedSeat, masterOf, editionViewerExtras, grimoireReminders, roleDef, editionOf, DEFAULT_EDITION, hasAbility
+  redHerringSeat, stPoisonSeat, protectedSeat, masterOf, editionViewerExtras, grimoireReminders, roleDef, editionOf, DEFAULT_EDITION, hasAbility, nightPendingCount, alignOf, frozenSelfOf
 } from './engine.mjs';
 
 // 角色的 [名称, 类别名, 能力, 图标, 默认阵营]（与 ROLES 的格式相同，包含所有剧本的角色）。
@@ -20,6 +22,62 @@ const roleMetaOf = k => {
   const d = k ? roleDef(k) : null;
   return d ? [d.name, d.teamName, d.ability, d.icon, d.align] : null;
 };
+
+// ── 解码时的类型收敛 ──
+// 签名只证明快照出自房主，房主本人也可能不怀好意。数字、座位号、角色键这类字段在页面上会直接拼进 HTML，
+// 解码时先收敛成引擎会产生的类型：不认识的角色键当作未知，不是合法下标的座位号当作没有，非数字当作 0。
+const cloudNum = v => (typeof v === 'number' && Number.isFinite(v) ? v : 0);
+const cloudOptNum = v => (v == null ? null : cloudNum(v));
+const cloudSeatOf = (v, n) => (Number.isInteger(v) && v >= 0 && v < n ? v : null);
+const cloudSeatList = (xs, n) => (Array.isArray(xs) ? xs.filter(x => cloudSeatOf(x, n) != null) : []);
+const cloudRoleKey = k => (typeof k === 'string' && roleMetaOf(k) ? k : null);
+const cloudItems = xs => (Array.isArray(xs) ? xs.filter(x => x && typeof x === 'object') : []);
+
+function cloudRosterEntry(p, n) {
+  if (!p || typeof p !== 'object') return null;
+  const role = cloudRoleKey(p.role) || '';
+  return {
+    ...p,
+    seat: cloudSeatOf(p.seat, n) ?? 0,
+    name: String(p.name ?? ''),
+    role,
+    roleName: String(p.roleName ?? ''),
+    // 图标按本地角色表取（与 rules/review.mjs 相同），不用快照里的字符串。
+    roleSymbol: role ? roleMetaOf(role)[3] ?? '✧' : '✧',
+    align: p.align === 'evil' ? 'evil' : 'good',
+    alive: Boolean(p.alive),
+    score: cloudNum(p.score),
+    title: String(p.title ?? ''),
+    highlights: Array.isArray(p.highlights) ? p.highlights.map(h => String(h)) : []
+  };
+}
+
+function cloudReview(rv, n) {
+  if (!rv || typeof rv !== 'object') return null;
+  return {
+    ...rv,
+    mvp: cloudRosterEntry(rv.mvp, n),
+    roster: cloudItems(rv.roster).map(p => cloudRosterEntry(p, n)),
+    timeline: cloudItems(rv.timeline).map(l => ({ ...l, day: cloudNum(l.day) })),
+    decisions: cloudItems(rv.decisions).map(d => ({ ...d, day: cloudNum(d.day), pAfter: cloudOptNum(d.pAfter) }))
+  };
+}
+
+function cloudBlock(b, n) {
+  if (!b || typeof b !== 'object') return null;
+  return {
+    seat: cloudSeatOf(b.seat, n),
+    votes: cloudNum(b.votes),
+    tied: Boolean(b.tied),
+    ...(b.mad ? { mad: true, why: String(b.why ?? ''), replaced: cloudSeatOf(b.replaced, n) } : {})
+  };
+}
+
+// 本人包里的额外字段：呆瓜的截止时刻会拼进 data-deadline 属性。
+function cloudExtras(x) {
+  if (!x || typeof x !== 'object') return null;
+  return x.klutz && typeof x.klutz === 'object' ? { ...x, klutz: { ...x.klutz, deadline: cloudOptNum(x.klutz.deadline) } } : x;
+}
 
 const SNAPSHOT_VERSION = 7;
 const COMMAND_MAX_AGE_MS = 120000;
@@ -155,6 +213,54 @@ export async function sealCommand(hostEcdhPub, cmd) {
   return { v: SNAPSHOT_VERSION, cid, epk: pubOnly(await s.exportKey('jwk', eph.publicKey)), box: await aesSeal(aes, JSON.stringify({ ...cmd, cid, ts: Date.now() })) };
 }
 
+function cloudCommandInWindow(ts, now) {
+  return Number.isSafeInteger(ts) && Math.abs(now - ts) <= COMMAND_MAX_AGE_MS;
+}
+
+// 解密成功后、执行前调用。保留到命令自身失效（发送方时钟可能稍快），满额时不挤掉有效编号。
+export function createCloudCommandFilter({ storage, now = Date.now } = {}) {
+  const seen = new Map();
+  const prefix = 'mt-cloud-cmd:';
+  const limit = 50000;
+  let earliest = Infinity;
+  function remember(cid, ts) {
+    seen.set(cid, ts);
+    earliest = Math.min(earliest, ts + COMMAND_MAX_AGE_MS);
+  }
+  // 浏览器房主刷新时恢复。每次只写一个编号，不重复序列化整张表。
+  if (storage) {
+    const at = now();
+    try {
+      for (let i = storage.length - 1; i >= 0; i--) {
+        const key = storage.key(i);
+        if (!key?.startsWith(prefix)) continue;
+        const ts = Number(storage.getItem(key));
+        if (cloudCommandInWindow(ts, at)) remember(key.slice(prefix.length), ts);
+        else storage.removeItem(key);
+      }
+    } catch { /* 存储受限时仍在内存中去重 */ }
+  }
+  return ({ cid, ts }) => {
+    const at = now();
+    if (!cid || typeof cid !== 'string' || !cloudCommandInWindow(ts, at)) return false;
+    if (at > earliest) {
+      // 时间戳不一定按到达顺序递增，不能只检查队首。
+      earliest = Infinity;
+      for (const [id, sent] of seen) {
+        const expires = sent + COMMAND_MAX_AGE_MS;
+        if (at > expires) {
+          seen.delete(id);
+          try { storage?.removeItem(prefix + id); } catch {}
+        } else earliest = Math.min(earliest, expires);
+      }
+    }
+    if (seen.has(cid) || seen.size >= limit) return false;
+    remember(cid, ts);
+    try { storage?.setItem(prefix + cid, String(ts)); } catch {}
+    return true;
+  };
+}
+
 /** 房主：解开命令。返回 null 表示无法解密、格式错误或已过期。 */
 export async function openCommand(hostEcdhPriv, packet) {
   try {
@@ -164,7 +270,7 @@ export async function openCommand(hostEcdhPriv, packet) {
     const epk = await s.importKey('jwk', pubOnly(packet.epk), ECDH, false, []);
     const aes = await s.deriveKey({ name: 'ECDH', public: epk }, priv, { name: 'AES-GCM', length: 256 }, false, ['decrypt']);
     const cmd = JSON.parse(await aesOpen(aes, packet.box));
-    if (!cmd || cmd.cid !== packet.cid || Math.abs(Date.now() - Number(cmd.ts)) > COMMAND_MAX_AGE_MS) return null;
+    if (!cmd || cmd.cid !== packet.cid || !cloudCommandInWindow(cmd.ts, Date.now())) return null;
     return cmd;
   } catch {
     return null;
@@ -189,6 +295,39 @@ export async function verifySnapshot(snap) {
   } catch {
     return '';
   }
+}
+
+/** 校验签名并核对已信任的指纹（pin 为空表示首次见到）。返回签名公钥指纹；签名无效或与 pin 不符时返回空串。 */
+export async function verifyPinnedSnapshot(snap, pin = '') {
+  const fp = await verifySnapshot(snap);
+  return fp && (!pin || pin === fp) ? fp : '';
+}
+
+/** 给公开载荷签名（服务端公布 server_keys 时用）。body 须带 hostKeys.sign 公钥，接收方用 verifySnapshot 校验。 */
+export async function signCloudPayload(signPriv, body) {
+  return { ...body, sig: await signSnapshot(signPriv, body) };
+}
+
+// 服务端每分钟重发一次公钥：超过 5 分钟没更新说明服务端已下线；时间戳比本机快 1 分钟以上的也不可信。
+const SERVER_KEYS_MAX_AGE_MS = 300000;
+const SERVER_KEYS_MAX_SKEW_MS = 60000;
+
+/** 客户端：校验服务端公布的公钥（签名、时间窗、可选的固定指纹）。返回服务端签名公钥指纹；不可信时返回空串。 */
+export async function verifyServerKeys(keys, pin = '', now = Date.now()) {
+  if (!keys?.ecdh?.x || !Number.isFinite(keys.at)) return '';
+  if (keys.at > now + SERVER_KEYS_MAX_SKEW_MS || now - keys.at >= SERVER_KEYS_MAX_AGE_MS) return '';
+  return verifyPinnedSnapshot(keys, pin);
+}
+
+/**
+ * 客户端：把命令加密给快照里的房主公钥。先验签快照并核对已信任的指纹，任何一项不符都拒绝：
+ * 公共主题上谁都能发一份自签名、带自己 ECDH 公钥的"快照"，不验签就加密会把令牌交给对方。
+ * 返回 { fp, packet }，调用方据 fp 记下（或保持）对该房间的信任。
+ */
+export async function sealCommandForSnapshot(snap, pin, cmd) {
+  const fp = await verifyPinnedSnapshot(snap, pin);
+  if (!fp || !snap.hostKeys?.ecdh?.x) throw new Error('房主签名或密钥指纹校验失败，已拒绝发送凭证');
+  return { fp, packet: await sealCommand(snap.hostKeys.ecdh, cmd) };
 }
 
 // ───────────────────────── 主题 ─────────────────────────
@@ -217,6 +356,49 @@ const padTo = (s, n) => s + ' '.repeat(Math.max(0, n - byteLen(s)));
 const logEntry = l => ({ ...publicLogFields(l), at: l.at ?? null });
 const isPublicLog = l => l.kind !== 'private' && l.kind !== 'whisper';
 
+// 同一房间只加密一帧，积压时只保留最新的完整状态。不同房间互不等待。
+export function createSnapshotPublisher(getBus, stateTopic) {
+  const active = new Map();
+
+  async function drain(code, slot) {
+    while (slot.next && active.get(code) === slot) {
+      const { bus, copy } = slot.next;
+      slot.next = null;
+      try {
+        const snap = await createCloudSnapshot(copy);
+        // 房间可能在加密期间被回收，甚至已用同一房间号重新建房。
+        if (active.get(code) === slot) bus.publish(stateTopic(code), snap, true);
+      } catch {
+        // 单帧失败不阻塞下一帧，也不影响本地对局。
+      }
+    }
+    if (active.get(code) === slot) active.delete(code);
+  }
+
+  function publish(room) {
+    if (!room.cloudKeys) return;
+    const bus = getBus();
+    if (!bus) return;
+    const { code } = room;
+    // 在首次 await 之前固定整帧，避免逐座加密期间混入下一次广播的字段。
+    const next = { bus, copy: structuredClone(room) };
+    const current = active.get(code);
+    if (current) {
+      current.next = next;
+      return current.done;
+    }
+    const slot = { next };
+    active.set(code, slot);
+    slot.done = drain(code, slot);
+    return slot.done;
+  }
+
+  function evict(code) {
+    active.delete(code);
+  }
+  return { publish, evict };
+}
+
 export async function createCloudSnapshot(room) {
   const keys = room.cloudKeys;
   if (!keys?.sign?.priv) throw new Error('房间缺少云同步密钥（请先调用 ensureCloudKeys 并保存房间）');
@@ -228,7 +410,9 @@ export async function createCloudSnapshot(room) {
   const night = room.phase === 'night';
   const tb = editionOf(room).id === DEFAULT_EDITION;
   const mineOf = (s, i) => {
-    const appRole = getApparentRole(s);
+    // 暗流涌动之外的剧本：黎明前本人看到的是入夜时的自己（与服务端视图相同，见 rules/view.mjs 的 frozenSelfOf）。
+    const frozenMe = frozenSelfOf(room, i);
+    const appRole = frozenMe ? frozenMe.role : editionOf(room).selfIdentity?.(room, i)?.role ?? getApparentRole(s);
     const tok = s.playerToken;
     // 暗流涌动之外的剧本：本人的额外字段（夜间选择规格、呆瓜选人、疯狂要求、白天能力……），与服务端视图的 viewer 相同。
     const x = editionViewerExtras(room, i);
@@ -236,17 +420,18 @@ export async function createCloudSnapshot(room) {
       ...(x ? { x } : {}),
       role: appRole || null,
       masterSeat: masterOf(room, i),
-      nightTargets: s.nightTargets || [],
+      nightTargets: frozenMe?.nightTargets ?? s.nightTargets ?? [],
       nightNeed: s.alive && appRole && !room.night ? getNightRequiredCount(appRole, room.day) : 0,
       wake: room.night?.wake?.seat === i ? { role: room.night.wake.role, count: room.night.wake.count, deadline: room.night.wake.deadline } : null,
-      nightDone: Boolean(s.nightDone),
+      nightDone: frozenMe?.nightDone ?? Boolean(s.nightDone),
       receivedInfo: revealAll ? (room.ledger || []).some(e => e.t === 'info' && e.seat === i) : null,
       history: room.playerHistory?.[s.profileId && s.occupantType === 'human' ? `pf_${s.profileId}` : tok] || null,
       logs: [
         // 本局的私密信息整局都带上（v1 只带最近 40 条，大局后半程会丢掉身份消息）；旧局的私密信息最多 20 条。
         ...room.logs.filter(l => l.kind === 'private' && l.seat === i && !isGamePrivateLog(room, l)).slice(-20),
         ...room.logs.filter(l => l.seat === i && isGamePrivateLog(room, l)).slice(-200),
-        ...room.logs.filter(l => l.kind === 'whisper' && (l.fromToken === tok || l.toToken === tok || l.fromSeat === i || l.toSeat === i)).slice(-30)
+        // 私聊只按令牌（与服务端视图相同）：换了主人的座位不会带上前任的私聊。
+        ...room.logs.filter(l => l.kind === 'whisper' && tok && (l.fromToken === tok || l.toToken === tok)).slice(-30)
       ].map(logEntry)
     });
   };
@@ -259,13 +444,16 @@ export async function createCloudSnapshot(room) {
     fp: await tokenFingerprint(s.playerToken),
     isHostSeat: Boolean(s.playerToken && s.playerToken === room.hostToken),
     ready: s.ready,
-    alive: frozen ? frozen[i] : s.alive,
-    ghostVote: s.ghostVote,
-    nightDone: night ? null : s.nightDone,
+    alive: frozen ? frozen[i] : (editionOf(room).apparentAlive?.(room, i) ?? s.alive),
+    ghostVote: room.night?.seatAtStart?.[i]?.ghostVote ?? s.ghostVote,
+    nightDone: night || editionOf(room).privateNightDone ? null : s.nightDone,
     dayEndReady: s.dayEndReady,
     slayerUsed: Boolean(s.slayerUsed),
     publicRole: revealAll ? s.role : null,
     publicDrunkAs: revealAll ? s.drunkAs : null,
+    ...(revealAll && editionOf(room).selfIdentity ? { publicMask: editionOf(room).selfIdentity(room, i)?.role ?? null } : {}),
+    // 暗流涌动之外的剧本里阵营可能与角色默认阵营不同（理发师交换角色、舞蛇人、方古跳跃）：终局时公开实际阵营。
+    ...(tb ? {} : { publicAlign: revealAll ? alignOf(room, i) : null }),
     sealed: plain[i] ? await sealText(padTo(plain[i], size), s.playerToken) : ''
   })));
 
@@ -287,8 +475,9 @@ export async function createCloudSnapshot(room) {
           monkProtected: protectedSeat(room),
           bluffs: room.bluffs || [],
           view: buildStorytellerView(room),
-          seats: room.seats.map(s => ({
+          seats: room.seats.map((s, i) => ({
             role: s.role, drunkAs: s.drunkAs || null, masterSeat: masterOf(room, s.index), nightTargets: s.nightTargets || [], alive: s.alive, nightDone: Boolean(s.nightDone),
+            ...(editionOf(room).selfIdentity ? { mask: editionOf(room).selfIdentity(room, i)?.role ?? null, ghostVote: s.ghostVote } : {}),
             ...(tb ? {} : { align: s.align ?? null, ability: s.ability || null, nightChars: s.nightChars || [], keepsAbility: Boolean(s.keepsAbility) })
           })),
           ...(tb ? {} : { reminders: grimoireReminders(room) }),
@@ -299,7 +488,7 @@ export async function createCloudSnapshot(room) {
     phase: room.phase,
     day: room.day,
     resolving: Boolean(room.night),
-    nightPending: night && !room.night ? room.seats.filter(s => hasAbility(s) && s.occupantType === 'human' && !s.nightDone).length : 0,
+    nightPending: night && !room.night ? nightPendingCount(room) : 0,
     presetLocks: room.presetLocks || 0,
     // 只放令牌指纹：申请接管的人、看过魔典的人能在自己的界面上看到对应提示。
     pendingFps: await Promise.all((room.joinRequests || []).map(r => tokenFingerprint(r.token))),
@@ -336,10 +525,15 @@ export async function decodeCloudSnapshotForViewer(snap, viewerToken, pin = '') 
   const hostInfo = isHost ? parseJson(await unsealText(snap.sealedHost, viewerToken)) : null;
   const stConfig = isStoryteller ? grimoire?.view?.config || null : hostInfo?.stConfig || null;
   const mine = mySeat !== -1 ? parseJson(String(await unsealText(snap.seats[mySeat].sealed, viewerToken) || '').trim()) : null;
+  const n = snap.seats.length;
+  const mineX = cloudExtras(mine?.x);
+  const mineWake = mine?.wake && typeof mine.wake === 'object'
+    ? { role: typeof mine.wake.role === 'string' ? mine.wake.role : null, count: cloudNum(mine.wake.count), deadline: cloudOptNum(mine.wake.deadline) }
+    : null;
 
   const seats = snap.seats.map((s, i) => {
-    let roleKey = revealAll ? s.publicRole : null;
-    let drunkAs = revealAll ? s.publicDrunkAs : null;
+    let roleKey = revealAll ? cloudRoleKey(s.publicRole) : null;
+    let drunkAs = revealAll ? cloudRoleKey(s.publicDrunkAs) : null;
     let masterSeat = null;
     let nightTargets = [];
     let alive = s.alive;
@@ -348,27 +542,30 @@ export async function decodeCloudSnapshotForViewer(snap, viewerToken, pin = '') 
     if (isStoryteller && grimoire?.seats?.[i]) {
       const g = grimoire.seats[i];
       extra = { ...(g.ability ? { ability: g.ability } : {}), ...(g.nightChars?.length ? { nightChars: g.nightChars } : {}), ...(g.keepsAbility ? { keepsAbility: true } : {}) };
-      roleKey = grimoire.seats[i].role || roleKey;
-      drunkAs = grimoire.seats[i].drunkAs || drunkAs;
-      masterSeat = grimoire.seats[i].masterSeat ?? null;
-      nightTargets = grimoire.seats[i].nightTargets || [];
+      roleKey = cloudRoleKey(grimoire.seats[i].role) || roleKey;
+      drunkAs = cloudRoleKey(grimoire.seats[i].drunkAs) || drunkAs;
+      masterSeat = cloudSeatOf(grimoire.seats[i].masterSeat, n);
+      nightTargets = cloudSeatList(grimoire.seats[i].nightTargets, n);
       if (typeof grimoire.seats[i].alive === 'boolean') alive = grimoire.seats[i].alive;
       if (typeof grimoire.seats[i].nightDone === 'boolean') nightDone = grimoire.seats[i].nightDone;
     } else if (i === mySeat && mine) {
-      roleKey = mine.role || roleKey;
-      masterSeat = mine.masterSeat ?? null;
-      nightTargets = mine.nightTargets || [];
+      // 终局时本人也按公开的真实身份显示（酒鬼本人终局看到的是"酒鬼"，不是他以为的身份）。
+      if (!revealAll) roleKey = cloudRoleKey(mine.role) || roleKey;
+      masterSeat = cloudSeatOf(mine.masterSeat, n);
+      nightTargets = cloudSeatList(mine.nightTargets, n);
       if (typeof mine.nightDone === 'boolean' && nightDone == null) nightDone = mine.nightDone;
     }
     const roleMeta = roleMetaOf(roleKey);
+    const mask = cloudRoleKey(isStoryteller ? grimoire?.seats?.[i]?.mask : revealAll ? s.publicMask : null);
     const roleName = (revealAll || isStoryteller) && roleKey === 'drunk' && drunkAs && roleMetaOf(drunkAs)
       ? `酒鬼(以为是${roleMetaOf(drunkAs)[0]})`
-      : roleMeta ? roleMeta[0] : null;
-    // 梦殒春宵里阵营会变（舞蛇人、方古跳跃）：说书人按魔典、本人按自己的包，其余按角色的默认阵营。
-    const align = isStoryteller && grimoire?.seats?.[i]?.align ? grimoire.seats[i].align : i === mySeat && mine?.x?.align ? mine.x.align : roleMeta ? roleMeta[4] : null;
+      : roleMeta && mask ? `${roleMeta[0]}(以为是${roleMetaOf(mask)[0]})` : roleMeta ? roleMeta[0] : null;
+    // 梦殒春宵里阵营会变（舞蛇人、方古跳跃，理发师交换角色时阵营不变）：说书人按魔典、本人按自己的包、终局按公开的实际阵营，其余按角色的默认阵营。
+    const publicAlign = revealAll && (s.publicAlign === 'good' || s.publicAlign === 'evil') ? s.publicAlign : null;
+    const align = isStoryteller && grimoire?.seats?.[i]?.align ? grimoire.seats[i].align : i === mySeat && mineX?.align ? mineX.align : publicAlign || (roleMeta ? roleMeta[4] : null);
     return {
       index: i, name: s.name, occupantType: s.occupantType, isHostSeat: s.isHostSeat, isMe: i === mySeat,
-      ready: s.ready, alive, ghostVote: s.ghostVote, nightDone, dayEndReady: s.dayEndReady,
+      ready: s.ready, alive, ghostVote: grimoire?.seats?.[i]?.ghostVote ?? s.ghostVote, nightDone, dayEndReady: s.dayEndReady,
       slayerUsed: Boolean(s.slayerUsed), masterSeat, role: roleKey, roleName,
       roleTeam: roleMeta ? roleMeta[1] : null, roleDesc: roleMeta ? roleMeta[2] : null,
       roleSymbol: roleMeta ? roleMeta[3] : null, roleAlign: roleMeta ? align : null, nightTargets, ...extra
@@ -385,7 +582,7 @@ export async function decodeCloudSnapshotForViewer(snap, viewerToken, pin = '') 
   let myNightPrompt = '';
   if (snap.phase === 'night') {
     if (isStoryteller) myNightPrompt = buildNightPromptForRole(null, snap.day, true, false, true, Boolean(snap.resolving));
-    else if (mySeat !== -1) myNightPrompt = mine?.wake ? wakePrompt({ edition: snap.edition?.id }, mine.wake) : buildNightPromptForRole(mine?.role || null, snap.day, seats[mySeat].alive, seats[mySeat].nightDone, false, Boolean(snap.resolving));
+    else if (mySeat !== -1) myNightPrompt = mineWake ? wakePrompt({ edition: snap.edition?.id }, mineWake) : buildNightPromptForRole(cloudRoleKey(mine?.role), snap.day, seats[mySeat].alive, seats[mySeat].nightDone, false, Boolean(snap.resolving));
   }
 
   return {
@@ -405,10 +602,10 @@ export async function decodeCloudSnapshotForViewer(snap, viewerToken, pin = '') 
     nominated: snap.nominated || [],
     nominators: snap.nominators || [],
     voteState: snap.voteState || null,
-    onTheBlock: snap.onTheBlock || null,
+    onTheBlock: cloudBlock(snap.onTheBlock, n),
     winner: snap.winner || null,
-    review: snap.review || null,
-    presetLocks: snap.presetLocks || 0,
+    review: cloudReview(snap.review, n),
+    presetLocks: Math.max(0, Math.floor(cloudNum(snap.presetLocks))),
     joinRequests: hostInfo?.joinRequests || [],
     myHistory: mine?.history || null,
     myFeedback: null,
@@ -416,12 +613,12 @@ export async function decodeCloudSnapshotForViewer(snap, viewerToken, pin = '') 
     storytellerView: isStoryteller ? grimoire?.view || null : null,
     updatedAt: snap.updatedAt,
     viewer: {
-      seat: mySeat, isHost, isStoryteller, nightNeed: mine?.nightNeed || 0, nightPrompt: myNightPrompt, wake: mine?.wake || null,
+      seat: mySeat, isHost, isStoryteller, nightNeed: mine?.nightNeed || 0, nightPrompt: myNightPrompt, wake: mineWake,
       joinPending: Boolean(myFp && mySeat === -1 && (snap.pendingFps || []).includes(myFp)),
-      nightPending: snap.nightPending || 0,
+      nightPending: grimoire?.view?.waiting?.length ?? (snap.nightPending || 0),
       receivedInfo: mine?.receivedInfo ?? null,
       watchOnly: Boolean(myFp && !isStoryteller && (snap.watchFps || []).includes(myFp)),
-      ...(mine?.x || {})
+      ...(mineX || {})
     }
   };
 }
@@ -577,17 +774,16 @@ export class MqttRoomBus {
             const msgStr = new TextDecoder().decode(u.slice(pos, pktEnd));
             try {
               const data = JSON.parse(msgStr);
-              const prevData = this.retainedCache.get(topic);
-              if (data && data.updatedAt && prevData && prevData.updatedAt && data.updatedAt < prevData.updatedAt) {
-                offset = pktEnd;
-                continue;
-              }
-              this.retainedCache.set(topic, data);
+              // 传输层不按 updatedAt 丢包：公共主题上谁都能发包，未经验签的时间戳不可信（伪造一帧极大的 updatedAt
+              // 就能让之后的真快照全被丢掉）。真伪与新旧由订阅者验签后判断。
+              // 本端自己以 retain 发布的主题，缓存只保留自己发的版本（重连后据此重发，不能换成别人发的包）。
               for (const [subFilter, set] of this.subs.entries()) {
                 if (
                   subFilter === topic ||
                   (subFilter.endsWith('/+') && topic.startsWith(subFilter.slice(0, -1)))
                 ) {
+                  // 退订后仍可能收到在途消息，不能让已回收的主题重新进入缓存。
+                  if (!this.retainedTopics.has(topic)) this.retainedCache.set(topic, data);
                   for (const fn of set) {
                     try { fn(data, topic); } catch {}
                   }
@@ -653,6 +849,17 @@ export class MqttRoomBus {
     };
   }
 
+  forgetTopic(topic) {
+    this.retainedTopics.delete(topic);
+    this.retainedCache.delete(topic);
+    if (this.subs.get(topic)?.size === 0) {
+      this.subs.delete(topic);
+      const id = (this.pktId++ & 0x7fff) || 1;
+      const body = [id >> 8, id & 255, ...mqttEncodeStr(topic)];
+      this.publishRaw(new Uint8Array([0xa2, ...mqttEncodeLen(body.length), ...body]));
+    }
+  }
+
   publish(topic, obj, retain = false) {
     const str = JSON.stringify(obj);
     if (retain) {
@@ -660,7 +867,8 @@ export class MqttRoomBus {
       this.retainedTopics.add(topic);
     }
     const pkt = mqttPubPacket(topic, str, retain);
-    if (!this.publishRaw(pkt)) {
+    // retain 主题重连时已按 retainedCache 重发最新帧，不能再从离线队列补发旧帧。
+    if (!this.publishRaw(pkt) && !retain) {
       this.outbox.push({ pkt });
       if (this.outbox.length > 50) this.outbox.shift();
     }

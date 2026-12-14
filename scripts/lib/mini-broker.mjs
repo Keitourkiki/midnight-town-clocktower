@@ -2,7 +2,7 @@
 import http from 'node:http';
 import crypto from 'node:crypto';
 
-/** 只支持本项目用到的子集：CONNECT / SUBSCRIBE / PUBLISH(QoS0, retain) / PINGREQ。 */
+/** 只支持本项目用到的子集：CONNECT / SUBSCRIBE / UNSUBSCRIBE / PUBLISH(QoS0, retain) / PINGREQ。 */
 export async function miniBroker() {
   const subs = new Map();
   const retained = new Map();
@@ -64,6 +64,10 @@ export async function miniBroker() {
           for (const [t, pkt] of retained) if (match(topic, t)) wsSend(conn, pkt);
         }
         wsSend(conn, Buffer.from([0x90, 2 + n, id >> 8, id & 255, ...new Array(n).fill(0)]));
+      } else if (type === 10) {
+        const topic = body.subarray(4, 4 + body.readUInt16BE(2)).toString();
+        subs.get(topic)?.delete(conn);
+        wsSend(conn, Buffer.from([0xb0, 2, body[0], body[1]]));
       } else if (type === 3) {
         const tl = body.readUInt16BE(0);
         const topic = body.subarray(2, 2 + tl).toString();
@@ -115,6 +119,13 @@ export async function miniBroker() {
   await new Promise(r => server.listen(0, '127.0.0.1', r));
   return {
     url: `ws://127.0.0.1:${server.address().port}/mqtt`,
+    hasSubscription: topic => Boolean(subs.get(topic)?.size),
+    hasRetained: topic => retained.has(topic),
+    restart() {
+      for (const c of conns) c.sock.destroy();
+      subs.clear();
+      retained.clear();
+    },
     close: () => {
       for (const c of conns) c.sock.destroy();
       return new Promise(r => server.close(r));

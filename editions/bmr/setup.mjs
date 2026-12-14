@@ -3,6 +3,7 @@ import { softPick } from '../../ai/choice.mjs';
 import { pick, setupRand, shuffle } from '../../core/random.mjs';
 import { addReminder, clearReminders } from '../../rules/reminders.mjs';
 import { getBaseSetup } from '../../rules/setup-counts.mjs';
+import { addLog } from '../../rules/log.mjs';
 import { BMR_GROUPS, BMR_ROLES } from './roles.mjs';
 
 export function bmrCounts(n, demon, delta = 0) {
@@ -47,7 +48,18 @@ export function bmrValidateSetup(room, draft) {
   const available = [...BMR_GROUPS.townsfolk, ...BMR_GROUPS.outsider].filter(r => !roles.includes(r));
   const preferred = Array.isArray(draft.bluffKeys) ? draft.bluffKeys.filter(r => available.includes(r)) : [];
   const bluffKeys = [...new Set([...preferred, ...shuffle(available, setupRand)])].slice(0, 3);
-  return { roles, bluffKeys, grandchild, lunaticDemon, drunkAs: null, redHerring: null };
+  const plan = { roles, bluffKeys, grandchild, lunaticDemon, drunkAs: null, redHerring: null };
+  if (lunaticDemon && n >= 7) {
+    const choose = (pool, preferred, count) => {
+      const valid = Array.isArray(preferred) ? preferred.filter(v => pool.includes(v)) : [];
+      return [...new Set([...valid, ...shuffle(pool, setupRand)])].slice(0, count);
+    };
+    const seats = roles.flatMap((r, i) => r === 'lunatic' ? [] : [i]);
+    const count = roles.filter(r => BMR_GROUPS.minion.includes(r)).length;
+    plan.lunaticMinions = choose(seats, draft.lunaticMinions, count);
+    plan.lunaticBluffs = choose([...BMR_GROUPS.townsfolk, ...BMR_GROUPS.outsider], draft.lunaticBluffs, 3);
+  }
+  return plan;
 }
 
 export function bmrDescribeSetup({ roles, grandchild, lunaticDemon }) {
@@ -125,4 +137,18 @@ export function bmrOnSetup(room, plan) {
   const by = plan.roles.indexOf('grandmother');
   if (by >= 0 && plan.grandchild != null) addReminder(room, { key: 'grandchild', seat: plan.grandchild, by, source: 'grandmother', while: 'always' });
   room.bmrLunaticDemon = plan.roles.includes('lunatic') ? plan.lunaticDemon : null;
+}
+
+export function bmrAfterDeal(room, plan) {
+  const i = plan.roles.indexOf('lunatic');
+  if (i < 0) return;
+  const demon = plan.roles.findIndex(r => BMR_GROUPS.demon.includes(r));
+  addLog(room, `【恶魔首夜信息】${i + 1} 号「${room.seats[i].name}」是疯子。`, { seat: demon });
+  if (plan.roles.length < 7) {
+    addLog(room, `【弦月局规则】当前为 ${plan.roles.length} 人弦月局，恶魔与爪牙首夜互不认识，且恶魔不获得不在场伪装身份。`, { seat: i });
+    return;
+  }
+  const minions = plan.lunaticMinions.map(j => `${j + 1}号「${room.seats[j].name}」`).join('、');
+  const bluffs = plan.lunaticBluffs.map(r => BMR_ROLES[r][0]).join('、');
+  addLog(room, `【恶魔首夜信息】你的爪牙同伴是：${minions || '无'}。本局不在场的三个善良身份伪装：${bluffs}。`, { seat: i });
 }

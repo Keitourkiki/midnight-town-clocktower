@@ -3,7 +3,7 @@
 <html lang="zh-CN">
 <head>
   <meta charset="utf-8">
-  <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'sha256-t4cPDywcsU4/08CwPGAtTi+ErXTNhbEoXbokfCIgDxY='; style-src 'self' 'unsafe-inline'; img-src 'self' data:; connect-src 'self' http://localhost:3000 http://127.0.0.1:* ws://127.0.0.1:* wss://broker-cn.emqx.io:8084 wss://broker.emqx.io:8084; base-uri 'none'">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'sha256-TKEGYU7+zj+LdckItskg+P1cfTrs4OggHp/YzpPifL8='; style-src 'self' 'unsafe-inline'; img-src 'self' data:; connect-src 'self' http://localhost:3000 http://127.0.0.1:* ws://127.0.0.1:* wss://broker-cn.emqx.io:8084 wss://broker.emqx.io:8084; base-uri 'none'">
   <meta name="viewport" content="width=device-width,initial-scale=1">
   <meta name="theme-color" content="#121316">
   <title>午夜镇 · 血染钟楼（多人联机版）</title>
@@ -3899,14 +3899,14 @@ function validateSetupDraft(room, d) {
   return { roles, drunkAs, redHerring, bluffKeys };
 }
 
-function storytellerSetupState(room, { playerToken, op, roles, drunkAs, redHerring, bluffKeys, twin, grandchild, lunaticDemon }) {
+function storytellerSetupState(room, { playerToken, op, roles, drunkAs, redHerring, bluffKeys, twin, grandchild, lunaticDemon, lunaticMinions, lunaticBluffs }) {
   requireStoryteller(room, playerToken);
   if (room.phase !== 'setup' || !room.setupDraft) throw new Error('当前不在发身份阶段');
   if (op === 'regen') {
     const plan = planFor(room, room.allowPresets ? resolvePreset(room.code, room.seats.length) : {});
     room.setupDraft = { ...plan, edited: false, ai: { roles: [...plan.roles], pGood: plan.pGood } };
   } else if (op === 'update') {
-    const draft = validateSetupDraft(room, { roles, drunkAs, redHerring, bluffKeys, twin, grandchild, lunaticDemon });
+    const draft = validateSetupDraft(room, { roles, drunkAs, redHerring, bluffKeys, twin, grandchild, lunaticDemon, lunaticMinions, lunaticBluffs });
     const ed = editionOf(room);
     const desc = ed.describeSetup ? ed.describeSetup(draft) : describeSetup({ ...draft, seatInfo: seatInfoOf(room) });
     if (!ed.describeSetup && !isStandardSetup(draft.roles)) {
@@ -3970,7 +3970,7 @@ function applySetupPlan(room, plan, by) {
     addLog(room, `你的秘密身份是【${r.name}】（${align === 'evil' ? '邪恶阵营' : '善良阵营'} · ${r.teamName}）。能力：${r.ability}`, { seat: i, cue: `reveal:${r.key}` });
   });
   announceEvilTeam(room);
-  editionOf(room).afterDeal?.(room);
+  editionOf(room).afterDeal?.(room, plan);
   setupNight(room);
 }
 
@@ -5766,7 +5766,74 @@ function bmrResolveExecution(room, seat) {
   return { died: outcome === 'death', feigned: outcome === 'feign' };
 }
 
+// ── editions/bmr/meta.mjs ──
+
+const bmrCharacterChoice = () => ({ count: 1, pool: Object.keys(BMR_ROLES) });
+const bmrUnused = (room, i, key) => !room.seats[i].bmrOncePer?.[key];
+
+function bmrDemonChoice(room, i, demon) {
+  if (demon === 'pukka') return { players: 1 };
+  if (room.day === 1) return null;
+  if (demon === 'shabaloth') return { players: 2 };
+  if (demon === 'zombuul') return bmrDiedToday(room) ? null : { players: 1 };
+  if (demon === 'po') return bmrPoChargeOf(room, i) === 3 ? { players: 3 } : { players: 1, optional: true };
+  return null;
+}
+
+// 依据设计文档第 5 节。旅店老板先于侍臣，教授先于造谣者。
+const BMR_NIGHT = {
+  lunatic: { order: [8, 20], choice: (room, i) => bmrDemonChoice(room, i, room.bmrLunaticDemon) },
+  sailor: { order: [11, 4], choice: () => ({ players: 1, aliveOnly: true }) },
+  innkeeper: { order: [0, 8], choice: room => room.day > 1 ? { players: 2 } : null },
+  courtier: { order: [19, 9], choice: (room, i) => bmrUnused(room, i, 'courtier')
+    ? { players: 0, characters: bmrCharacterChoice(), optional: true, once: true } : null },
+  godfather: { order: [21, 37], choice: room => room.day > 1 && bmrDiedToday(room, s => BMR_GROUPS.outsider.includes(s.role))
+    ? { players: 1 } : null },
+  devilsadvocate: { order: [22, 13], choice: (room, i) => ({
+    players: 1, aliveOnly: true, excludeLast: true, exclude: [room.seats[i].lastDevilsAdvocate].filter(Number.isInteger)
+  }) },
+  pukka: { order: [28, 26], choice: (room, i) => bmrDemonChoice(room, i, 'pukka') },
+  grandmother: { order: [40, 51] },
+  chambermaid: { order: [51, 70], choice: () => ({ players: 2, notSelf: true, aliveOnly: true }) },
+  gambler: { order: [0, 10], choice: room => room.day > 1 ? { players: 1, characters: bmrCharacterChoice() } : null },
+  exorcist: { order: [0, 21], choice: (room, i) => room.day > 1
+    ? { players: 1, excludeLast: true, exclude: [room.seats[i].lastExorcist].filter(Number.isInteger) } : null },
+  zombuul: { order: [0, 25], choice: (room, i) => bmrDemonChoice(room, i, 'zombuul') },
+  shabaloth: { order: [0, 27], choice: (room, i) => bmrDemonChoice(room, i, 'shabaloth') },
+  po: { order: [0, 28], choice: (room, i) => bmrDemonChoice(room, i, 'po') },
+  assassin: { order: [0, 36], choice: (room, i) => room.day > 1 && bmrUnused(room, i, 'assassin')
+    ? { players: 1, optional: true, once: true } : null },
+  professor: { order: [0, 38], choice: (room, i) => room.day > 1 && bmrUnused(room, i, 'professor') && room.seats.some(s => !s.alive)
+    ? { players: 1, deadOnly: true, optional: true, once: true } : null },
+  gossip: { order: [0, 43] },
+  moonchild: { order: [0, 50] }
+};
+
+function bmrBotTargets(room, i, role, choice) {
+  if (choice.optional && miscRand() < 0.5) return [];
+  const candidates = room.seats.map((_, j) => j).filter(j =>
+    !(choice.notSelf && i === j) && !choice.exclude?.includes(j)
+    && (!choice.aliveOnly || bmrApparentAlive(room, j)) && (!choice.deadOnly || !room.seats[j].alive));
+  return {
+    targets: shuffle(candidates, miscRand).slice(0, choice.players),
+    characters: choice.characters ? shuffle(choice.characters.pool, miscRand).slice(0, choice.characters.count) : []
+  };
+}
+
 // ── editions/bmr/act.mjs ──
+
+function bmrLunaticStep(room, i) {
+  const role = room.bmrLunaticDemon;
+  const choice = bmrDemonChoice(room, i, role);
+  if (!choice) return;
+  const targets = room.seats[i].nightTargets;
+  if (targets.length !== choice.players && !(choice.optional && !targets.length)) return;
+  if (role === 'po') bmrRecordPoChoice(room, i, targets);
+  room.ledger.push({ t: 'bmr_lunatic', day: room.day, seat: i, targets: [...targets] });
+  const demon = room.seats.findIndex(s => roleTeam(s.role) === 'demon');
+  const action = targets.length ? '选择了' + targets.map(t => `${t + 1} 号`).join('、') : '没有选择玩家';
+  if (demon >= 0) nightPrivate(room, `【疯子】${i + 1} 号今晚${action}。`, demon, 'lunatic');
+}
 
 function bmrGodfatherInfo(room, i) {
   const pool = BMR_GROUPS.outsider;
@@ -6190,60 +6257,6 @@ function bmrChambermaidStep(room, i) {
   })));
 }
 
-// ── editions/bmr/meta.mjs ──
-
-const bmrCharacterChoice = () => ({ count: 1, pool: Object.keys(BMR_ROLES) });
-const bmrUnused = (room, i, key) => !room.seats[i].bmrOncePer?.[key];
-
-function bmrDemonChoice(room, i, demon) {
-  if (demon === 'pukka') return { players: 1 };
-  if (room.day === 1) return null;
-  if (demon === 'shabaloth') return { players: 2 };
-  if (demon === 'zombuul') return bmrDiedToday(room) ? null : { players: 1 };
-  if (demon === 'po') return bmrPoChargeOf(room, i) === 3 ? { players: 3 } : { players: 1, optional: true };
-  return null;
-}
-
-// 依据设计文档第 5 节。旅店老板先于侍臣，教授先于造谣者。
-const BMR_NIGHT = {
-  lunatic: { order: [8, 20], choice: (room, i) => bmrDemonChoice(room, i, room.bmrLunaticDemon) },
-  sailor: { order: [11, 4], choice: () => ({ players: 1, aliveOnly: true }) },
-  innkeeper: { order: [0, 8], choice: room => room.day > 1 ? { players: 2 } : null },
-  courtier: { order: [19, 9], choice: (room, i) => bmrUnused(room, i, 'courtier')
-    ? { players: 0, characters: bmrCharacterChoice(), optional: true, once: true } : null },
-  godfather: { order: [21, 37], choice: room => room.day > 1 && bmrDiedToday(room, s => BMR_GROUPS.outsider.includes(s.role))
-    ? { players: 1 } : null },
-  devilsadvocate: { order: [22, 13], choice: (room, i) => ({
-    players: 1, aliveOnly: true, excludeLast: true, exclude: [room.seats[i].lastDevilsAdvocate].filter(Number.isInteger)
-  }) },
-  pukka: { order: [28, 26], choice: (room, i) => bmrDemonChoice(room, i, 'pukka') },
-  grandmother: { order: [40, 51] },
-  chambermaid: { order: [51, 70], choice: () => ({ players: 2, notSelf: true, aliveOnly: true }) },
-  gambler: { order: [0, 10], choice: room => room.day > 1 ? { players: 1, characters: bmrCharacterChoice() } : null },
-  exorcist: { order: [0, 21], choice: (room, i) => room.day > 1
-    ? { players: 1, excludeLast: true, exclude: [room.seats[i].lastExorcist].filter(Number.isInteger) } : null },
-  zombuul: { order: [0, 25], choice: (room, i) => bmrDemonChoice(room, i, 'zombuul') },
-  shabaloth: { order: [0, 27], choice: (room, i) => bmrDemonChoice(room, i, 'shabaloth') },
-  po: { order: [0, 28], choice: (room, i) => bmrDemonChoice(room, i, 'po') },
-  assassin: { order: [0, 36], choice: (room, i) => room.day > 1 && bmrUnused(room, i, 'assassin')
-    ? { players: 1, optional: true, once: true } : null },
-  professor: { order: [0, 38], choice: (room, i) => room.day > 1 && bmrUnused(room, i, 'professor') && room.seats.some(s => !s.alive)
-    ? { players: 1, deadOnly: true, optional: true, once: true } : null },
-  gossip: { order: [0, 43] },
-  moonchild: { order: [0, 50] }
-};
-
-function bmrBotTargets(room, i, role, choice) {
-  if (choice.optional && miscRand() < 0.5) return [];
-  const candidates = room.seats.map((_, j) => j).filter(j =>
-    !(choice.notSelf && i === j) && !choice.exclude?.includes(j)
-    && (!choice.aliveOnly || bmrApparentAlive(room, j)) && (!choice.deadOnly || !room.seats[j].alive));
-  return {
-    targets: shuffle(candidates, miscRand).slice(0, choice.players),
-    characters: choice.characters ? shuffle(choice.characters.pool, miscRand).slice(0, choice.characters.count) : []
-  };
-}
-
 // ── editions/bmr/setup.mjs ──
 // 黯月初升的恶魔不改变配比。只有教父改变外来者数，镇民反向调整。
 
@@ -6289,7 +6302,18 @@ function bmrValidateSetup(room, draft) {
   const available = [...BMR_GROUPS.townsfolk, ...BMR_GROUPS.outsider].filter(r => !roles.includes(r));
   const preferred = Array.isArray(draft.bluffKeys) ? draft.bluffKeys.filter(r => available.includes(r)) : [];
   const bluffKeys = [...new Set([...preferred, ...shuffle(available, setupRand)])].slice(0, 3);
-  return { roles, bluffKeys, grandchild, lunaticDemon, drunkAs: null, redHerring: null };
+  const plan = { roles, bluffKeys, grandchild, lunaticDemon, drunkAs: null, redHerring: null };
+  if (lunaticDemon && n >= 7) {
+    const choose = (pool, preferred, count) => {
+      const valid = Array.isArray(preferred) ? preferred.filter(v => pool.includes(v)) : [];
+      return [...new Set([...valid, ...shuffle(pool, setupRand)])].slice(0, count);
+    };
+    const seats = roles.flatMap((r, i) => r === 'lunatic' ? [] : [i]);
+    const count = roles.filter(r => BMR_GROUPS.minion.includes(r)).length;
+    plan.lunaticMinions = choose(seats, draft.lunaticMinions, count);
+    plan.lunaticBluffs = choose([...BMR_GROUPS.townsfolk, ...BMR_GROUPS.outsider], draft.lunaticBluffs, 3);
+  }
+  return plan;
 }
 
 function bmrDescribeSetup({ roles, grandchild, lunaticDemon }) {
@@ -6369,6 +6393,41 @@ function bmrOnSetup(room, plan) {
   room.bmrLunaticDemon = plan.roles.includes('lunatic') ? plan.lunaticDemon : null;
 }
 
+function bmrAfterDeal(room, plan) {
+  const i = plan.roles.indexOf('lunatic');
+  if (i < 0) return;
+  const demon = plan.roles.findIndex(r => BMR_GROUPS.demon.includes(r));
+  addLog(room, `【恶魔首夜信息】${i + 1} 号「${room.seats[i].name}」是疯子。`, { seat: demon });
+  if (plan.roles.length < 7) {
+    addLog(room, `【弦月局规则】当前为 ${plan.roles.length} 人弦月局，恶魔与爪牙首夜互不认识，且恶魔不获得不在场伪装身份。`, { seat: i });
+    return;
+  }
+  const minions = plan.lunaticMinions.map(j => `${j + 1}号「${room.seats[j].name}」`).join('、');
+  const bluffs = plan.lunaticBluffs.map(r => BMR_ROLES[r][0]).join('、');
+  addLog(room, `【恶魔首夜信息】你的爪牙同伴是：${minions || '无'}。本局不在场的三个善良身份伪装：${bluffs}。`, { seat: i });
+}
+
+// ── editions/bmr/view.mjs ──
+
+function bmrSelfIdentity(room, i) {
+  if (room.seats[i]?.role === 'lunatic' && room.bmrLunaticDemon) {
+    return { role: room.bmrLunaticDemon, align: 'evil' };
+  }
+}
+
+function bmrViewerExtras(room, i) {
+  if (room.phase === 'end') return;
+  const self = bmrSelfIdentity(room, i);
+  if (!self) return;
+  const s = room.seats[i];
+  if (room.phase === 'night' && !room.night && s.alive && !s.nightDone) {
+    const choice = bmrDemonChoice(room, i, self.role);
+    const action = choice ? `请选择 ${choice.players} 名玩家${choice.optional ? '，也可不选' : ''}。` : '今夜无需手动选人，请确认闭眼。';
+    self.nightPrompt = `【${roleName(self.role)}】${action}`;
+  }
+  return self;
+}
+
 // ── editions/bmr/edition.mjs ──
 
 // 需求 8.6 按实际选择计数。此处已通过夜序和驱魔筛选，尚未判断能力是否因醉毒失效。
@@ -6401,6 +6460,9 @@ function bmrEdition() {
     describeSetup: bmrDescribeSetup,
     isStandardSetup: bmrIsStandard,
     onSetup: bmrOnSetup,
+    afterDeal: bmrAfterDeal,
+    selfIdentity: bmrSelfIdentity,
+    viewerExtras: bmrViewerExtras,
     onRevive: bmrOnRevive,
     onDawn(room) { bmrOnDawn(room); bmrMoonchildDawn(room); },
     onDeath: bmrMoonchildDeath,
@@ -6424,6 +6486,7 @@ function bmrEdition() {
       sailor: bmrSailorStep, innkeeper: bmrInnkeeperStep, gambler: bmrGamblerStep,
       courtier: bmrCourtierStep, professor: bmrProfessorStep,
       moonchild: bmrMoonchildStep,
+      lunatic: bmrLunaticStep,
       godfather: bmrGodfatherStep, devilsadvocate: bmrDevilsAdvocateStep, assassin: bmrAssassinStep,
       exorcist: bmrExorcistStep, zombuul: bmrZombuulStep, pukka: bmrPukkaStep,
       shabaloth: bmrShabalothStep, po: bmrPoStep

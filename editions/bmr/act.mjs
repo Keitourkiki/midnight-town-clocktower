@@ -8,6 +8,20 @@ import { isHealthy } from '../../rules/status.mjs';
 import { bmrApparentAlive, bmrDiedToday, bmrLivingNeighbors, bmrPoChargeOf, bmrRecordPoChoice, bmrRevive } from './common.mjs';
 import { bmrDeathOutcome } from './death.mjs';
 import { bmrOnTargetedTonight } from './hooks.mjs';
+import { bmrDemonChoice } from './meta.mjs';
+
+export function bmrLunaticStep(room, i) {
+  const role = room.bmrLunaticDemon;
+  const choice = bmrDemonChoice(room, i, role);
+  if (!choice) return;
+  const targets = room.seats[i].nightTargets;
+  if (targets.length !== choice.players && !(choice.optional && !targets.length)) return;
+  if (role === 'po') bmrRecordPoChoice(room, i, targets);
+  room.ledger.push({ t: 'bmr_lunatic', day: room.day, seat: i, targets: [...targets] });
+  const demon = room.seats.findIndex(s => roleTeam(s.role) === 'demon');
+  const action = targets.length ? '选择了' + targets.map(t => `${t + 1} 号`).join('、') : '没有选择玩家';
+  if (demon >= 0) nightPrivate(room, `【疯子】${i + 1} 号今晚${action}。`, demon, 'lunatic');
+}
 
 export function bmrGodfatherInfo(room, i) {
   const pool = BMR_GROUPS.outsider;

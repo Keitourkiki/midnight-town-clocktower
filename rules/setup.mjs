@@ -116,14 +116,14 @@ function validateSetupDraft(room, d) {
   return { roles, drunkAs, redHerring, bluffKeys };
 }
 
-export function storytellerSetupState(room, { playerToken, op, roles, drunkAs, redHerring, bluffKeys, twin, grandchild, lunaticDemon }) {
+export function storytellerSetupState(room, { playerToken, op, roles, drunkAs, redHerring, bluffKeys, twin, grandchild, lunaticDemon, lunaticMinions, lunaticBluffs }) {
   requireStoryteller(room, playerToken);
   if (room.phase !== 'setup' || !room.setupDraft) throw new Error('当前不在发身份阶段');
   if (op === 'regen') {
     const plan = planFor(room, room.allowPresets ? resolvePreset(room.code, room.seats.length) : {});
     room.setupDraft = { ...plan, edited: false, ai: { roles: [...plan.roles], pGood: plan.pGood } };
   } else if (op === 'update') {
-    const draft = validateSetupDraft(room, { roles, drunkAs, redHerring, bluffKeys, twin, grandchild, lunaticDemon });
+    const draft = validateSetupDraft(room, { roles, drunkAs, redHerring, bluffKeys, twin, grandchild, lunaticDemon, lunaticMinions, lunaticBluffs });
     const ed = editionOf(room);
     const desc = ed.describeSetup ? ed.describeSetup(draft) : describeSetup({ ...draft, seatInfo: seatInfoOf(room) });
     if (!ed.describeSetup && !isStandardSetup(draft.roles)) {
@@ -187,7 +187,7 @@ export function applySetupPlan(room, plan, by) {
     addLog(room, `你的秘密身份是【${r.name}】（${align === 'evil' ? '邪恶阵营' : '善良阵营'} · ${r.teamName}）。能力：${r.ability}`, { seat: i, cue: `reveal:${r.key}` });
   });
   announceEvilTeam(room);
-  editionOf(room).afterDeal?.(room);
+  editionOf(room).afterDeal?.(room, plan);
   setupNight(room);
 }
 

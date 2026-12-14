@@ -5,7 +5,7 @@ import { BMR_GROUPS, BMR_ROLES } from './roles.mjs';
 const bmrCharacterChoice = () => ({ count: 1, pool: Object.keys(BMR_ROLES) });
 const bmrUnused = (room, i, key) => !room.seats[i].bmrOncePer?.[key];
 
-function bmrDemonChoice(room, i, demon) {
+export function bmrDemonChoice(room, i, demon) {
   if (demon === 'pukka') return { players: 1 };
   if (room.day === 1) return null;
   if (demon === 'shabaloth') return { players: 2 };

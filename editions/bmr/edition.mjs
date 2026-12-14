@@ -2,7 +2,7 @@ import { BMR_GROUPS, BMR_ROLES } from './roles.mjs';
 import { BMR_GUIDE } from './guide.mjs';
 import {
   bmrApplyDecision, bmrAssassinStep, bmrDevilsAdvocateStep, bmrExorcistStep, bmrGodfatherStep,
-  bmrPoStep, bmrPukkaActive, bmrPukkaStep,
+  bmrLunaticStep, bmrPoStep, bmrPukkaActive, bmrPukkaStep,
   bmrShabalothStep, bmrZombuulStep
 } from './act.mjs';
 import { bmrApparentAlive } from './common.mjs';
@@ -20,7 +20,8 @@ import {
   bmrSettleMastermindDay, bmrOnTargetedTonight
 } from './hooks.mjs';
 import { BMR_NIGHT, bmrBotTargets } from './meta.mjs';
-import { bmrDescribeSetup, bmrIsStandard, bmrOnSetup, bmrPlanSetup, bmrValidateSetup } from './setup.mjs';
+import { bmrAfterDeal, bmrDescribeSetup, bmrIsStandard, bmrOnSetup, bmrPlanSetup, bmrValidateSetup } from './setup.mjs';
+import { bmrSelfIdentity, bmrViewerExtras } from './view.mjs';
 
 // 需求 8.6 按实际选择计数。此处已通过夜序和驱魔筛选，尚未判断能力是否因醉毒失效。
 function bmrNightSteps(steps) {
@@ -52,6 +53,9 @@ export function bmrEdition() {
     describeSetup: bmrDescribeSetup,
     isStandardSetup: bmrIsStandard,
     onSetup: bmrOnSetup,
+    afterDeal: bmrAfterDeal,
+    selfIdentity: bmrSelfIdentity,
+    viewerExtras: bmrViewerExtras,
     onRevive: bmrOnRevive,
     onDawn(room) { bmrOnDawn(room); bmrMoonchildDawn(room); },
     onDeath: bmrMoonchildDeath,
@@ -75,6 +79,7 @@ export function bmrEdition() {
       sailor: bmrSailorStep, innkeeper: bmrInnkeeperStep, gambler: bmrGamblerStep,
       courtier: bmrCourtierStep, professor: bmrProfessorStep,
       moonchild: bmrMoonchildStep,
+      lunatic: bmrLunaticStep,
       godfather: bmrGodfatherStep, devilsadvocate: bmrDevilsAdvocateStep, assassin: bmrAssassinStep,
       exorcist: bmrExorcistStep, zombuul: bmrZombuulStep, pukka: bmrPukkaStep,
       shabaloth: bmrShabalothStep, po: bmrPoStep

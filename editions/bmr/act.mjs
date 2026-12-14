@@ -42,10 +42,13 @@ export function bmrGodfatherInfo(room, i) {
 }
 
 export function bmrGodfatherStep(room, i) {
-  if (room.day === 1 || room.night?.revived?.includes(i)) return bmrGodfatherInfo(room, i);
+  if (room.day === 1) return bmrGodfatherInfo(room, i);
+  const info = room.night?.revived?.includes(i) ? bmrGodfatherInfo(room, i) : undefined;
   const [target] = room.seats[i].nightTargets;
-  if (target == null || !bmrDiedToday(room, s => roleTeam(s.role) === 'outsider') || !isHealthy(room, i)) return;
-  bmrResolveDeath(room, target, { by: i });
+  if (target != null && bmrDiedToday(room, s => roleTeam(s.role) === 'outsider') && isHealthy(room, i)) {
+    bmrResolveDeath(room, target, { by: i });
+  }
+  return info;
 }
 
 export function bmrDevilsAdvocateStep(room, i) {

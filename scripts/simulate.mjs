@@ -13,7 +13,7 @@ import { publicDemonBelief, analyzeRoom, setupScale } from '../storyteller.mjs';
 import { roleAlign, roleTeam, pick, shuffle, setRandomSource, setRandomStreams, seededRandom, cryptoRand } from '../core.mjs';
 import { beliefFromLedger } from '../ai/evaluate.mjs';
 import { sourceParams } from '../ai/evidence.mjs';
-import { apparentAlive } from '../rules/seats.mjs';
+import { alignOf, apparentAlive } from '../rules/seats.mjs';
 
 // ── 模拟玩家档 ──
 // v1（简单档）：所有善良玩家都按 AI 说书人的"公开信念"行动，等于假设信息都按 AI 设想的比例分享了。
@@ -231,6 +231,21 @@ function playDay(room) {
     const nominators = alive.filter(x => x !== target && roleAlign(room.seats[x].role) === 'good');
     nominator = apick(nominators.length ? nominators : alive.filter(x => x !== target));
   }
+  // 避免占位 AI 每天重复处决同一个受保护的人。只读取公开的处决结果。
+  if (room.edition === 'bmr') {
+    const survived = new Map();
+    for (const e of room.ledger) {
+      if (e.t === 'execution' && e.died === false) survived.set(e.seat, (survived.get(e.seat) || 0) + 1);
+    }
+    if (survived.has(target) && apparentAlive(room, target)) {
+      target = ranked.filter(i => i !== nominator).sort((a, b) => (survived.get(a) || 0) - (survived.get(b) || 0))[0];
+    }
+  }
+  // 黯月初升可能只剩恶魔与邪恶同伴。此时处决同伴能推进到两人胜利。
+  if (room.edition === 'bmr' && alive.every(i => alignOf(room, i) === 'evil')) {
+    target = ranked.find(i => roleTeam(room.seats[i].role) !== 'demon');
+    nominator = alive.find(i => i !== target && apparentAlive(room, i));
+  }
   if (nominator == null) return;
   try {
     applyAction(room, 'nominate', { targetSeat: target }, tok(nominator));
@@ -260,7 +275,8 @@ function playDay(room) {
 }
 
 function castVotes(room, target, confident, A) {
-  const targetGood = roleAlign(room.seats[target].role) === 'good';
+  const allEvil = room.edition === 'bmr' && room.seats.every((s, i) => !s.alive || alignOf(room, i) === 'evil');
+  const targetGood = roleAlign(room.seats[target].role) === 'good' || (allEvil && roleTeam(room.seats[target].role) !== 'demon');
   // 梦殒春宵：恶魔已经不在了、只是镜像双子挡着善良获胜时，善良玩家每次都赞成（总要处决掉一名双子）。
   // 打到第 10 天还没结束（恶魔一直醉/毒、杀不了人）时同样每次都赞成，免得模拟陷入僵局。
   const noDemon = !room.seats.some(s => s.alive && roleTeam(s.role) === 'demon') || (room.edition && room.edition !== 'tb' && room.day >= 10);

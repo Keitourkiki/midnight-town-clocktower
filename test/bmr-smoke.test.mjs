@@ -2,7 +2,8 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { editionById } from '../rules/registry.mjs';
 import { winAlignOf } from '../rules/win.mjs';
-import { shuffle, setupRand } from '../core/random.mjs';
+import { shuffle, setupRand, seededRandom } from '../core/random.mjs';
+import { bmrSampleBag } from '../editions/bmr/setup.mjs';
 import { playGame, seedGame, unseedGame } from '../scripts/simulate.mjs';
 
 // 仅在隔离的测试进程中开放剧本和固定角色袋。每个种子分别恢复随机流与剧本定义。
@@ -71,4 +72,24 @@ test('检查点 14：四恶魔与四爪牙的 16 组固定配板都能终局，�
   }
   t.diagnostic(`${games} 局全部终局，主谋触发 ${extensions} 局`);
   assert.deepEqual(extended, new Set(ed.groups.demon));
+});
+
+test('检查点 23：五档人数轮换全部 25 个角色，AI 和真人说书人自对局均正常结束', t => {
+  const ed = editionById('bmr');
+  const seen = new Set();
+  for (const n of [5, 7, 10, 13, 15]) {
+    const roles = new Set();
+    for (let g = 0; g < 80; g++) {
+      const seed = `check23-${n}-${g}`;
+      const bag = bmrSampleBag(n, seededRandom(seed + '-bag'), ed.groups.demon[g % 4]);
+      assert.ok(ed.isStandardSetup(bag), seed);
+      const room = simulateBmr(seed, bag, g % 2 === 1);
+      for (const r of room.setupRoles) { seen.add(r); roles.add(r); }
+      assert.ok(!room.night && !room.stPending, seed);
+      assert.ok(room.ledger.some(e => e.t === 'phase'), seed);
+    }
+    t.diagnostic(`${n} 人 80 局全部终局，覆盖 ${roles.size} 个角色`);
+  }
+  assert.equal(seen.size, 25);
+  assert.deepEqual(seen, new Set(Object.keys(ed.roles)));
 });

@@ -5,6 +5,7 @@ import { alignOf } from '../../rules/seats.mjs';
 import { isHealthy } from '../../rules/status.mjs';
 import { addReminder } from '../../rules/reminders.mjs';
 import { bmrDeathAttempt } from './act.mjs';
+import { BMR_NIGHT } from './meta.mjs';
 
 export function bmrOnTargetedTonight(room, by, target) {
   const goon = room.seats[target];
@@ -17,14 +18,20 @@ export function bmrOnTargetedTonight(room, by, target) {
   return true;
 }
 
-export function bmrOnRevive(room, seat) {
+export function bmrOnRevive(room, seat, by) {
   if (!room.night) return;
   (room.night.revived ??= []).push(seat);
+  // 真人裁定或单独唤醒后会从夜序开头续跑，不能补做已经过去的步骤。
+  const role = room.seats[seat].role;
+  const order = BMR_NIGHT[role]?.order[1];
+  const current = BMR_NIGHT[room.seats[by]?.role]?.order[1];
+  const key = role + ':' + seat;
+  if (order && order < current && room.night.done && !room.night.done.includes(key)) room.night.done.push(key);
 }
 
 // 只有复活发生在本人步骤之前，才会走到这里。复用引擎的单独唤醒与超时处理。
 export function bmrRevivedChoice(room, i, role) {
-  if (!room.night?.revived?.includes(i) || role === 'godfather') return;
+  if (!room.night?.revived?.includes(i)) return;
   const choice = nightChoiceFor(room, i);
   if (!choice?.players) return;
   const targets = wakeChoiceOf(room, i, role);

@@ -43,6 +43,6 @@ export function bmrRevive(room, seat, by) {
   });
   clearReminders(room, r => r.key === 'used' && r.seat === seat);
   room.ledger.push({ t: 'bmr_revive', day: room.day, seat, by });
-  editionOf(room).onRevive?.(room, seat);
+  editionOf(room).onRevive?.(room, seat, by);
   return true;
 }

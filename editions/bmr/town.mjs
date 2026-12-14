@@ -89,8 +89,9 @@ function bmrPrivateInfo(room, i, options) {
 export function bmrGrandmotherStep(room, i) {
   const child = reminders(room).find(r => r.key === 'grandchild' && r.by === i)?.seat;
   if (child == null) return;
+  let info;
   if (room.day === 1 || room.night?.revived?.includes(i)) {
-    return bmrPrivateInfo(room, i, room.seats.flatMap((s, j) => j === i ? [] : [{
+    info = bmrPrivateInfo(room, i, room.seats.flatMap((s, j) => j === i ? [] : [{
       key: 'child' + j, msg: `你的孙子是 ${j + 1} 号【${roleName(s.role)}】。`, truthful: j === child
     }]));
   }
@@ -98,6 +99,7 @@ export function bmrGrandmotherStep(room, i) {
     e.cause === 'night' && e.seat === child && e.by != null && roleTeam(room.seats[e.by].role) === 'demon')) {
     bmrResolveDeath(room, i, { by: i });
   }
+  return info;
 }
 
 export function bmrChambermaidStep(room, i) {

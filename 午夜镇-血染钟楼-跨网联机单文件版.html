@@ -3,7 +3,7 @@
 <html lang="zh-CN">
 <head>
   <meta charset="utf-8">
-  <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'sha256-TKEGYU7+zj+LdckItskg+P1cfTrs4OggHp/YzpPifL8='; style-src 'self' 'unsafe-inline'; img-src 'self' data:; connect-src 'self' http://localhost:3000 http://127.0.0.1:* ws://127.0.0.1:* wss://broker-cn.emqx.io:8084 wss://broker.emqx.io:8084; base-uri 'none'">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'sha256-EuK322JxZdDj3TCfgE89Z+ioto8aAYHGU55KFLQZYko='; style-src 'self' 'unsafe-inline'; img-src 'self' data:; connect-src 'self' http://localhost:3000 http://127.0.0.1:* ws://127.0.0.1:* wss://broker-cn.emqx.io:8084 wss://broker.emqx.io:8084; base-uri 'none'">
   <meta name="viewport" content="width=device-width,initial-scale=1">
   <meta name="theme-color" content="#121316">
   <title>午夜镇 · 血染钟楼（多人联机版）</title>
@@ -5675,7 +5675,7 @@ function bmrRevive(room, seat, by) {
   });
   clearReminders(room, r => r.key === 'used' && r.seat === seat);
   room.ledger.push({ t: 'bmr_revive', day: room.day, seat, by });
-  editionOf(room).onRevive?.(room, seat);
+  editionOf(room).onRevive?.(room, seat, by);
   return true;
 }
 
@@ -5691,79 +5691,6 @@ function bmrDeathOutcome(state, { assassin = false } = {}) {
     if (!assassin && state.foolHealthyUnused) return { outcome: 'saved', consumedFoolAbility: true };
   }
   return { outcome: 'death', consumedFoolAbility: false };
-}
-
-// ── editions/bmr/hooks.mjs ──
-
-function bmrOnTargetedTonight(room, by, target) {
-  const goon = room.seats[target];
-  if (goon?.role !== 'goon' || !goon.alive || !isHealthy(room, target)) return false;
-  if (room.ledger.some(e => e.t === 'bmr_goon' && e.day === room.day && e.target === target)) return false;
-  goon.align = alignOf(room, by);
-  addReminder(room, { key: 'drunk', seat: by, by: target, source: 'goon', while: 'goon',
-    expireAtDusk: room.day, until: 'night' });
-  room.ledger.push({ t: 'bmr_goon', day: room.day, by, target, align: goon.align });
-  return true;
-}
-
-function bmrOnRevive(room, seat) {
-  if (!room.night) return;
-  (room.night.revived ??= []).push(seat);
-}
-
-// 只有复活发生在本人步骤之前，才会走到这里。复用引擎的单独唤醒与超时处理。
-function bmrRevivedChoice(room, i, role) {
-  if (!room.night?.revived?.includes(i) || role === 'godfather') return;
-  const choice = nightChoiceFor(room, i);
-  if (!choice?.players) return;
-  const targets = wakeChoiceOf(room, i, role);
-  if (targets) {
-    room.seats[i].nightTargets = targets;
-    return;
-  }
-  return {
-    kind: 'wake', seat: i, role, count: choice.players, optional: choice.optional,
-    notSelf: choice.notSelf, aliveOnly: choice.aliveOnly, selfOk: !choice.notSelf,
-    exclude: room.seats.flatMap((s, j) => (choice.deadOnly && s.alive) || (choice.aliveOnly && s.feigned) ? [j] : [])
-  };
-}
-
-function bmrOnDawn(room) {
-  const revived = room.ledger.filter(e => e.t === 'bmr_revive' && e.day === room.day && room.seats[e.seat].alive);
-  if (revived.length) {
-    const names = revived.map(e => `${e.seat + 1} 号「${room.seats[e.seat].name}」`);
-    addLog(room, `昨夜 ${names.join('、')} 复活了。`, { cue: 'revive' });
-  }
-}
-
-// checkWin 在最后一个恶魔真正死亡后调用。延长期内不复查主谋的生死或醉毒。
-function bmrOnDemonDown(room) {
-  if (room.bmrMastermind) return true;
-  const seat = room.lastExecutedSeat;
-  if (seat == null || room.seats[seat].alive || roleTeam(room.seats[seat].role) !== 'demon') return false;
-  if (!room.ledger.some(e => e.t === 'death' && e.day === room.day && e.seat === seat && e.cause === 'exec')) return false;
-  if (!room.seats.some((s, i) => s.role === 'mastermind' && s.alive && isHealthy(room, i))) return false;
-  room.bmrMastermind = { day: room.day, extraExecuted: false };
-  return true;
-}
-
-// endDay 已经把今天的处决写入 lastExecutedSeat。不能用死亡记录替代处决结果。
-function bmrSettleMastermindDay(room) {
-  const extension = room.bmrMastermind;
-  if (!extension || room.day !== extension.day + 1 || room.phase !== 'day' || room.winner) return;
-  const seat = room.lastExecutedSeat;
-  extension.extraExecuted = seat != null;
-  const loser = seat == null ? null : alignOf(room, seat);
-  const winner = loser === 'good' ? 'evil' : 'good';
-  room.winner = seat == null ? '善良阵营获胜（主谋的额外一天无人被处决）'
-    : `${winner === 'good' ? '善良' : '邪恶'}阵营获胜（主谋的额外一天，${seat + 1} 号被处决）`;
-  room.ledger.push({ t: 'bmr_mastermind_day', day: room.day, seat, loser, winner });
-}
-
-// 处决中的免死与假死在这里生效。真死交给 endDay 统一记账和通知死亡钩子。
-function bmrResolveExecution(room, seat) {
-  const { outcome } = bmrDeathAttempt(room, seat, { cause: 'exec' });
-  return { died: outcome === 'death', feigned: outcome === 'feign' };
 }
 
 // ── editions/bmr/meta.mjs ──
@@ -5820,6 +5747,85 @@ function bmrBotTargets(room, i, role, choice) {
   };
 }
 
+// ── editions/bmr/hooks.mjs ──
+
+function bmrOnTargetedTonight(room, by, target) {
+  const goon = room.seats[target];
+  if (goon?.role !== 'goon' || !goon.alive || !isHealthy(room, target)) return false;
+  if (room.ledger.some(e => e.t === 'bmr_goon' && e.day === room.day && e.target === target)) return false;
+  goon.align = alignOf(room, by);
+  addReminder(room, { key: 'drunk', seat: by, by: target, source: 'goon', while: 'goon',
+    expireAtDusk: room.day, until: 'night' });
+  room.ledger.push({ t: 'bmr_goon', day: room.day, by, target, align: goon.align });
+  return true;
+}
+
+function bmrOnRevive(room, seat, by) {
+  if (!room.night) return;
+  (room.night.revived ??= []).push(seat);
+  // 真人裁定或单独唤醒后会从夜序开头续跑，不能补做已经过去的步骤。
+  const role = room.seats[seat].role;
+  const order = BMR_NIGHT[role]?.order[1];
+  const current = BMR_NIGHT[room.seats[by]?.role]?.order[1];
+  const key = role + ':' + seat;
+  if (order && order < current && room.night.done && !room.night.done.includes(key)) room.night.done.push(key);
+}
+
+// 只有复活发生在本人步骤之前，才会走到这里。复用引擎的单独唤醒与超时处理。
+function bmrRevivedChoice(room, i, role) {
+  if (!room.night?.revived?.includes(i)) return;
+  const choice = nightChoiceFor(room, i);
+  if (!choice?.players) return;
+  const targets = wakeChoiceOf(room, i, role);
+  if (targets) {
+    room.seats[i].nightTargets = targets;
+    return;
+  }
+  return {
+    kind: 'wake', seat: i, role, count: choice.players, optional: choice.optional,
+    notSelf: choice.notSelf, aliveOnly: choice.aliveOnly, selfOk: !choice.notSelf,
+    exclude: room.seats.flatMap((s, j) => (choice.deadOnly && s.alive) || (choice.aliveOnly && s.feigned) ? [j] : [])
+  };
+}
+
+function bmrOnDawn(room) {
+  const revived = room.ledger.filter(e => e.t === 'bmr_revive' && e.day === room.day && room.seats[e.seat].alive);
+  if (revived.length) {
+    const names = revived.map(e => `${e.seat + 1} 号「${room.seats[e.seat].name}」`);
+    addLog(room, `昨夜 ${names.join('、')} 复活了。`, { cue: 'revive' });
+  }
+}
+
+// checkWin 在最后一个恶魔真正死亡后调用。延长期内不复查主谋的生死或醉毒。
+function bmrOnDemonDown(room) {
+  if (room.bmrMastermind) return true;
+  const seat = room.lastExecutedSeat;
+  if (seat == null || room.seats[seat].alive || roleTeam(room.seats[seat].role) !== 'demon') return false;
+  if (!room.ledger.some(e => e.t === 'death' && e.day === room.day && e.seat === seat && e.cause === 'exec')) return false;
+  if (!room.seats.some((s, i) => s.role === 'mastermind' && s.alive && isHealthy(room, i))) return false;
+  room.bmrMastermind = { day: room.day, extraExecuted: false };
+  return true;
+}
+
+// endDay 已经把今天的处决写入 lastExecutedSeat。不能用死亡记录替代处决结果。
+function bmrSettleMastermindDay(room) {
+  const extension = room.bmrMastermind;
+  if (!extension || room.day !== extension.day + 1 || room.phase !== 'day' || room.winner) return;
+  const seat = room.lastExecutedSeat;
+  extension.extraExecuted = seat != null;
+  const loser = seat == null ? null : alignOf(room, seat);
+  const winner = loser === 'good' ? 'evil' : 'good';
+  room.winner = seat == null ? '善良阵营获胜（主谋的额外一天无人被处决）'
+    : `${winner === 'good' ? '善良' : '邪恶'}阵营获胜（主谋的额外一天，${seat + 1} 号被处决）`;
+  room.ledger.push({ t: 'bmr_mastermind_day', day: room.day, seat, loser, winner });
+}
+
+// 处决中的免死与假死在这里生效。真死交给 endDay 统一记账和通知死亡钩子。
+function bmrResolveExecution(room, seat) {
+  const { outcome } = bmrDeathAttempt(room, seat, { cause: 'exec' });
+  return { died: outcome === 'death', feigned: outcome === 'feign' };
+}
+
 // ── editions/bmr/act.mjs ──
 
 function bmrLunaticStep(room, i) {
@@ -5854,10 +5860,13 @@ function bmrGodfatherInfo(room, i) {
 }
 
 function bmrGodfatherStep(room, i) {
-  if (room.day === 1 || room.night?.revived?.includes(i)) return bmrGodfatherInfo(room, i);
+  if (room.day === 1) return bmrGodfatherInfo(room, i);
+  const info = room.night?.revived?.includes(i) ? bmrGodfatherInfo(room, i) : undefined;
   const [target] = room.seats[i].nightTargets;
-  if (target == null || !bmrDiedToday(room, s => roleTeam(s.role) === 'outsider') || !isHealthy(room, i)) return;
-  bmrResolveDeath(room, target, { by: i });
+  if (target != null && bmrDiedToday(room, s => roleTeam(s.role) === 'outsider') && isHealthy(room, i)) {
+    bmrResolveDeath(room, target, { by: i });
+  }
+  return info;
 }
 
 function bmrDevilsAdvocateStep(room, i) {
@@ -6237,8 +6246,9 @@ function bmrPrivateInfo(room, i, options) {
 function bmrGrandmotherStep(room, i) {
   const child = reminders(room).find(r => r.key === 'grandchild' && r.by === i)?.seat;
   if (child == null) return;
+  let info;
   if (room.day === 1 || room.night?.revived?.includes(i)) {
-    return bmrPrivateInfo(room, i, room.seats.flatMap((s, j) => j === i ? [] : [{
+    info = bmrPrivateInfo(room, i, room.seats.flatMap((s, j) => j === i ? [] : [{
       key: 'child' + j, msg: `你的孙子是 ${j + 1} 号【${roleName(s.role)}】。`, truthful: j === child
     }]));
   }
@@ -6246,6 +6256,7 @@ function bmrGrandmotherStep(room, i) {
     e.cause === 'night' && e.seat === child && e.by != null && roleTeam(room.seats[e.by].role) === 'demon')) {
     bmrResolveDeath(room, i, { by: i });
   }
+  return info;
 }
 
 function bmrChambermaidStep(room, i) {

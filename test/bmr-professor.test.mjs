@@ -55,3 +55,21 @@ test('复活祖母和教父在自己的步骤重新获得私密信息', () => {
     assert.match(room.night.outbox[0].text, role === 'grandmother' ? /3 号【造谣者】/ : /修补匠/);
   }
 });
+
+test('反刍后续跑不补做早于沙巴洛斯的步骤，教父重获首夜信息并可结算当晚击杀', () => {
+  const early = lab('sailor');
+  early.seats[4].role = 'shabaloth';
+  bmrRevive(early, 1, 4);
+  runNightQueue(early);
+  assert.ok(!early.night.wake);
+  const room = lab('godfather');
+  room.seats[4].role = 'shabaloth';
+  room.seats[3].alive = false;
+  room.ledger.push({ t: 'death', cause: 'exec', seat: 3, day: 1 });
+  bmrRevive(room, 1, 4);
+  runNightQueue(room);
+  assert.equal(room.night.wake.seat, 1);
+  submitWakeChoiceState(room, { playerToken: 'p1', targets: [2] });
+  assert.deepEqual(room.night.deaths, [2]);
+  assert.match(room.night.outbox[0].text, /修补匠/);
+});

@@ -113,6 +113,7 @@ docker run -d --name midnight-town -p 3000:3000 \
 |---|---|---|---|
 | 裁定顾问 | `LLM_MODE=advise`（默认） | 魔典（座位号 + 角色）、伪装、掩护世界、已发信息、公开事件、统计估算、本次候选 | 只给真人说书人一条建议（控制台显示"🤖 大模型建议"，可一键采纳） |
 | 代为裁定 | `LLM_MODE=decide` | 同上，但**不给胜率数字**，候选只给与统计最优项胜率相差 5 个百分点以内的 2–5 个 | 没有真人说书人时代为裁定；有真人说书人时退化为建议 |
+| 造谣者自由声明（黯月初升） | `LLM_MODE=decide` 且无真人说书人 | 昵称替换为座位号的声明及翻译所需的剧本信息 | 只翻译一条结构化陈述，规则引擎校验并判断真假。超时、格式错误或预算耗尽时，私下提醒造谣者并保留当天机会。 |
 | 艺术家自由提问（梦殒春宵） | `LLM_MODE=decide`，且没有真人说书人 | **只有问题本身**（昵称已换成座位号）、人数、剧本角色表；不给魔典 | 只把问题翻译成一条结构化陈述，真假由规则引擎按魔典求值（健康时必为真、涡流时必为假）。翻译失败或超时不消耗能力。每局同一座位累计退回三次后改用结构化提问，真人说书人仍可直接判断自由提问 |
 | 博学者的陈述（梦殒春宵） | `LLM_MODE=decide`，且没有真人说书人 | 魔典（座位号 + 角色 + 阵营 + 醉/毒）、已发信息与公开事件 | 提几条候选陈述；规则引擎校验、组合成"一真一假"（涡流时两条都假），统计模型照常打分。失败时只用随机生成的候选 |
 | 黎明旁白 | `LLM_NARRATION=1` | **只有公开信息**：第几天、几号死了、昨天处决了几号 | 一段不超过 60 字的氛围旁白，所有人可见 |
@@ -161,7 +162,22 @@ docker run -d --name midnight-town -p 3000:3000 \
 | `GET /api/admin/stats` | 对局统计与大模型用量（`Authorization: Bearer <ADMIN_PASSWORD>`） |
 | `GET /api/admin/records` | 按月份顺序流式下载全部对局记录 JSONL |
 
-常用动作：
+### 第三个剧本《黯月初升》
+
+沿用 `POST /api/rooms/:code` 和 `X-Player-Token`。无需增加环境变量。以下请求的座位从 0 开始编号。
+
+| 时机 | 请求体示例 | 结果 |
+|---|---|---|
+| 房主在大厅切换剧本 | `{"action":"set_edition","edition":"bmr"}` | 切换至黯月初升 |
+| 存活玩家在讨论阶段提名 | `{"action":"nominate","targetSeat":2}` | 允许对死亡座位发起提名 |
+| 存活玩家发表公开声明 | `{"action":"declare_public","statement":{"k":"align_is","seat":2,"align":"evil"}}` | 每人每天可计入一次。允许自由声明时可用 `text` 代替 `statement` |
+| 月之子得知死亡 | `{"action":"day_ability","ability":"moonchild","targetSeat":1}` | 30 秒内公开选择其他存活玩家，超时自动选择。黄昏处决后可在夜间结算前提交 |
+| 真人说书人使用修补匠工具 | `{"action":"st_tool","tool":"tinker_kill","seat":3}` | 检查座位、存活及健康状态，按能力处理免死与胜负 |
+| 预设和平主义者 | `{"action":"st_config","rulings":{"pacifist":"ai"}}` | `ai` 交给 AI，`yes` 保护善良玩家，`no` 照常结算 |
+
+客户端根据本人视图的 `freeDeclaration` 和 `moonchild.deadline` 显示操作。真人说书人在场时可直接判定自由声明。部署前运行 `node scripts/golden.mjs check --edition bmr` 和 `node scripts/e2e.mjs --only bmr`。
+
+### 通用动作
 
 - 房间：`join`、`leave`、`claim_seat`、`claim_storyteller`（申请说书人席，重复申请保持原状；本人传 `{ "leave": true }` 才离席）、`claim_host`、`set_seat_count`、`ready`、`toggle_bots`、`start`、`join_request`（房主批准/拒绝中途接管：`{ requestId, seat, approve }`）。
 - 说书人：`st_config`（`mode` / `intensity` / `rulings` / `pause` / `seating` / `rotation`）、`st_setup`（`regen` / `update` / `confirm`）、`st_decide`（选项 key 或自定义文本）、`st_auto`（本夜剩余采纳 AI）、`st_tool`（`info` / `kill` / `revive` / `poison` / `role` / `skip_night` / `end`）。

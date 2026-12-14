@@ -78,9 +78,10 @@ export function bmrExorcistStep(room, i) {
   const [target] = s.nightTargets;
   if (room.day === 1 || target == null) return;
   s.lastExorcist = target;
-  if (!isHealthy(room, i)) return;
   const demon = room.seats[target];
-  if (!demon.alive || roleTeam(demon.role) !== 'demon') return;
+  const blocked = isHealthy(room, i) && demon.alive && roleTeam(demon.role) === 'demon';
+  room.ledger.push({ t: 'bmr_exorcist', day: room.day, seat: i, target, blocked });
+  if (!blocked) return;
   room.night.exorcised = target;
   nightPrivate(room, `【驱魔人】${i + 1} 号是驱魔人，今晚选中了你（${target + 1} 号），你不会因自身能力被唤醒。`, target, 'exorcist');
   // 本剧本只有一个恶魔。驱魔人和恶魔之间没有其他行动，直接处理上夜遗留效果，

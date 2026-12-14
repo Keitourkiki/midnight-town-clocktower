@@ -420,10 +420,10 @@ export async function createCloudSnapshot(room) {
       ...(x ? { x } : {}),
       role: appRole || null,
       masterSeat: masterOf(room, i),
-      nightTargets: s.nightTargets || [],
+      nightTargets: frozenMe?.nightTargets ?? s.nightTargets ?? [],
       nightNeed: s.alive && appRole && !room.night ? getNightRequiredCount(appRole, room.day) : 0,
       wake: room.night?.wake?.seat === i ? { role: room.night.wake.role, count: room.night.wake.count, deadline: room.night.wake.deadline } : null,
-      nightDone: Boolean(s.nightDone),
+      nightDone: frozenMe?.nightDone ?? Boolean(s.nightDone),
       receivedInfo: revealAll ? (room.ledger || []).some(e => e.t === 'info' && e.seat === i) : null,
       history: room.playerHistory?.[s.profileId && s.occupantType === 'human' ? `pf_${s.profileId}` : tok] || null,
       logs: [
@@ -445,8 +445,8 @@ export async function createCloudSnapshot(room) {
     isHostSeat: Boolean(s.playerToken && s.playerToken === room.hostToken),
     ready: s.ready,
     alive: frozen ? frozen[i] : (editionOf(room).apparentAlive?.(room, i) ?? s.alive),
-    ghostVote: s.ghostVote,
-    nightDone: night ? null : s.nightDone,
+    ghostVote: room.night?.seatAtStart?.[i]?.ghostVote ?? s.ghostVote,
+    nightDone: night || editionOf(room).privateNightDone ? null : s.nightDone,
     dayEndReady: s.dayEndReady,
     slayerUsed: Boolean(s.slayerUsed),
     publicRole: revealAll ? s.role : null,
@@ -475,9 +475,9 @@ export async function createCloudSnapshot(room) {
           monkProtected: protectedSeat(room),
           bluffs: room.bluffs || [],
           view: buildStorytellerView(room),
-          seats: room.seats.map(s => ({
+          seats: room.seats.map((s, i) => ({
             role: s.role, drunkAs: s.drunkAs || null, masterSeat: masterOf(room, s.index), nightTargets: s.nightTargets || [], alive: s.alive, nightDone: Boolean(s.nightDone),
-            ...(editionOf(room).selfIdentity ? { mask: editionOf(room).selfIdentity(room, i)?.role ?? null } : {}),
+            ...(editionOf(room).selfIdentity ? { mask: editionOf(room).selfIdentity(room, i)?.role ?? null, ghostVote: s.ghostVote } : {}),
             ...(tb ? {} : { align: s.align ?? null, ability: s.ability || null, nightChars: s.nightChars || [], keepsAbility: Boolean(s.keepsAbility) })
           })),
           ...(tb ? {} : { reminders: grimoireReminders(room) }),
@@ -565,7 +565,7 @@ export async function decodeCloudSnapshotForViewer(snap, viewerToken, pin = '') 
     const align = isStoryteller && grimoire?.seats?.[i]?.align ? grimoire.seats[i].align : i === mySeat && mineX?.align ? mineX.align : publicAlign || (roleMeta ? roleMeta[4] : null);
     return {
       index: i, name: s.name, occupantType: s.occupantType, isHostSeat: s.isHostSeat, isMe: i === mySeat,
-      ready: s.ready, alive, ghostVote: s.ghostVote, nightDone, dayEndReady: s.dayEndReady,
+      ready: s.ready, alive, ghostVote: grimoire?.seats?.[i]?.ghostVote ?? s.ghostVote, nightDone, dayEndReady: s.dayEndReady,
       slayerUsed: Boolean(s.slayerUsed), masterSeat, role: roleKey, roleName,
       roleTeam: roleMeta ? roleMeta[1] : null, roleDesc: roleMeta ? roleMeta[2] : null,
       roleSymbol: roleMeta ? roleMeta[3] : null, roleAlign: roleMeta ? align : null, nightTargets, ...extra
@@ -615,7 +615,7 @@ export async function decodeCloudSnapshotForViewer(snap, viewerToken, pin = '') 
     viewer: {
       seat: mySeat, isHost, isStoryteller, nightNeed: mine?.nightNeed || 0, nightPrompt: myNightPrompt, wake: mineWake,
       joinPending: Boolean(myFp && mySeat === -1 && (snap.pendingFps || []).includes(myFp)),
-      nightPending: snap.nightPending || 0,
+      nightPending: grimoire?.view?.waiting?.length ?? (snap.nightPending || 0),
       receivedInfo: mine?.receivedInfo ?? null,
       watchOnly: Boolean(myFp && !isStoryteller && (snap.watchFps || []).includes(myFp)),
       ...(mineX || {})

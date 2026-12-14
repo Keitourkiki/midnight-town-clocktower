@@ -22,7 +22,7 @@ import {
 } from './hooks.mjs';
 import { BMR_NIGHT, bmrBotTargets } from './meta.mjs';
 import { bmrAfterDeal, bmrDescribeSetup, bmrIsStandard, bmrOnSetup, bmrPlanSetup, bmrValidateSetup } from './setup.mjs';
-import { bmrSelfIdentity, bmrViewerExtras } from './view.mjs';
+import { bmrFreezeNight, bmrNightPrompt, bmrSelfIdentity, bmrStView, bmrViewerExtras } from './view.mjs';
 
 // 需求 8.6 按实际选择计数。此处已通过夜序和驱魔筛选，尚未判断能力是否因醉毒失效。
 function bmrNightSteps(steps) {
@@ -57,6 +57,9 @@ export function bmrEdition() {
     afterDeal: bmrAfterDeal,
     selfIdentity: bmrSelfIdentity,
     viewerExtras: bmrViewerExtras,
+    privateNightDone: true,
+    nightPrompt: bmrNightPrompt,
+    stView: bmrStView,
     onRevive: bmrOnRevive,
     onDawn(room) { bmrOnDawn(room); bmrMoonchildDawn(room); },
     onDeath: bmrMoonchildDeath,
@@ -69,7 +72,7 @@ export function bmrEdition() {
     runTimer: room => bmrMoonchildTimer(room) || bmrExpireTasks(room),
     applyLlmTask: bmrApplyLlmTask,
     flushLlmTasks: room => bmrExpireTasks(room, true),
-    onNightStart: bmrStartNight,
+    onNightStart(room) { bmrFreezeNight(room); bmrStartNight(room); },
     beforeDawn: bmrTinkerDecision,
     announceFirstNightDeaths: true,
     stTools: { tinker_kill: bmrTinkerTool },

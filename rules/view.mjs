@@ -15,13 +15,15 @@ const isTb = room => editionOf(room).id === DEFAULT_EDITION;
 
 const REMINDER_TEXT = {
   poisoned: '中毒', drunk: '醉酒', protected: '保护', red_herring: '红鲱鱼', master: '主人', cursed: '诅咒', mad: '疯狂',
-  twin: '对立双子', used: '能力已用'
+  twin: '对立双子', used: '能力已用', grandchild: '孙子', sailor: '水手醉酒', innkeeper: '旅店老板醉酒',
+  minstrel: '吟游诗人醉酒', courtier: '侍臣醉酒', goon: '莽夫醉酒'
 };
 
 /** 魔典上的提醒标记（说书人视图）：[{ key, seat, by, text, active }]。 */
 export function grimoireReminders(room) {
   return reminders(room).map(r => ({
-    key: r.key, seat: r.seat, by: r.by ?? null, active: reminderActive(room, r),
+    key: r.key, seat: r.seat, by: r.by ?? null, active: reminderActive(room, r)
+      && (r.source !== 'innkeeper' || r.key !== 'protected' || (room.phase === 'night' && r.day === room.day)),
     text: `${REMINDER_TEXT[r.key] || r.key}${r.key === 'mad' && r.role ? `：${roleName(r.role)}` : ''}${r.key === 'used' && r.role ? `：${roleName(r.role)}` : ''}${r.source && roleDef(r.source) && r.key !== 'used' ? `（${roleName(r.source)}）` : r.source === 'st' ? '（说书人）' : ''}`
   }));
 }
@@ -72,7 +74,7 @@ export function editionViewerExtras(room, i) {
   const aliveNow = room.night?.aliveAtStart ? room.night.aliveAtStart[i] : s.alive;
   if (room.phase === 'night' && aliveNow && (s.nightDone || room.night) && !(w && w.seat === i)) x.nightPrompt = '你已闭眼，等待天亮…';
   if (w && w.seat === i) x.wake = wakeFields(w);
-  return Object.assign(x, ed.viewerExtras?.(room, i) || {});
+  return Object.assign(x, ed.viewerExtras?.(room, i, f) || {});
 }
 
 /**
@@ -81,7 +83,8 @@ export function editionViewerExtras(room, i) {
  */
 export function nightPendingCount(room, forStoryteller = false) {
   const hide = !isTb(room) && !forStoryteller;
-  return room.seats.filter(s => hasAbility(s) && s.occupantType === 'human' && !s.nightDone && !(hide && !s.alive)).length;
+  return room.seats.filter((s, i) => hasAbility(s) && s.occupantType === 'human' && !s.nightDone
+    && (!hide || (editionOf(room).apparentAlive?.(room, i) ?? s.alive))).length;
 }
 
 export function buildStorytellerView(room) {
@@ -115,7 +118,10 @@ export function buildStorytellerView(room) {
           edited: Boolean(draft.edited),
           ai: draft.ai || null,
           target: draft.target ?? null,
-          ...(draft.twin != null ? { twin: draft.twin } : {})
+          ...(draft.twin != null ? { twin: draft.twin } : {}),
+          ...(draft.grandchild != null ? { grandchild: draft.grandchild } : {}),
+          ...(draft.lunaticDemon ? { lunaticDemon: draft.lunaticDemon, lunaticMinions: draft.lunaticMinions ?? [],
+            lunaticBluffs: draft.lunaticBluffs ?? [] } : {})
         }
       : null,
     setupSummary: room.setupSummary || null,
@@ -201,10 +207,11 @@ export function sanitizeRoomForViewer(room, viewerToken) {
       isHostSeat: Boolean(s.playerToken && s.playerToken === room.hostToken),
       isMe: i === mySeat,
       ready: s.ready,
-      alive: frozenAlive ? frozenAlive[i] : (editionOf(room).apparentAlive?.(room, i) ?? s.alive),
-      ghostVote: s.ghostVote,
+      alive: isStoryteller ? s.alive : frozenAlive ? frozenAlive[i] : (editionOf(room).apparentAlive?.(room, i) ?? s.alive),
+      ghostVote: isStoryteller ? s.ghostVote : room.night?.seatAtStart?.[i]?.ghostVote ?? s.ghostVote,
       // 夜里谁还在"行动中"会暴露谁有夜间目标（恶魔、投毒者、占卜师……），只有说书人和本人能看到。
-      nightDone: room.phase !== 'night' || isStoryteller || i === mySeat ? s.nightDone : null,
+      nightDone: isStoryteller || i === mySeat ? frozen?.nightDone ?? s.nightDone
+        : room.phase === 'night' || editionOf(room).privateNightDone ? null : s.nightDone,
       dayEndReady: s.dayEndReady,
       slayerUsed: Boolean(s.slayerUsed),
       masterSeat: (i === mySeat || isStoryteller) ? masterOf(room, i) : null,
@@ -214,7 +221,7 @@ export function sanitizeRoomForViewer(room, viewerToken) {
       roleDesc: roleMeta ? roleMeta.ability : null,
       roleSymbol: roleMeta ? roleMeta.icon : null,
       roleAlign: roleMeta ? (self ? self.align : alignOf(room, i)) : null,
-      nightTargets: (i === mySeat || isStoryteller) ? s.nightTargets : [],
+      nightTargets: (i === mySeat || isStoryteller) ? frozen?.nightTargets ?? s.nightTargets : [],
       // 梦殒春宵：获得的能力（哲学家）、夜里选的角色、死后保留能力，只给说书人看（本人的在 viewer 里）。
       ...(isStoryteller && s.ability ? { ability: s.ability } : {}),
       ...(isStoryteller && s.nightChars?.length ? { nightChars: [...s.nightChars] } : {}),

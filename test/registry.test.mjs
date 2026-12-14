@@ -222,11 +222,17 @@ for (const ed of allEditions()) {
       assert.equal(room.phase, 'lobby');
       assert.deepEqual(room.seats, seats);
     });
-    continue;
   }
 
   test(`剧本契约（${ed.id}）：开局、首夜结算中、首日、终局四个时点云快照与服务端视图一致且不越权；同房再开一局（${ed.id === DEFAULT_EDITION ? '' : '再切回暗流涌动，'}JSON 往返）没有残留的单局字段（${CONTRACT_SEEDS} 个种子）`, { skip: !cloudCryptoAvailable() && '当前环境没有 WebCrypto' }, async () => {
-    for (let k = 0; k < CONTRACT_SEEDS; k++) await contractGame(ed, `contract-${ed.id}-${k}`, 7 + (k % 4));
+    // 预览剧本也跑同一套契约。开关仅在独立测试进程中临时放开，保留上面的大厅限制断言。
+    const preview = ed.preview;
+    try {
+      if (preview) ed.preview = false;
+      for (let k = 0; k < CONTRACT_SEEDS; k++) await contractGame(ed, `contract-${ed.id}-${k}`, 7 + (k % 4));
+    } finally {
+      if (preview) ed.preview = preview;
+    }
   });
 }
 

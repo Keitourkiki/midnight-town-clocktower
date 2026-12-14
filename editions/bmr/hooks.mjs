@@ -79,12 +79,16 @@ export function bmrSettleMastermindDay(room) {
   room.ledger.push({ t: 'bmr_mastermind_day', day: room.day, seat, loser, winner });
 }
 
+export function bmrAdvocateProtection(room) {
+  return (room.ledger || []).find(e => e.t === 'bmr_da' && e.day === room.day && e.healthy
+    && room.seats[e.seat]?.role === 'devilsadvocate' && room.seats[e.seat].alive && isHealthy(room, e.seat));
+}
+
 // 处决中的免死与假死在这里生效。真死交给 endDay 统一记账和通知死亡钩子。
 export function bmrResolveExecution(room, seat) {
   if (!room.seats[seat].alive) return { died: false };
-  const da = room.ledger.find(e => e.t === 'bmr_da' && e.day === room.day && e.target === seat && e.healthy
-    && room.seats[e.seat]?.role === 'devilsadvocate' && room.seats[e.seat].alive && isHealthy(room, e.seat));
-  if (da) {
+  const da = bmrAdvocateProtection(room);
+  if (da?.target === seat) {
     room.ledger.push({ t: 'bmr_da_saved', day: room.day, seat, by: da.seat });
     return { died: false };
   }

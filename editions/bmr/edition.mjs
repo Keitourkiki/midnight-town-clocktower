@@ -17,7 +17,7 @@ import {
 } from './town.mjs';
 import {
   bmrOnDawn, bmrOnRevive, bmrRevivedChoice, bmrOnDemonDown, bmrResolveExecution,
-  bmrSettleMastermindDay, bmrOnTargetedTonight
+  bmrSettleMastermindDay, bmrOnTargetedTonight, bmrOnExecute, bmrMinstrelActive
 } from './hooks.mjs';
 import { BMR_NIGHT, bmrBotTargets } from './meta.mjs';
 import { bmrAfterDeal, bmrDescribeSetup, bmrIsStandard, bmrOnSetup, bmrPlanSetup, bmrValidateSetup } from './setup.mjs';
@@ -70,7 +70,9 @@ export function bmrEdition() {
     announceFirstNightDeaths: true,
     stTools: { tinker_kill: bmrTinkerTool },
     apparentAlive: bmrApparentAlive,
+    allowDeadNominees: true,
     resolveExecution: bmrResolveExecution,
+    onExecute: bmrOnExecute,
     onDemonDown: bmrOnDemonDown,
     afterDusk: bmrSettleMastermindDay,
     night: BMR_NIGHT,
@@ -93,7 +95,7 @@ export function bmrEdition() {
     },
     reminderWhile: {
       pukka: bmrPukkaActive, sailor: bmrUntilDusk, innkeeper: bmrUntilDusk, courtier: bmrCourtierActive,
-      goon: (room, r) => room.day <= r.expireAtDusk
+      goon: (room, r) => room.day <= r.expireAtDusk, minstrel: bmrMinstrelActive
     },
     botTargets: bmrBotTargets,
     strictNightInput: true,

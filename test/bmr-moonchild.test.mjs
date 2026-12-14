@@ -6,7 +6,7 @@ import { checkNightComplete, nextTimerAt, releaseDawn, runNightQueue, runTimers 
 import { bmrResolveDeath } from '../editions/bmr/act.mjs';
 import { bmrTestRoom } from './lib/bmr.mjs';
 
-const moon = () => bmrTestRoom(['moonchild', 'gossip', 'pacifist', 'minstrel', 'po']);
+const moon = () => bmrTestRoom(['moonchild', 'gossip', 'grandmother', 'minstrel', 'po']);
 const choose = (room, targetSeat) => dayAbilityState(room, { playerToken: 'p0', ability: 'moonchild', targetSeat });
 function execute() {
   const room = moon();

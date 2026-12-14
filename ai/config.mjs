@@ -31,7 +31,8 @@ export function normalizeStConfig(cfg) {
   return {
     mode,
     intensity,
-    rulings: { recluseSlayer: ruling(r.recluseSlayer), spyVirgin: ruling(r.spyVirgin) },
+    rulings: { recluseSlayer: ruling(r.recluseSlayer), spyVirgin: ruling(r.spyVirgin),
+      ...(r.pacifist != null ? { pacifist: ruling(r.pacifist) } : {}) },
     pause: cfg?.pause === 'all' ? 'all' : 'branch',
     seating: cfg?.seating === 'random' ? 'random' : 'ai',
     rotation: cfg?.rotation !== false

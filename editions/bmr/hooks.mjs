@@ -1,9 +1,10 @@
 import { roleTeam } from '../../rules/registry.mjs';
 import { addLog } from '../../rules/log.mjs';
+import { instantRuling } from '../../rules/decision.mjs';
 import { nightChoiceFor, wakeChoiceOf } from '../../rules/night.mjs';
 import { alignOf } from '../../rules/seats.mjs';
 import { isHealthy } from '../../rules/status.mjs';
-import { addReminder } from '../../rules/reminders.mjs';
+import { addReminder, clearReminders, reminderActive, reminders } from '../../rules/reminders.mjs';
 import { bmrDeathAttempt } from './act.mjs';
 import { BMR_NIGHT } from './meta.mjs';
 
@@ -80,6 +81,47 @@ export function bmrSettleMastermindDay(room) {
 
 // 处决中的免死与假死在这里生效。真死交给 endDay 统一记账和通知死亡钩子。
 export function bmrResolveExecution(room, seat) {
+  if (!room.seats[seat].alive) return { died: false };
+  const da = room.ledger.find(e => e.t === 'bmr_da' && e.day === room.day && e.target === seat && e.healthy
+    && room.seats[e.seat]?.role === 'devilsadvocate' && room.seats[e.seat].alive && isHealthy(room, e.seat));
+  if (da) {
+    room.ledger.push({ t: 'bmr_da_saved', day: room.day, seat, by: da.seat });
+    return { died: false };
+  }
+  if (alignOf(room, seat) === 'good' && room.seats.some((s, i) => s.role === 'pacifist' && s.alive && isHealthy(room, i))) {
+    const save = instantRuling(room, 'pacifist', `和平主义者 · 是否让 ${seat + 1} 号免于处决死亡？`, [
+      { key: 'yes', label: '保住该玩家' },
+      { key: 'no', label: '照常结算处决', kills: [seat] }
+    ]);
+    if (save) {
+      room.ledger.push({ t: 'bmr_saved', day: room.day, seat, by: 'pacifist' });
+      return { died: false };
+    }
+  }
   const { outcome } = bmrDeathAttempt(room, seat, { cause: 'exec' });
   return { died: outcome === 'death', feigned: outcome === 'feign' };
+}
+
+// 仅真死时由 endDay 调用，未死（包括假死）由共享流程记录。
+export function bmrOnExecute(room, seat) {
+  room.ledger.push({ t: 'execution', day: room.day, seat, died: true });
+  if (roleTeam(room.seats[seat].role) !== 'minion') return;
+  room.ledger.push({ t: 'bmr_minion_executed', day: room.day, seat });
+  const by = room.seats.findIndex((s, i) => s.alive && s.role === 'minstrel' && isHealthy(room, i));
+  if (by < 0) return;
+  clearReminders(room, r => r.source === 'minstrel' && r.key === 'drunk');
+  room.seats.forEach((_, i) => {
+    if (i !== by) addReminder(room, { key: 'drunk', seat: i, by, source: 'minstrel', while: 'minstrel', expireAtDusk: room.day + 1 });
+  });
+}
+
+export function bmrMinstrelActive(room, mark, roles) {
+  const i = mark.by;
+  const s = room.seats[i];
+  if (!s?.alive || (roles ? roles[i] : s.role) !== 'minstrel' || room.day > mark.expireAtDusk) return false;
+  // 判断来源健康时剔除自己的醉酒效果，避免与普卡、侍臣的持续效果循环求值。
+  return !reminders(room).some(r => r.seat === i && (r.key === 'drunk' || r.key === 'poisoned')
+    && r.source !== 'minstrel' && reminderActive({
+      ...room, reminders: reminders(room).filter(x => x.source !== 'minstrel')
+    }, r, roles));
 }

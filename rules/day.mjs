@@ -101,7 +101,7 @@ export function nominateState(room, { playerToken, targetSeat }) {
     throw new Error('请选择有效的被提名座位');
   }
   const target = room.seats[targetSeat];
-  if (!target.alive) {
+  if (!target.alive && !editionOf(room).allowDeadNominees) {
     throw new Error('只能提名当前存活的玩家');
   }
   if (room.nominated.includes(targetSeat)) {

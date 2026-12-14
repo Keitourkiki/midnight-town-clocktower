@@ -48,7 +48,10 @@ export async function runBmrScenario(sc, { api: A = esmApi, onStep = null } = {}
       fn();
       const views = new Map(viewers.map(t => [t, A.sanitizeRoomForViewer(room, t)]));
       const label = { action, token, payload };
-      digests.push(hash({ label, views: Object.fromEntries(views) }));
+      const h = crypto.createHash('sha256');
+      h.update(canon(label));
+      for (const v of views.values()) h.update(canon(v));
+      digests.push(h.digest('hex').slice(0, 16));
       onStep?.({ index: digests.length - 1, label, ok: true, err: null, views, room });
       bump('操作/' + action);
     }

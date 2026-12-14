@@ -48,6 +48,10 @@ test('胜率特征保留假死僵怖和主谋延长，计入蓄力、保护和�
     BMR_WIN_FEATURES.forEach((k, i) => assert.ok((BMR_WIN_SIGN[k] || 0) * w[i] >= 0));
   }
   assert.equal(view(0).aliveCount, 5);
+  const shift = day => bmrStateFeatures({ ...room, day }, roles, roles.map(() => true), 0, .2, 0).shift;
+  assert.ok(Number.isFinite(shift(1)));
+  assert.notEqual(shift(1), 0);
+  assert.equal(shift(2), 0);
   assert.equal(view(0).feigned, 1);
   room.seats[0].feigned = false;
   roles[0] = room.seats[0].role = 'po';

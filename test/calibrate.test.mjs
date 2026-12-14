@@ -123,3 +123,24 @@ test('校准：暗流涌动与梦殒春宵混在一份记录里，--edition snv 
     fs.rmSync(dir, { recursive: true, force: true });
   }
 });
+
+test('黯月初升校准默认仅抽纯随机，手动非标准配板即使关闭人数过滤也排除', () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'mt-cal-bmr-'));
+  try {
+    const cache = path.join(dir, 'samples.json');
+    const records = path.join(dir, 'games.jsonl');
+    const rnd = seededRandom('cal-bmr');
+    const games = [0, 1].map(i => gameRecord('bmr', i, rnd));
+    games[0].setup.roles = ['po', 'assassin', 'fool', 'sailor', 'chambermaid'];
+    games[1].setup.roles = ['po', 'godfather', 'fool', 'sailor', 'chambermaid', 'goon'];
+    fs.writeFileSync(records, games.map(g => JSON.stringify(g)).join('\n') + '\n');
+    const r = calibrate(['--edition', 'bmr', '--sim', '3', '--seed', 'cal-bmr', '--cache', cache, '--records', records, '--all']);
+    const samples = JSON.parse(fs.readFileSync(cache, 'utf8'));
+    assert.equal(samples.modes, 'random');
+    assert.ok(samples.games.every(g => g && g[3] === 'random'));
+    assert.ok(samples.features.includes('poCharge'));
+    assert.match(r.out, /黯月初升开局强度：有效开局 4 局（真实对局与线下 1 · 自对局 3）/);
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});

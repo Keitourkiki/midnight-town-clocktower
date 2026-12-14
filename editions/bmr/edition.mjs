@@ -86,6 +86,11 @@ export function bmrEdition() {
     beforeDawn: bmrTinkerDecision,
     announceFirstNightDeaths: true,
     stTools: { tinker_kill: bmrTinkerTool },
+    onStTool(room, tool, seat) {
+      if (['kill', 'revive', 'poison', 'role'].includes(tool)) {
+        room.ledger.push({ t: 'bmr_tool', day: room.day, tool, seat });
+      }
+    },
     apparentAlive: bmrApparentAlive,
     allowDeadNominees: true,
     resolveExecution: bmrResolveExecution,

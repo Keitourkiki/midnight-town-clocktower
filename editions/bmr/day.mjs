@@ -119,8 +119,9 @@ export function bmrApplyGossip(room, pending, candidate) {
   if (pending.kind === 'bmr_gossip_truth') {
     if (candidate.key === 'unknown') return bmrRejectGossip(room, pending.seat);
     bmrRecordGossip(room, pending.seat, null, pending.desc, candidate.key === 'true');
-  } else if (candidate.effect.target != null) {
-    bmrResolveDeath(room, candidate.effect.target, { by: pending.seat });
+  } else {
+    room.ledger.push({ t: 'bmr_gossip_death', day: room.day, seat: pending.seat, target: candidate.effect.target });
+    if (candidate.effect.target != null) bmrResolveDeath(room, candidate.effect.target, { by: pending.seat });
   }
 }
 

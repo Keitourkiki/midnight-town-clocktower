@@ -162,6 +162,7 @@ export function bmrPlanSetup(room, { seatInfo } = {}) {
 }
 
 export function bmrOnSetup(room, plan) {
+  (room.ledger ??= []).push({ t: 'bmr_setup', day: 0, grandchild: plan.grandchild ?? null, lunaticDemon: plan.lunaticDemon ?? null });
   room.setupZ = Math.round(bmrSetupZ(plan.roles) * 1000) / 1000;
   clearReminders(room, r => r.key === 'grandchild');
   const by = plan.roles.indexOf('grandmother');

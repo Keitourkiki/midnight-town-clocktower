@@ -3,7 +3,7 @@
 <html lang="zh-CN">
 <head>
   <meta charset="utf-8">
-  <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'sha256-TZaUnxmWglIAd9XH4TBSpaIm9xyy1oDalO0rYenIvYk='; style-src 'self' 'unsafe-inline'; img-src 'self' data:; connect-src 'self' http://localhost:3000 http://127.0.0.1:* ws://127.0.0.1:* wss://broker-cn.emqx.io:8084 wss://broker.emqx.io:8084; base-uri 'none'">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'sha256-m5t/2mxO7TpXNbzc9BowNGIM1IxB3R36HEr8tiX+rlk='; style-src 'self' 'unsafe-inline'; img-src 'self' data:; connect-src 'self' http://localhost:3000 http://127.0.0.1:* ws://127.0.0.1:* wss://broker-cn.emqx.io:8084 wss://broker.emqx.io:8084; base-uri 'none'">
   <meta name="viewport" content="width=device-width,initial-scale=1">
   <meta name="theme-color" content="#121316">
   <title>午夜镇 · 血染钟楼（多人联机版）</title>
@@ -3297,6 +3297,7 @@ function storytellerToolState(room, { playerToken, tool, seat, text, role, notif
   }
 
   pushStLog(room, { title: '魔典工具', chosen: desc, by: '说书人' });
+  editionOf(room).onStTool?.(room, tool, s ? i : null);
   if (['kill', 'revive', 'end'].includes(tool)) checkWin(room);
   room.updatedAt = clockNow();
 }
@@ -5820,11 +5821,13 @@ function bmrApplyDecision(room, pending, candidate) {
   if (pending.kind === 'bmr_drunk') {
     const by = pending.seat;
     const source = room.seats[by].role;
+    room.ledger.push({ t: 'bmr_drunk', day: room.day, by, seat: candidate.effect.seat });
     addReminder(room, { key: 'drunk', seat: candidate.effect.seat, by, source, while: source,
       expireAtDusk: room.day, until: 'night' });
   }
   if (pending.kind === 'bmr_regurgitate') {
     const target = candidate.effect.revive;
+    room.ledger.push({ t: 'bmr_regurgitate', day: room.day, seat: pending.seat, target });
     if (target != null) bmrRevive(room, target, pending.seat);
     bmrShabalothAttack(room, pending.seat);
   }
@@ -5977,6 +5980,7 @@ function bmrRevivedChoice(room, i, role) {
 function bmrOnDawn(room) {
   const revived = room.ledger.filter(e => e.t === 'bmr_revive' && e.day === room.day && room.seats[e.seat].alive);
   if (revived.length) {
+    for (const { seat } of revived) room.ledger.push({ t: 'bmr_returned', day: room.day, seat });
     const names = revived.map(e => `${e.seat + 1} 号「${room.seats[e.seat].name}」`);
     addLog(room, `昨夜 ${names.join('、')} 复活了。`, { cue: 'revive' });
   }
@@ -6024,6 +6028,7 @@ function bmrResolveExecution(room, seat) {
       { key: 'yes', label: '保住该玩家' },
       { key: 'no', label: '照常结算处决', kills: [seat] }
     ]);
+    room.ledger.push({ t: 'bmr_pacifist', day: room.day, seat, save: Boolean(save) });
     if (save) {
       room.ledger.push({ t: 'bmr_saved', day: room.day, seat, by: 'pacifist' });
       return { died: false };
@@ -6140,7 +6145,7 @@ function bmrWorlds(N, m) {
 function bmrWorldFacts(room) {
   const deaths = room.seats.map(() => 0);
   const dead = room.seats.map(() => false);
-  const nights = new Map(), daytime = new Set();
+  const nights = new Map(), daytime = new Set(), diedTonight = new Set();
   const last = (room.day || 0) - Number(room.phase === 'night');
   for (const e of room.ledger || []) {
     if (e.day > last && (e.cause === 'night' || e.t === 'bmr_revive')) continue;
@@ -6148,8 +6153,10 @@ function bmrWorldFacts(room) {
     if ((e.t !== 'death' && e.t !== 'bmr_feign') || dead[e.seat]) continue;
     deaths[e.seat]++;
     dead[e.seat] = true;
-    if (e.cause === 'night') nights.set(e.day, (nights.get(e.day) || 0) + 1);
-    else daytime.add(e.day);
+    if (e.cause === 'night') {
+      nights.set(e.day, (nights.get(e.day) || 0) + 1);
+      if (e.day === last) diedTonight.add(e.seat);
+    } else daytime.add(e.day);
   }
   // 每晚 0、1、2、至少 3 人死亡的初始似然，留出其他角色造成的死亡和保护。
   const posterior = { zombuul: .25, pukka: .25, shabaloth: .25, po: .25 };
@@ -6170,7 +6177,7 @@ function bmrWorldFacts(room) {
       return n === 1 ? 2 : 0;
     });
   }
-  return { posterior, nights, deaths, demonTypes };
+  return { posterior, nights, deaths, diedTonight, demonTypes };
 }
 
 function bmrWorldPrior(room, W, facts = bmrWorldFacts(room)) {
@@ -6207,19 +6214,19 @@ const BMR_PUBLIC_EVIDENCE = {
 };
 
 function bmrPublicEvidence(e) {
-  return e.t === 'bmr_revive' ? { k: 'bmr_returned', seat: e.seat } : null;
+  return e.t === 'bmr_returned' ? { k: 'bmr_returned', seat: e.seat } : null;
 }
 
 // 赌徒与驱魔人只分享自己的尝试和黎明公告，不能得知赌错、被保护或驱魔命中与否。
 function bmrObservations(room) {
   const today = room.ledger.filter(e => e.day === room.day);
-  const died = today.filter(e => (e.t === 'death' || e.t === 'bmr_feign') && e.cause === 'night');
+  const { diedTonight } = bmrWorldFacts({ ...room, phase: 'day' });
   for (const { t, seat, role, targets, chars } of today) {
     if (t !== 'act' || !targets?.length || !['gambler', 'exorcist'].includes(role)) continue;
     if (!today.some(e => e.t === 'bmr_woke' && e.seat === seat)) continue;
     const ev = role === 'gambler'
-      ? { k: 'bmr_gambler', target: targets[0], guess: chars[0], survived: !died.some(e => e.seat === seat) }
-      : { k: 'bmr_exorcist', target: targets[0], quiet: !died.length };
+      ? { k: 'bmr_gambler', target: targets[0], guess: chars?.[0], survived: !diedTonight.has(seat) }
+      : { k: 'bmr_exorcist', target: targets[0], quiet: !diedTonight.size };
     room.ledger.push({ t: 'bmr_observation', day: room.day, seat, role, ev });
   }
 }
@@ -6579,8 +6586,9 @@ function bmrApplyGossip(room, pending, candidate) {
   if (pending.kind === 'bmr_gossip_truth') {
     if (candidate.key === 'unknown') return bmrRejectGossip(room, pending.seat);
     bmrRecordGossip(room, pending.seat, null, pending.desc, candidate.key === 'true');
-  } else if (candidate.effect.target != null) {
-    bmrResolveDeath(room, candidate.effect.target, { by: pending.seat });
+  } else {
+    room.ledger.push({ t: 'bmr_gossip_death', day: room.day, seat: pending.seat, target: candidate.effect.target });
+    if (candidate.effect.target != null) bmrResolveDeath(room, candidate.effect.target, { by: pending.seat });
   }
 }
 
@@ -6631,6 +6639,7 @@ function bmrTinkerTool(room, i) {
     room.ledger.push({ t: 'bmr_tinker_pending', day: room.day, seat: i });
     return '将在夜晚结算开始时处理修补匠死亡';
   }
+  room.ledger.push({ t: 'bmr_tinker', day: room.day, seat: i, manual: true });
   const result = bmrResolveDeath(room, i, { by: i });
   const label = `修补匠 ${i + 1} 号`;
   if (result.outcome === 'saved') return label + '被挡下，没有死亡';
@@ -6668,6 +6677,7 @@ function bmrStartNight(room) {
 
 function bmrApplyTinker(room, pending, candidate) {
   if (candidate.key === 'yes' && room.seats[pending.seat].alive && isHealthy(room, pending.seat)) {
+    room.ledger.push({ t: 'bmr_tinker', day: room.day, seat: pending.seat });
     bmrResolveDeath(room, pending.seat, { by: pending.seat });
   }
 }
@@ -6952,6 +6962,7 @@ function bmrPlanSetup(room, { seatInfo } = {}) {
 }
 
 function bmrOnSetup(room, plan) {
+  (room.ledger ??= []).push({ t: 'bmr_setup', day: 0, grandchild: plan.grandchild ?? null, lunaticDemon: plan.lunaticDemon ?? null });
   room.setupZ = Math.round(bmrSetupZ(plan.roles) * 1000) / 1000;
   clearReminders(room, r => r.key === 'grandchild');
   const by = plan.roles.indexOf('grandmother');
@@ -7116,6 +7127,11 @@ function bmrEdition() {
     beforeDawn: bmrTinkerDecision,
     announceFirstNightDeaths: true,
     stTools: { tinker_kill: bmrTinkerTool },
+    onStTool(room, tool, seat) {
+      if (['kill', 'revive', 'poison', 'role'].includes(tool)) {
+        room.ledger.push({ t: 'bmr_tool', day: room.day, tool, seat });
+      }
+    },
     apparentAlive: bmrApparentAlive,
     allowDeadNominees: true,
     resolveExecution: bmrResolveExecution,

@@ -125,11 +125,13 @@ export function bmrApplyDecision(room, pending, candidate) {
   if (pending.kind === 'bmr_drunk') {
     const by = pending.seat;
     const source = room.seats[by].role;
+    room.ledger.push({ t: 'bmr_drunk', day: room.day, by, seat: candidate.effect.seat });
     addReminder(room, { key: 'drunk', seat: candidate.effect.seat, by, source, while: source,
       expireAtDusk: room.day, until: 'night' });
   }
   if (pending.kind === 'bmr_regurgitate') {
     const target = candidate.effect.revive;
+    room.ledger.push({ t: 'bmr_regurgitate', day: room.day, seat: pending.seat, target });
     if (target != null) bmrRevive(room, target, pending.seat);
     bmrShabalothAttack(room, pending.seat);
   }

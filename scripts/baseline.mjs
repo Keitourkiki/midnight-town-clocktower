@@ -206,7 +206,7 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
 
   const games = Number(arg('games', 300));
   const seeds = String(arg('seeds', arg('seed', 'v1'))).split(',');
-  const sizes = String(arg('sizes', '5,7,10,13')).split(',').map(Number);
+  const sizes = String(arg('sizes', arg('edition') === 'bmr' ? '5,6,7,8,9,10,11,12,13,14,15' : '5,7,10,13')).split(',').map(Number);
   const modes = String(arg('modes', 'random,balanced,newbie,hard')).split(',');
   const calN = Number(arg('calibrate', 1650));
   const intensity = Number(arg('intensity', 0.7));
@@ -304,7 +304,7 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
   fs.writeFileSync(`${out}.json`, JSON.stringify(report) + '\n');
 
   const md = [];
-  md.push(`# 基线报表（${path.basename(out)}${edition === 'snv' ? ' · 梦殒春宵' : ''}）`, '');
+  md.push(`# 基线报表（${path.basename(out)}${edition === 'bmr' ? ' · 黯月初升' : edition === 'snv' ? ' · 梦殒春宵' : ''}）`, '');
   md.push(`由 \`node scripts/baseline.mjs\` 生成：提交 \`${(report.commit || '?').slice(0, 8)}\`${report.dirty ? '（有未提交改动）' : ''}，种子 \`${seeds.join('、')}\`，每格每个种子 ${games} 局（每格共 ${games * seeds.length} 局），干预强度 ${intensity}，简单档模拟玩家，知识库 ${KNOWLEDGE.version}。`);
   md.push('第 g 局的种子为 `种子:人数:g`，引擎四条随机流与模拟玩家各用独立种子。逐局结果在同名 .json 里，`--compare` 用它做配对比较。数字只反映模拟玩家，不代表真人桌。', '');
   md.push('## 善良胜率（95% Wilson 区间）', '');

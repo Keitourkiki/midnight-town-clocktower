@@ -377,7 +377,11 @@ if (stateRows.length) {
     const se = [...signs, ...new Array(K * G).fill(0)];
     const fe = [...fixed, ...Array.from({ length: G }, () => fixed).flat()];
     const we = fit(train.map(expand), KE, { prior: pe, lambda: lam, sign: se, fixed: fe });
-    return Object.fromEntries(WIN_GROUPS.map(([name], j) => [name, we.slice(0, K).map((v, k) => v + we[K * (1 + j) + k])]));
+    return Object.fromEntries(WIN_GROUPS.map(([name], j) => [name, we.slice(0, K).map((v, k) => {
+      const value = v + we[K * (1 + j) + k];
+      // 分段偏移可以抵消全局系数，黯月初升要求最终系数仍符合方向约束。
+      return BMR && value * signs[k] < 0 ? 0 : value;
+    })]));
   };
   const groupedPredictor = W => r => predict(r, W[winGroupOf(r.x[seatsIdx])]);
   const games = new Set(rows.map(r => r.g)).size;

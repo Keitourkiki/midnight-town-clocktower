@@ -17,6 +17,7 @@ export function bmrTinkerTool(room, i) {
     room.ledger.push({ t: 'bmr_tinker_pending', day: room.day, seat: i });
     return '将在夜晚结算开始时处理修补匠死亡';
   }
+  room.ledger.push({ t: 'bmr_tinker', day: room.day, seat: i, manual: true });
   const result = bmrResolveDeath(room, i, { by: i });
   const label = `修补匠 ${i + 1} 号`;
   if (result.outcome === 'saved') return label + '被挡下，没有死亡';
@@ -54,6 +55,7 @@ export function bmrStartNight(room) {
 
 export function bmrApplyTinker(room, pending, candidate) {
   if (candidate.key === 'yes' && room.seats[pending.seat].alive && isHealthy(room, pending.seat)) {
+    room.ledger.push({ t: 'bmr_tinker', day: room.day, seat: pending.seat });
     bmrResolveDeath(room, pending.seat, { by: pending.seat });
   }
 }

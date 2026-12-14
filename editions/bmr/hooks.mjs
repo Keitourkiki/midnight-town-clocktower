@@ -50,6 +50,7 @@ export function bmrRevivedChoice(room, i, role) {
 export function bmrOnDawn(room) {
   const revived = room.ledger.filter(e => e.t === 'bmr_revive' && e.day === room.day && room.seats[e.seat].alive);
   if (revived.length) {
+    for (const { seat } of revived) room.ledger.push({ t: 'bmr_returned', day: room.day, seat });
     const names = revived.map(e => `${e.seat + 1} 号「${room.seats[e.seat].name}」`);
     addLog(room, `昨夜 ${names.join('、')} 复活了。`, { cue: 'revive' });
   }
@@ -97,6 +98,7 @@ export function bmrResolveExecution(room, seat) {
       { key: 'yes', label: '保住该玩家' },
       { key: 'no', label: '照常结算处决', kills: [seat] }
     ]);
+    room.ledger.push({ t: 'bmr_pacifist', day: room.day, seat, save: Boolean(save) });
     if (save) {
       room.ledger.push({ t: 'bmr_saved', day: room.day, seat, by: 'pacifist' });
       return { died: false };

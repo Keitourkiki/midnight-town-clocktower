@@ -3,6 +3,7 @@ import crypto from 'node:crypto';
 import { parentPort, workerData } from 'node:worker_threads';
 import { playGameSafe, warmSetupBaselines, seedGame, unseedGame } from '../simulate.mjs';
 import { auditLedger } from './oracle-tb.mjs';
+import { checkBmrRoom } from './oracle-bmr.mjs';
 import { checkSnvRoom } from './oracle-snv.mjs';
 import { setModelVariant } from '../../ai/model.mjs';
 
@@ -11,7 +12,7 @@ const mean = xs => (xs.length ? xs.reduce((a, b) => a + b, 0) / xs.length : null
 /** 基线报表的一行（与 baseline.mjs 原来的串行版本逐字段相同）。 */
 export function baselineRow(r, seed, g) {
   if (!r) return { seed, g, stalled: 1 };
-  const audit = r.room.edition === 'snv' ? checkSnvRoom(r.room) : auditLedger(r.room);
+  const audit = r.room.edition === 'bmr' ? checkBmrRoom(r.room) : r.room.edition === 'snv' ? checkSnvRoom(r.room) : auditLedger(r.room);
   const st = (r.room.stLog || []).filter(d => d.title !== '开局配板与发身份');
   return {
     seed, g, stalled: 0,
@@ -24,6 +25,7 @@ export function baselineRow(r, seed, g) {
     branching: st.filter(d => (d.options || 0) > 1).length,
     checked: audit.checked,
     violations: audit.violations.length,
+    ...(r.room.edition === 'bmr' ? { demon: r.room.setupRoles.find(x => ['zombuul', 'pukka', 'shabaloth', 'po'].includes(x)) } : {}),
     ...(r.room.edition === 'snv' ? { demon: (r.room.setupRoles || []).find(x => ['fanggu', 'vigormortis', 'nodashii', 'vortox'].includes(x)) || null } : {})
   };
 }

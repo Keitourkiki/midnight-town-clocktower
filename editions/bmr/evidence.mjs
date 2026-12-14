@@ -23,7 +23,7 @@ export function bmrWorlds(N, m) {
 export function bmrWorldFacts(room) {
   const deaths = room.seats.map(() => 0);
   const dead = room.seats.map(() => false);
-  const nights = new Map(), daytime = new Set();
+  const nights = new Map(), daytime = new Set(), diedTonight = new Set();
   const last = (room.day || 0) - Number(room.phase === 'night');
   for (const e of room.ledger || []) {
     if (e.day > last && (e.cause === 'night' || e.t === 'bmr_revive')) continue;
@@ -31,8 +31,10 @@ export function bmrWorldFacts(room) {
     if ((e.t !== 'death' && e.t !== 'bmr_feign') || dead[e.seat]) continue;
     deaths[e.seat]++;
     dead[e.seat] = true;
-    if (e.cause === 'night') nights.set(e.day, (nights.get(e.day) || 0) + 1);
-    else daytime.add(e.day);
+    if (e.cause === 'night') {
+      nights.set(e.day, (nights.get(e.day) || 0) + 1);
+      if (e.day === last) diedTonight.add(e.seat);
+    } else daytime.add(e.day);
   }
   // 每晚 0、1、2、至少 3 人死亡的初始似然，留出其他角色造成的死亡和保护。
   const posterior = { zombuul: .25, pukka: .25, shabaloth: .25, po: .25 };
@@ -53,7 +55,7 @@ export function bmrWorldFacts(room) {
       return n === 1 ? 2 : 0;
     });
   }
-  return { posterior, nights, deaths, demonTypes };
+  return { posterior, nights, deaths, diedTonight, demonTypes };
 }
 
 export function bmrWorldPrior(room, W, facts = bmrWorldFacts(room)) {
@@ -90,19 +92,19 @@ export const BMR_PUBLIC_EVIDENCE = {
 };
 
 export function bmrPublicEvidence(e) {
-  return e.t === 'bmr_revive' ? { k: 'bmr_returned', seat: e.seat } : null;
+  return e.t === 'bmr_returned' ? { k: 'bmr_returned', seat: e.seat } : null;
 }
 
 // 赌徒与驱魔人只分享自己的尝试和黎明公告，不能得知赌错、被保护或驱魔命中与否。
 export function bmrObservations(room) {
   const today = room.ledger.filter(e => e.day === room.day);
-  const died = today.filter(e => (e.t === 'death' || e.t === 'bmr_feign') && e.cause === 'night');
+  const { diedTonight } = bmrWorldFacts({ ...room, phase: 'day' });
   for (const { t, seat, role, targets, chars } of today) {
     if (t !== 'act' || !targets?.length || !['gambler', 'exorcist'].includes(role)) continue;
     if (!today.some(e => e.t === 'bmr_woke' && e.seat === seat)) continue;
     const ev = role === 'gambler'
-      ? { k: 'bmr_gambler', target: targets[0], guess: chars[0], survived: !died.some(e => e.seat === seat) }
-      : { k: 'bmr_exorcist', target: targets[0], quiet: !died.length };
+      ? { k: 'bmr_gambler', target: targets[0], guess: chars?.[0], survived: !diedTonight.has(seat) }
+      : { k: 'bmr_exorcist', target: targets[0], quiet: !diedTonight.size };
     room.ledger.push({ t: 'bmr_observation', day: room.day, seat, role, ev });
   }
 }

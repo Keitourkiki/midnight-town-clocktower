@@ -227,6 +227,12 @@ export function runNightQueue(room) {
       k = at;
     }
   }
+  // 无需唤醒某名玩家的整夜裁定。与普通步骤共用挂起、续跑和去重机制。
+  if (ed.beforeDawn && !room.night.done.includes('beforeDawn')) {
+    const decision = ed.beforeDawn(room);
+    if (decision && !settleDecision(room, { ...decision, stepKey: 'beforeDawn' })) return;
+    room.night.done.push('beforeDawn');
+  }
   if (room.night.holdUntil && clockNow() < room.night.holdUntil) {
     room.night.awaitDawn = true;
     room.updatedAt = clockNow();
@@ -374,7 +380,7 @@ function finishDawn(room) {
   room.stPending = null;
   room.lastExecutedSeat = null;
   const names = deaths.map(i => `${i + 1} 号「${room.seats[i].name}」`);
-  if (room.day === 1) {
+  if (room.day === 1 && (!names.length || !editionOf(room).announceFirstNightDeaths)) {
     addLog(room, '☀ 第 1 天黎明到来，昨夜是个平安夜，无人死亡。');
   } else if (names.length) {
     addLog(room, `☀ 第 ${room.day} 天黎明到来，昨夜 ${names.join('、')} 惨遭杀害！`);

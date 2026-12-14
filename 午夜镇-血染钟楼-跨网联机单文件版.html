@@ -3,7 +3,7 @@
 <html lang="zh-CN">
 <head>
   <meta charset="utf-8">
-  <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'sha256-xGiyyD97xCRWBrW/Z706qkeTjuyXMLxb8bi21R4xtvk='; style-src 'self' 'unsafe-inline'; img-src 'self' data:; connect-src 'self' http://localhost:3000 http://127.0.0.1:* ws://127.0.0.1:* wss://broker-cn.emqx.io:8084 wss://broker.emqx.io:8084; base-uri 'none'">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'sha256-aN6brGKfp/Xe3+W7x6o3HxvZJsOOyS/Qeq2gKDp0RHw='; style-src 'self' 'unsafe-inline'; img-src 'self' data:; connect-src 'self' http://localhost:3000 http://127.0.0.1:* ws://127.0.0.1:* wss://broker-cn.emqx.io:8084 wss://broker.emqx.io:8084; base-uri 'none'">
   <meta name="viewport" content="width=device-width,initial-scale=1">
   <meta name="theme-color" content="#121316">
   <title>午夜镇 · 血染钟楼（多人联机版）</title>
@@ -5430,6 +5430,12 @@ function runNightQueue(room) {
       k = at;
     }
   }
+  // 无需唤醒某名玩家的整夜裁定。与普通步骤共用挂起、续跑和去重机制。
+  if (ed.beforeDawn && !room.night.done.includes('beforeDawn')) {
+    const decision = ed.beforeDawn(room);
+    if (decision && !settleDecision(room, { ...decision, stepKey: 'beforeDawn' })) return;
+    room.night.done.push('beforeDawn');
+  }
   if (room.night.holdUntil && clockNow() < room.night.holdUntil) {
     room.night.awaitDawn = true;
     room.updatedAt = clockNow();
@@ -5577,7 +5583,7 @@ function finishDawn(room) {
   room.stPending = null;
   room.lastExecutedSeat = null;
   const names = deaths.map(i => `${i + 1} 号「${room.seats[i].name}」`);
-  if (room.day === 1) {
+  if (room.day === 1 && (!names.length || !editionOf(room).announceFirstNightDeaths)) {
     addLog(room, '☀ 第 1 天黎明到来，昨夜是个平安夜，无人死亡。');
   } else if (names.length) {
     addLog(room, `☀ 第 ${room.day} 天黎明到来，昨夜 ${names.join('、')} 惨遭杀害！`);

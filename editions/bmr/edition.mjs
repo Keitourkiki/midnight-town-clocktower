@@ -1,3 +1,4 @@
+import { BMR_WIN_FEATURES, bmrStateFeatures, bmrWinCoefFor } from './winmodel.mjs';
 import { BMR_INFO_EVIDENCE, BMR_PUBLIC_EVIDENCE, bmrObservations, bmrPublicEvidence, bmrWorldFacts, bmrWorldPrior, bmrWorlds } from './evidence.mjs';
 import { BMR_GROUPS, BMR_ROLES } from './roles.mjs';
 import { BMR_GUIDE } from './guide.mjs';
@@ -57,6 +58,7 @@ export function bmrEdition() {
     worlds: bmrWorlds,
     worldFacts: bmrWorldFacts,
     worldPrior: bmrWorldPrior,
+    winModel: { names: BMR_WIN_FEATURES, features: bmrStateFeatures, coefFor: bmrWinCoefFor },
     planSetup: bmrPlanSetup,
     validateSetup: bmrValidateSetup,
     describeSetup: bmrDescribeSetup,

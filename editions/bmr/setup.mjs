@@ -1,6 +1,9 @@
+import { normalizeStConfig, targetWithJitter, temperatureOf } from '../../ai/config.mjs';
+import { logistic } from '../../ai/math.mjs';
+import { BMR_ROLE_STRENGTH, BMR_SETUP_BIAS } from './knowledge.mjs';
 // 黯月初升的恶魔不改变配比。只有教父改变外来者数，镇民反向调整。
 import { softPick } from '../../ai/choice.mjs';
-import { pick, setupRand, shuffle } from '../../core/random.mjs';
+import { pick, seededRandom, setupRand, shuffle } from '../../core/random.mjs';
 import { addReminder, clearReminders } from '../../rules/reminders.mjs';
 import { getBaseSetup } from '../../rules/setup-counts.mjs';
 import { addLog } from '../../rules/log.mjs';
@@ -69,7 +72,8 @@ export function bmrDescribeSetup({ roles, grandchild, lunaticDemon }) {
   if (grandchild != null) notes.push(`祖母的孙子：${grandchild + 1}号【${BMR_ROLES[roles[grandchild]][0]}】`);
   else if (roles.includes('grandmother')) notes.push('⚠ 没有其他善良玩家，无法指定孙子。');
   if (lunaticDemon) notes.push(`疯子所见的身份：【${BMR_ROLES[lunaticDemon][0]}】`);
-  return { notes, pGood: null, score: null, good: null, evil: null };
+  const score = bmrSetupScore(roles);
+  return { notes, pGood: logistic(score + BMR_SETUP_BIAS[roles.length]), score, good: null, evil: null };
 }
 
 function bmrCombinations(size, count) {
@@ -126,13 +130,39 @@ export function bmrAssignRoles(bag, seatInfo = null, cfg = {}) {
   }, 0.04);
 }
 
+const BMR_SETUP_MOMENTS = new Map();
+const bmrSetupScore = roles => roles.reduce((sum, r) => sum + BMR_ROLE_STRENGTH[r], 0);
+
+export function bmrSetupZ(roles) {
+  const n = roles.length;
+  if (!BMR_SETUP_MOMENTS.has(n)) {
+    // 独立随机流，冷热缓存与其他剧本的历史均不会改变本局配板。
+    const rng = seededRandom('bmr-scale:' + n);
+    const xs = Array.from({ length: 1024 }, () => bmrSetupScore(bmrSampleBag(n, rng)));
+    const mean = xs.reduce((a, b) => a + b) / xs.length;
+    const sd = Math.sqrt(xs.reduce((a, x) => a + (x - mean) ** 2, 0) / xs.length);
+    BMR_SETUP_MOMENTS.set(n, { mean, sd });
+  }
+  const { mean, sd } = BMR_SETUP_MOMENTS.get(n);
+  return sd ? (bmrSetupScore(roles) - mean) / sd : 0;
+}
+
 export function bmrPlanSetup(room, { seatInfo } = {}) {
-  const roles = bmrAssignRoles(bmrSampleBag(room.seats.length), seatInfo, room.stConfig ?? {});
+  const n = room.seats.length;
+  const cfg = normalizeStConfig(room.stConfig);
+  const target = targetWithJitter(cfg, room.stTargetJitter);
+  const demonVariety = target != null && setupRand() < .6;
+  const fixed = demonVariety ? pick(BMR_GROUPS.demon, setupRand) : undefined;
+  const bag = target == null ? bmrSampleBag(n) : softPick(
+    Array.from({ length: 48 }, () => bmrSampleBag(n, setupRand, fixed)),
+    roles => -Math.abs(logistic(bmrSetupScore(roles) + BMR_SETUP_BIAS[n]) - target), temperatureOf(cfg));
+  const roles = bmrAssignRoles(bag, seatInfo, cfg);
   const draft = bmrValidateSetup(room, { roles });
-  return { ...draft, ...bmrDescribeSetup(draft) };
+  return { ...draft, ...bmrDescribeSetup(draft), target, demonVariety };
 }
 
 export function bmrOnSetup(room, plan) {
+  room.setupZ = Math.round(bmrSetupZ(plan.roles) * 1000) / 1000;
   clearReminders(room, r => r.key === 'grandchild');
   const by = plan.roles.indexOf('grandmother');
   if (by >= 0 && plan.grandchild != null) addReminder(room, { key: 'grandchild', seat: plan.grandchild, by, source: 'grandmother', while: 'always' });

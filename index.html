@@ -3,7 +3,7 @@
 <html lang="zh-CN">
 <head>
   <meta charset="utf-8">
-  <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'sha256-dBWAg72BNS40MC+sSdf1IoQguxXY+Xxwi7QFp9UQ/CM='; style-src 'self' 'unsafe-inline'; img-src 'self' data:; connect-src 'self' http://localhost:3000 http://127.0.0.1:* ws://127.0.0.1:* wss://broker-cn.emqx.io:8084 wss://broker.emqx.io:8084; base-uri 'none'">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'sha256-TZaUnxmWglIAd9XH4TBSpaIm9xyy1oDalO0rYenIvYk='; style-src 'self' 'unsafe-inline'; img-src 'self' data:; connect-src 'self' http://localhost:3000 http://127.0.0.1:* ws://127.0.0.1:* wss://broker-cn.emqx.io:8084 wss://broker.emqx.io:8084; base-uri 'none'">
   <meta name="viewport" content="width=device-width,initial-scale=1">
   <meta name="theme-color" content="#121316">
   <title>午夜镇 · 血染钟楼（多人联机版）</title>
@@ -834,322 +834,12 @@ const ROLE_GROUPS = {
   demon:     ['imp']
 };
 
-// ── ai/worlds.mjs ──
-// 可能世界的枚举：所有"恶魔座位 + 爪牙集合"组合（按人数缓存）。
+// ── ai/math.mjs ──
+// 数值小工具。
 
-const COMBOS = new Map();
-function combos(n, k) {
-  const key = `${n}:${k}`;
-  if (COMBOS.has(key)) return COMBOS.get(key);
-  const out = [];
-  const cur = [];
-  (function rec(start) {
-    if (cur.length === k) return void out.push([...cur]);
-    for (let i = start; i < n; i++) {
-      cur.push(i);
-      rec(i + 1);
-      cur.pop();
-    }
-  })(0);
-  COMBOS.set(key, out);
-  return out;
-}
-
-const WORLDS = new Map();
-function worlds(N, m) {
-  const key = `${N}:${m}`;
-  if (WORLDS.has(key)) return WORLDS.get(key);
-  const demon = [];
-  const mask = [];
-  for (let d = 0; d < N; d++) {
-    const others = Array.from({ length: N }, (_, i) => i).filter(i => i !== d);
-    for (const c of combos(N - 1, m)) {
-      let msk = 1 << d;
-      for (const j of c) msk |= 1 << others[j];
-      demon.push(d);
-      mask.push(msk);
-    }
-  }
-  const W = { n: demon.length, demon: Int8Array.from(demon), mask: Int32Array.from(mask) };
-  WORLDS.set(key, W);
-  return W;
-}
-
-function popcount(x) {
-  x -= (x >>> 1) & 0x55555555;
-  x = (x & 0x33333333) + ((x >>> 2) & 0x33333333);
-  return (((x + (x >>> 4)) & 0x0f0f0f0f) * 0x01010101) >>> 24;
-}
-
-function adjPairs(mask, N) {
-  const rot = (mask >>> 1) | ((mask & 1) << (N - 1));
-  return popcount(mask & rot);
-}
-
-// ── editions/bmr/roles.mjs ──
-const BMR_ROLES = {
-  // 镇民（13）
-  grandmother: ['祖母',       '镇民', '在你的首个夜晚，你会得知一名善良玩家和他的角色。如果恶魔杀死了他，你也会死亡。', '👵', 'good'],
-  sailor:      ['水手',       '镇民', '每个夜晚，你要选择一名存活的玩家：你或他之一会醉酒直到下个黄昏。你不会死亡。', '⚓', 'good'],
-  chambermaid: ['侍女',       '镇民', '每个夜晚，你要选择除你以外的两名存活的玩家：你会得知他们中有几人在当晚因其自身能力而被唤醒。', '🛏', 'good'],
-  exorcist:    ['驱魔人',     '镇民', '每个夜晚*，你要选择一名玩家（与上个夜晚不同）：如果你选中了恶魔，他会得知你是驱魔人，但他当晚不会因其自身能力被唤醒。', '✝', 'good'],
-  innkeeper:   ['旅店老板',   '镇民', '每个夜晚*，你要选择两名玩家：他们当晚不会死亡，但其中一人会醉酒直到下个黄昏。', '🍻', 'good'],
-  gambler:     ['赌徒',       '镇民', '每个夜晚*，你要选择一名玩家并猜测该玩家的角色：如果你猜错了，你会死亡。', '🎲', 'good'],
-  gossip:      ['造谣者',     '镇民', '每个白天，你可以公开发表一个声明。如果该声明正确，在当晚会有一名玩家死亡。', '🗣', 'good'],
-  courtier:    ['侍臣',       '镇民', '每局游戏限一次，在夜晚时，你可以选择一个角色：如果该角色在场，该角色之一从当晚开始醉酒三天三夜。', '🎭', 'good'],
-  professor:   ['教授',       '镇民', '每局游戏限一次，在夜晚时*，你可以选择一名死亡的玩家：如果他是镇民，你会将他起死回生。', '🧪', 'good'],
-  minstrel:    ['吟游诗人',   '镇民', '当一名爪牙死于处决时，除了你和旅行者以外的所有其他玩家醉酒直到明天黄昏。', '🎻', 'good'],
-  tealady:     ['茶艺师',     '镇民', '如果与你邻近的两名存活的玩家是善良的，他们不会死亡。', '🍵', 'good'],
-  pacifist:    ['和平主义者', '镇民', '被处决的善良玩家可能不会死亡。', '🕊', 'good'],
-  fool:        ['弄臣',       '镇民', '当你首次将要死亡时，你不会死亡。', '🃏', 'good'],
-
-  // 外来者（4）
-  tinker:      ['修补匠', '外来者', '你随时可能死亡。', '🔧', 'good'],
-  moonchild:   ['月之子', '外来者', '当你得知你死亡时，你要公开选择一名存活的玩家。如果他是善良的，在当晚他会死亡。', '🌙', 'good'],
-  goon:        ['莽夫',   '外来者', '每个夜晚，首个使用其自身能力选择了你的玩家会醉酒直到下个黄昏。你会转变为他的阵营。', '👊', 'good'],
-  lunatic:     ['疯子',   '外来者', '你以为你是一个恶魔，但其实你不是。恶魔知道你是疯子以及你在每个夜晚选择了哪些玩家。', '🌑', 'good'],
-
-  // 爪牙（4）
-  godfather:      ['教父',       '爪牙', '在你的首个夜晚，你会得知有哪些外来者角色在场。如果有外来者在白天死亡，你会在当晚被唤醒并且你要选择一名玩家：他死亡。［-1或+1外来者］', '🤵', 'evil'],
-  devilsadvocate:  ['魔鬼代言人', '爪牙', '每个夜晚，你要选择一名存活的玩家（与上个夜晚不同）：如果明天白天他被处决，他不会死亡。', '⚖', 'evil'],
-  assassin:        ['刺客',       '爪牙', '每局游戏限一次，在夜晚时*，你可以选择一名玩家：他死亡，即使因为任何原因让他不会死亡。', '🗡', 'evil'],
-  mastermind:      ['主谋',       '爪牙', '如果恶魔因为死于处决而因此导致游戏结束时，再额外进行一个夜晚和一个白天。在那个白天如果有玩家被处决，他的阵营落败。', '🕴', 'evil'],
-
-  // 恶魔（4）
-  zombuul:   ['僵怖',   '恶魔', '每个夜晚*，如果今天白天没有人死亡，你会被唤醒并要选择一名玩家：他死亡。当你首次死亡后，你仍存活，但会被当作死亡。', '🧟', 'evil'],
-  pukka:     ['普卡',   '恶魔', '每个夜晚，你要选择一名玩家：他中毒。上个因你的能力中毒的玩家会死亡并恢复健康。', '🦂', 'evil'],
-  shabaloth: ['沙巴洛斯', '恶魔', '每个夜晚*，你要选择两名玩家：他们死亡。你上个夜晚选择过且当前死亡的玩家之一可能会被你反刍。', '👹', 'evil'],
-  po:        ['珀',     '恶魔', '每个夜晚*，你可以选择一名玩家：他死亡。如果你上次选择时没有选择任何玩家，当晚你要选择三名玩家：他们死亡。', '🌺', 'evil']
-};
-
-const BMR_GROUPS = {
-  townsfolk: ['grandmother', 'sailor', 'chambermaid', 'exorcist', 'innkeeper', 'gambler', 'gossip', 'courtier', 'professor', 'minstrel', 'tealady', 'pacifist', 'fool'],
-  outsider: ['tinker', 'moonchild', 'goon', 'lunatic'],
-  minion: ['godfather', 'devilsadvocate', 'assassin', 'mastermind'],
-  demon: ['zombuul', 'pukka', 'shabaloth', 'po']
-};
-
-// ── editions/bmr/evidence.mjs ──
-// 带类型的世界只缓存静态组合。复活假设会重新打开已排除的恶魔座位。
-
-const BMR_WORLDS = new Map();
-function bmrWorlds(N, m) {
-  const key = N + ':' + m;
-  if (!BMR_WORLDS.has(key)) {
-    const base = worlds(N, m);
-    const n = 2 * base.n;
-    const demon = new Int8Array(n), mask = new Int32Array(n), type = new Int8Array(n);
-    for (const offset of [0, base.n]) {
-      demon.set(base.demon, offset);
-      mask.set(base.mask, offset);
-    }
-    type.fill(1, base.n);
-    BMR_WORLDS.set(key, { n, demon, mask, type });
-  }
-  return BMR_WORLDS.get(key);
-}
-
-// 只取公开生死，忽略死因来源、阵营与驱魔是否命中。假死后的真死不会再公告。
-function bmrWorldFacts(room) {
-  const deaths = room.seats.map(() => 0);
-  const dead = room.seats.map(() => false);
-  const nights = new Map(), daytime = new Set();
-  const last = (room.day || 0) - Number(room.phase === 'night');
-  for (const e of room.ledger || []) {
-    if (e.day > last && (e.cause === 'night' || e.t === 'bmr_revive')) continue;
-    if (e.t === 'bmr_revive') dead[e.seat] = false;
-    if ((e.t !== 'death' && e.t !== 'bmr_feign') || dead[e.seat]) continue;
-    deaths[e.seat]++;
-    dead[e.seat] = true;
-    if (e.cause === 'night') nights.set(e.day, (nights.get(e.day) || 0) + 1);
-    else daytime.add(e.day);
-  }
-  // 每晚 0、1、2、至少 3 人死亡的初始似然，留出其他角色造成的死亡和保护。
-  const posterior = { zombuul: .25, pukka: .25, shabaloth: .25, po: .25 };
-  for (let day = 2; day <= last; day++) {
-    const count = Math.min(3, nights.get(day) || 0);
-    posterior.zombuul *= (daytime.has(day - 1) ? [.68, .23, .07, .02] : [.31, .49, .15, .05])[count];
-    posterior.pukka *= [.3, .5, .15, .05][count];
-    posterior.shabaloth *= [.16, .34, .38, .12][count];
-    posterior.po *= [.39, .34, .14, .13][count];
-    const z = Object.values(posterior).reduce((a, b) => a + b);
-    for (const k of Object.keys(posterior)) posterior[k] /= z;
-  }
-  // 位 0 为普通恶魔，位 1 为僵怖。假设处决首次死亡者时允许假死。
-  function demonTypes(hyp = {}) {
-    return deaths.map((n, i) => {
-      if (hyp.kills?.includes(i)) return n === 0 ? 2 : 0;
-      if (!dead[i] || hyp.revives?.includes(i)) return 3;
-      return n === 1 ? 2 : 0;
-    });
-  }
-  return { posterior, nights, deaths, demonTypes };
-}
-
-function bmrWorldPrior(room, W, facts = bmrWorldFacts(room)) {
-  const types = facts.demonTypes();
-  const p = facts.posterior.zombuul;
-  // 每类先验平分给合法座位。未开放的座位保留单座权重，评估时再按假设过滤。
-  const weights = [1 - p, p].map((v, t) => v / Math.max(1, types.filter(x => x & (1 << t)).length));
-  return Float64Array.from(W.type, t => weights[t]);
-}
-
-const BMR_INFO_EVIDENCE = {
-  bmr_grandmother: { holds: (e, d, mask) => !(mask & (1 << e.child)), noise: (e, N, m) => (N - m - 1) / N },
-  bmr_chambermaid: {
-    // 世界中只有恶魔类别可知，另一座位的唤醒概率边缘化。首夜只有普卡能主动选择。
-    lik(e, d, mask, N, alive, tm, type) {
-      if (!e.pair.includes(d)) return [.25, .5, .25][e.count];
-      const wake = tm.day === 1 ? (type ? 0 : 1 / 3) : type ? .38 : .8;
-      return [(1 - wake) / 2, .5, wake / 2][e.count];
-    }, noise: () => 1 / 3
-  },
-  bmr_gambler: {
-    lik(e, d, mask, N, alive, tm, type) {
-      const plausible = BMR_GROUPS.demon.includes(e.guess)
-        ? e.target === d && Boolean(type) === (e.guess === 'zombuul')
-        : e.target !== d && Boolean(mask & (1 << e.target)) === BMR_GROUPS.minion.includes(e.guess);
-      return plausible === e.survived ? 1 : e.survived ? .32 : .75;
-    }
-  },
-  bmr_exorcist: { lik: (e, d) => d !== e.target ? 1 : e.quiet ? 1.7 : .65 }
-};
-
-const BMR_PUBLIC_EVIDENCE = {
-  bmr_returned: (e, d) => d === e.seat ? .15 : 1
-};
-
-function bmrPublicEvidence(e) {
-  return e.t === 'bmr_revive' ? { k: 'bmr_returned', seat: e.seat } : null;
-}
-
-// 赌徒与驱魔人只分享自己的尝试和黎明公告，不能得知赌错、被保护或驱魔命中与否。
-function bmrObservations(room) {
-  const today = room.ledger.filter(e => e.day === room.day);
-  const died = today.filter(e => (e.t === 'death' || e.t === 'bmr_feign') && e.cause === 'night');
-  for (const { t, seat, role, targets, chars } of today) {
-    if (t !== 'act' || !targets?.length || !['gambler', 'exorcist'].includes(role)) continue;
-    if (!today.some(e => e.t === 'bmr_woke' && e.seat === seat)) continue;
-    const ev = role === 'gambler'
-      ? { k: 'bmr_gambler', target: targets[0], guess: chars[0], survived: !died.some(e => e.seat === seat) }
-      : { k: 'bmr_exorcist', target: targets[0], quiet: !died.length };
-    room.ledger.push({ t: 'bmr_observation', day: room.day, seat, role, ev });
-  }
-}
-
-// ── editions/bmr/guide.mjs ──
-const BMR_GUIDE = {
-  title: '黯月初升 · 玩法指南',
-  sections: [
-    {
-      h: '从第一天开始记死亡时间',
-      items: [
-        '把白天被处决的人、实际死亡的人和次日黎明公布的死者分开记。处决可能无人死亡，夜里也可能有多人死亡或有人复活。',
-        '能力中的星号表示首夜除外。每天讨论时先还原前一天发生的事，再核对夜里谁选择了谁。普卡的中毒和死亡就分属两个夜晚。',
-        '僵怖第一次死亡后仍能行动。若怀疑死者中藏着恶魔，可以再次提名看起来已经死亡的玩家。'
-      ]
-    },
-    {
-      h: '如何核对信息',
-      items: [
-        '先请大家各自报出选择，再讨论谁可能醉酒。若两人先后选中过莽夫，选择顺序会影响判断。',
-        '公开声明时尽量只说一件可以核实的事。其他玩家也可以发表声明，给真正的造谣者打掩护。',
-        '处决后对局还在继续，先回顾主谋是否可能在场。额外一天里，处决善良玩家会让善良阵营落败。'
-      ]
-    }
-  ],
-  tips: {
-    grandmother: '先让孙子独立说出身份，再私下核对。公开你们的关系可能让恶魔一次带走两人。',
-    sailor: '记下每晚选过谁，次日问对方的能力是否正常，再判断醉酒落在了谁身上。',
-    chambermaid: '连续两晚保留一名目标，只换另一名，再对照两晚各自应该醒来的角色。',
-    exorcist: '提前准备两个交替目标。即使当晚有人死亡，也要考虑造谣者等其他死因。',
-    innkeeper: '保护关键玩家后，次日提醒两人各自核对信息，其中一人可能醉酒。',
-    gambler: '先与目标核对角色，再决定要不要下注。即使活到天亮，也要考虑醉酒和保护。',
-    gossip: '把声明原话和日期记下来。尽量用一个明确的座位或角色，让次日的死亡更容易解释。',
-    courtier: '先根据死亡节奏锁定一个角色，再发动能力，记好效果覆盖的三个夜晚。',
-    professor: '先问清死者生前的角色和行动记录。选中外来者也会消耗这次机会。',
-    minstrel: '疑似爪牙被处决后，把下一晚的信息单独标记，第二天再找其他证据核对。',
-    tealady: '每次有人死亡或复活后，沿两个方向重新找最近的存活邻座，再判断保护是否成立。',
-    pacifist: '有人被处决却活了下来，先询问其他保护来源，别急着替他担保。',
-    fool: '第一次逃过死亡时先查是否还有其他保护，弄清自己的一次免死是否已经消耗。',
-    tinker: '有重要线索就尽早分享。你可能随时死亡，别把自己的死当成恶魔行动的确证。',
-    moonchild: '提前准备一名可疑的存活目标，得知死讯时公开选择，便于大家次日追查死因。',
-    goon: '私下记录每次阵营变化和可能选中你的人，临近终局时尤其要确认当前阵营。',
-    lunatic: '若你选择的人连续存活，试着私下核实同伴身份，也要考虑真恶魔可能故意配合你的选择。',
-    godfather: '把首夜得知的外来者名单记好。白天有人死亡时，提前想好当晚可能要选择的目标。',
-    devilsadvocate: '每天留意谁最可能被处决，交替安排保护，避免连续两晚选择同一人。',
-    assassin: '留意多次逃过死亡的玩家，把唯一一次行动留给最需要突破保护的时机。',
-    mastermind: '恶魔被处决后别急着暴露身份。想好额外一天怎样说服大家处决善良玩家。',
-    zombuul: '记录白天是否真的有人死亡。假死后留好幽灵票，也要留意谁正准备再次提名你。',
-    pukka: '分两列记录今晚下毒与上晚中毒的目标，避免把预期死亡时间算早一晚。',
-    shabaloth: '记住上一晚的两名目标，若其中一人复活，重新评估他能带回哪些线索。',
-    po: '决定是否蓄力前，先估计自己能否活到下次行动，再准备三个不同的目标。'
-  },
-};
-
-// ── ai/config.mjs ──
-// AI 说书人的风格配置：模式（目标胜率）、强度（温度）、白天即时裁定的预设。
-
-// ───────────────────────── 配置 ─────────────────────────
-
-const ST_MODES = {
-  balanced: { label: '平衡局 · 目标五五开', target: 0.5 },
-  newbie:   { label: '新手友好 · 略偏善良', target: 0.6 },
-  hard:     { label: '高难挑战 · 略偏邪恶', target: 0.4 },
-  random:   { label: '纯随机 · 说书人不干预', target: null }
-};
-
-const ST_INTENSITIES = [
-  { value: 0.4, label: '轻度干预' },
-  { value: 0.7, label: '标准干预' },
-  { value: 1, label: '强力干预' }
-];
-
-// 白天的即时裁定不能停下来等说书人（停顿本身会泄露"目标是陌客/提名者是间谍"），
-// 所以由真人说书人预先设定：ai = 交给 AI 按局势决定，yes / no = 固定登记 / 不登记。
-const RULING_VALUES = ['ai', 'yes', 'no'];
-
-// pause：真人说书人在哪些夜间步骤暂停。branch = 只在有实质分歧（多个候选或醉/毒）时停；all = 每条信息都停。
-// seating：ai = 按局势决定谁拿哪个身份；random = 官方流程，配板后随机落座。
-// rotation：是否按玩家历史做身份/阵营轮换（固定车队可关闭，避免"连当三把好人这把必是邪恶"的场外推理）。
-function normalizeStConfig(cfg) {
-  const mode = cfg && ST_MODES[cfg.mode] ? cfg.mode : 'balanced';
-  const n = Number(cfg?.intensity);
-  const intensity = Number.isFinite(n) ? Math.max(0, Math.min(1, n)) : 0.7;
-  const r = cfg?.rulings || {};
-  const ruling = v => (RULING_VALUES.includes(v) ? v : 'ai');
-  return {
-    mode,
-    intensity,
-    rulings: { recluseSlayer: ruling(r.recluseSlayer), spyVirgin: ruling(r.spyVirgin),
-      ...(r.pacifist != null ? { pacifist: ruling(r.pacifist) } : {}) },
-    pause: cfg?.pause === 'all' ? 'all' : 'branch',
-    seating: cfg?.seating === 'random' ? 'random' : 'ai',
-    rotation: cfg?.rotation !== false
-  };
-}
-
-function targetOf(cfg) {
-  return ST_MODES[cfg.mode].target;
-}
-
-/** 本局的实际目标：风格目标 + 开局抽出的隐藏偏移。配板与夜间裁定使用同一个目标，避免开局先按五五开、入夜又突然朝另一边纠偏。 */
-function targetWithJitter(cfg, jitter = 0) {
-  const base = targetOf(cfg);
-  if (base == null) return null;
-  return Math.max(0.25, Math.min(0.75, base + (Number(jitter) || 0)));
-}
-
-// 强度越高越接近"总选最优"；保留随机性，避免玩家从信息好坏反推局势。
-function temperatureOf(cfg) {
-  return 0.004 + 0.06 * (1 - cfg.intensity);
-}
-
-function nearestKey(table, x) {
-  const keys = Object.keys(table || {}).map(Number);
-  if (!keys.length) return null;
-  return table[keys.reduce((a, b) => (Math.abs(b - x) < Math.abs(a - x) ? b : a))];
-}
+const logistic = x => 1 / (1 + Math.exp(-x));
+const clamp01 = (x, lo = 0.02, hi = 0.98) => Math.max(lo, Math.min(hi, x));
+const round2 = x => Math.round(x * 100) / 100;
 
 // ── editions/tb/knowledge.mjs ──
 // AI 说书人的"社区经验"（暗流涌动）：所有可由人调整的先验知识都集中在这里。
@@ -1317,6 +1007,226 @@ const KNOWLEDGE = {
   ]
 };
 
+// ── ai/knowledge.mjs ──
+// 读取社区经验里的角色强度（支持按人数分段线性插值）。
+
+
+/** 读取角色强度：支持单个数或按人数分段线性插值。 */
+function knowledgeStrength(key, seatCount) {
+  const v = KNOWLEDGE.roleStrength[key];
+  if (v == null) return { value: 0, perSize: false };
+  if (typeof v === 'number') return { value: v, perSize: false };
+  const pts = Object.entries(v).map(([n, x]) => [Number(n), Number(x)]).sort((a, b) => a[0] - b[0]);
+  const n = seatCount;
+  if (n <= pts[0][0]) return { value: pts[0][1], perSize: true };
+  for (let i = 1; i < pts.length; i++) {
+    if (n <= pts[i][0]) {
+      const [n0, x0] = pts[i - 1];
+      const [n1, x1] = pts[i];
+      return { value: x0 + ((x1 - x0) * (n - n0)) / (n1 - n0), perSize: true };
+    }
+  }
+  return { value: pts[pts.length - 1][1], perSize: true };
+}
+
+// ── rules/setup-counts.mjs ──
+// 官方配板人数表（镇民/外来者/爪牙/恶魔数量）。
+
+const SETUP_TABLE = {
+  5:  { townsfolk: 3, outsider: 0, minion: 1, demon: 1 },
+  6:  { townsfolk: 3, outsider: 1, minion: 1, demon: 1 },
+  7:  { townsfolk: 5, outsider: 0, minion: 1, demon: 1 },
+  8:  { townsfolk: 5, outsider: 1, minion: 1, demon: 1 },
+  9:  { townsfolk: 5, outsider: 2, minion: 1, demon: 1 },
+  10: { townsfolk: 7, outsider: 0, minion: 2, demon: 1 },
+  11: { townsfolk: 7, outsider: 1, minion: 2, demon: 1 },
+  12: { townsfolk: 7, outsider: 2, minion: 2, demon: 1 },
+  13: { townsfolk: 9, outsider: 0, minion: 3, demon: 1 },
+  14: { townsfolk: 9, outsider: 1, minion: 3, demon: 1 },
+  15: { townsfolk: 9, outsider: 2, minion: 3, demon: 1 }
+};
+
+function clampSeatCount(n) {
+  const num = Number(n);
+  if (!Number.isFinite(num)) return 7;
+  return Math.max(5, Math.min(15, Math.round(num)));
+}
+
+function getBaseSetup(seatCount) {
+  const c = clampSeatCount(seatCount);
+  return { ...(SETUP_TABLE[c] || SETUP_TABLE[7]) };
+}
+
+// ── ai/strength.mjs ──
+// 角色强度与伪装价值（先验来自社区经验），以及信息角色分类。
+
+
+// ───────────────────────── 角色强度 ─────────────────────────
+
+// 角色强度、组合修正、伪装价值等先验全部来自 editions/tb/knowledge.mjs，可由社区经验覆盖。
+
+const INFO_ROLES = new Set(['washerwoman', 'librarian', 'investigator', 'chef', 'empath', 'fortune', 'undertaker', 'ravenkeeper']);
+const ONGOING_INFO = new Set(['empath', 'fortune', 'undertaker', 'ravenkeeper']);
+
+/**
+ * 角色强度。按人数分段给出的值直接插值；单个数值时，外来者/爪牙按 sizeScaling 随人数放大
+ * （人少时每个外来者、每个爪牙的影响更大）。
+ */
+function roleStrength(key, seatCount) {
+  const n = clampSeatCount(seatCount);
+  const { value, perSize } = knowledgeStrength(key, n);
+  if (perSize) return value;
+  const scale = KNOWLEDGE.sizeScaling?.[roleTeam(key)] || 0;
+  return value * (1 + (10 - n) * scale);
+}
+
+const bluffValue = k => KNOWLEDGE.bluffValue?.[k] ?? 0.5;
+
+// ── rules/reminders.mjs ──
+// 提醒标记（魔典上的 reminder token）：中毒、僧侣保护、红鲱鱼、管家主人等附着在座位上的状态。
+//
+// room.reminders = [{ key, seat, by, source, until }]
+//   key    标记种类：'poisoned' | 'protected' | 'red_herring' | 'master' | 'drunk' | 'cursed' | 'mad' | 'twin' | 'used' | 'abnormal'…
+//   seat   标记放在哪个座位上
+//   by     施加者的座位（没有时为 null）
+//   source 来源：施加者的角色，或 'st'（说书人用魔典工具手动设置）
+//   until  何时自动移除：'night' = 下一个夜晚开始结算时；null = 一直保留，直到被替换或手动清除
+//   while  何时生效：'always' = 一直生效；缺省 = 施加者存活并且仍持有来源角色的能力（投毒者的毒、亡骨魔的毒、哲学家造成的醉酒）；
+//          其他取值由剧本的 reminderWhile[取值](room, r, roles) 判断（梦殒春宵的 'philosopher'、'vigor'）
+//   其他字段按种类附带，例如 mad 的 role（要"疯狂"证明的角色）
+//
+// 旧版本房间把这些状态存在 room.poisoned / poisonedBy / stPoison / monkProtected / redHerring 与座位的 masterSeat 上，
+// 第一次读取时原地迁移过来（视图、对局记录、云快照里的字段名和取值不变）。
+
+
+const LEGACY_ROOM_FIELDS = ['poisoned', 'poisonedBy', 'stPoison', 'monkProtected', 'redHerring'];
+
+function migrateReminders(room) {
+  const list = [];
+  // 旧版的 poisonedBy 为空表示更早版本的手动中毒：仍按投毒者的毒处理（入夜结算时清掉），与旧逻辑一致。
+  if (room.poisoned != null) list.push({ key: 'poisoned', seat: room.poisoned, by: room.poisonedBy ?? null, source: 'poisoner', until: 'night' });
+  if (room.stPoison != null) list.push({ key: 'poisoned', seat: room.stPoison, by: null, source: 'st', until: null });
+  if (room.monkProtected != null) list.push({ key: 'protected', seat: room.monkProtected, by: null, source: 'monk', until: 'night' });
+  if (room.redHerring != null) list.push({ key: 'red_herring', seat: room.redHerring, by: null, source: 'fortune', until: null });
+  for (const s of room.seats || []) {
+    if (s.masterSeat != null) list.push({ key: 'master', seat: s.masterSeat, by: s.index, source: 'butler', until: null });
+    delete s.masterSeat;
+  }
+  for (const k of LEGACY_ROOM_FIELDS) delete room[k];
+  room.reminders = list;
+}
+
+/** 房间的全部提醒标记（必要时先从旧字段迁移）。 */
+function reminders(room) {
+  if (!Array.isArray(room.reminders)) migrateReminders(room);
+  return room.reminders;
+}
+
+function addReminder(room, { key, seat, by = null, source = null, until = null, ...extra }) {
+  reminders(room).push({ key, seat, by, source, until, ...extra });
+}
+
+function clearReminders(room, pred) {
+  room.reminders = reminders(room).filter(r => !pred(r));
+}
+
+/** 入夜结算开始时移除 until = 'night' 的标记（投毒者的毒、僧侣的保护）。 */
+function expireReminders(room, when) {
+  clearReminders(room, r => r.until === when);
+}
+
+const first = (room, pred) => reminders(room).find(pred) || null;
+
+// ── 中毒 ──
+
+/**
+ * 能力来源的毒是否仍然生效。投毒者死亡或不再是投毒者（例如自刀传位后成了小恶魔）时，毒立即解除。
+ * roles 可传入假设的角色数组（AI 推演角色变化时用），生死始终按房间当前状态。
+ */
+function reminderActive(room, r, roles = null) {
+  if (r.while === 'always' || r.source === 'st' || r.by == null) return true;
+  // 剧本自定义的生效条件（梦殒春宵：哲学家造成的醉酒要求哲学家健康；亡骨魔的毒随爪牙保留的能力）。暗流涌动没有。
+  const custom = r.while && editionOf(room).reminderWhile?.[r.while];
+  if (custom) return custom(room, r, roles);
+  const s = room.seats[r.by];
+  if (r.source === 'poisoner') return Boolean(s?.alive && (roles ? roles[r.by] : s.role) === 'poisoner');
+  // 其他来源：施加者存活（或死后仍保留能力，例如被亡骨魔杀死的爪牙）并且仍持有来源角色的能力（失去能力时持续效果随之结束）。
+  return Boolean((s?.alive || s?.keepsAbility) && (roles ? roles[r.by] : s.ability ?? s.role) === r.source);
+}
+
+/** 投毒者的毒当前落在哪个座位（失效或没有时为 null）。 */
+function poisonedSeat(room) {
+  const r = first(room, x => x.key === 'poisoned' && x.source !== 'st');
+  return r && reminderActive(room, r) ? r.seat : null;
+}
+
+/** 说书人手动设置的毒落在哪个座位（没有时为 null）。 */
+function stPoisonSeat(room) {
+  return first(room, x => x.key === 'poisoned' && x.source === 'st')?.seat ?? null;
+}
+
+/** 投毒者今夜下毒：替换上一份投毒者的毒。 */
+function setPoisonerPoison(room, by, seat) {
+  clearReminders(room, r => r.key === 'poisoned' && r.source !== 'st');
+  addReminder(room, { key: 'poisoned', seat, by, source: 'poisoner', until: 'night' });
+}
+
+/** 说书人手动设置中毒（不会在入夜时清掉，也不会被投毒者的选择覆盖）；seat 为 null 时清除全部中毒。 */
+function setStPoison(room, seat) {
+  if (seat == null) {
+    clearReminders(room, r => r.key === 'poisoned');
+    return;
+  }
+  clearReminders(room, r => r.key === 'poisoned' && r.source === 'st');
+  addReminder(room, { key: 'poisoned', seat, source: 'st' });
+}
+
+/** 某座位此刻是否中毒（roles 见 reminderActive）。 */
+function poisonedIn(room, i, roles = null) {
+  return reminders(room).some(r => r.key === 'poisoned' && r.seat === i && reminderActive(room, r, roles));
+}
+
+/** 某座位是否因提醒标记而醉酒（心上人、哲学家造成的醉酒）。酒鬼角色本身的醉酒见 rules/status.mjs。 */
+function drunkIn(room, i, roles = null) {
+  return reminders(room).some(r => r.key === 'drunk' && r.seat === i && reminderActive(room, r, roles));
+}
+
+/** 某座位身上某种标记（第一枚）；没有时为 null。 */
+function reminderOn(room, key, seat) {
+  return first(room, x => x.key === key && x.seat === seat);
+}
+
+// ── 保护、红鲱鱼、管家主人 ──
+
+/** 僧侣今夜保护的座位（没有时为 null）。 */
+function protectedSeat(room) {
+  return first(room, x => x.key === 'protected')?.seat ?? null;
+}
+
+function setMonkProtection(room, by, seat) {
+  clearReminders(room, r => r.key === 'protected');
+  addReminder(room, { key: 'protected', seat, by, source: 'monk', until: 'night' });
+}
+
+function redHerringSeat(room) {
+  return first(room, x => x.key === 'red_herring')?.seat ?? null;
+}
+
+function setRedHerring(room, seat) {
+  clearReminders(room, r => r.key === 'red_herring');
+  if (seat != null) addReminder(room, { key: 'red_herring', seat, source: 'fortune' });
+}
+
+/** 管家 butlerSeat 选的主人（没有时为 null）。 */
+function masterOf(room, butlerSeat) {
+  return first(room, x => x.key === 'master' && x.by === butlerSeat)?.seat ?? null;
+}
+
+function setMaster(room, butlerSeat, seat) {
+  clearReminders(room, r => r.key === 'master' && r.by === butlerSeat);
+  if (seat != null) addReminder(room, { key: 'master', seat, by: butlerSeat, source: 'butler' });
+}
+
 // ── ai/model.mjs ──
 // AI 说书人模型的版本开关。生产环境始终是 v2；v1 只供基线对照（scripts/baseline.mjs --model v1）在同一份代码、
 // 同一批种子下重现 v1 的推理与胜率模型，用来做配对比较。
@@ -1334,6 +1244,361 @@ function setModelVariant(v) {
 }
 
 const modelVariant = () => ({ ...MODEL });
+
+// ── ai/winmodel.mjs ──
+// 实时胜率模型：局势特征与逻辑回归系数。
+
+
+// 假设的角色数组下某座位是否健康：投毒者换了角色（例如传位成小恶魔）时，他的毒按假设失效。
+function isHealthyIn(room, i, roles) {
+  return roles[i] !== 'drunk' && !drunkIn(room, i, roles) && !poisonedIn(room, i, roles) && !editionOf(room).extraPoisoned?.(room, i);
+}
+
+// 实时局势特征。系数 WIN_COEF 由 scripts/calibrate.mjs 用自对局结果拟合（带方向约束的逻辑回归）。
+const WIN_FEATURES = [
+  'bias', 'logitDemonBelief', 'executionsLeft', 'goodMinusEvil', 'infoAlive',
+  'scarlet', 'slayer', 'saint', 'mayor', 'soldier', 'monk', 'poisoner', 'spy',
+  'beliefXlate', 'aliveCount', 'day',
+  'aiGoodShare', 'aiEvilShare', 'infoPendingTonight', 'aliveFour', 'deadEvil', 'drunkInfo',
+  // 大局修正 max(0, 人数 − 7)：自对局里 7 人局校准良好，10 人、13 人局模型系统性高估善良，开局时最明显（约 10 个百分点），
+  // 而大多数裁定恰好发生在首夜。bigGame 全程生效，bigEarly 只在第一天（含首夜）生效。
+  'bigGame', 'bigEarly',
+  // v2：人数（按人数分组时用来选系数，也作为组内的线性项）与开局强度 z 分（发身份时由配板评估算出，记在 room.setupZ）。
+  'seats', 'setupZ',
+  // v2：第一天、第二天的截距。按局等权拟合时，样本大多来自第四天以后（大局尤甚），只靠线性的 day 项，
+  // v1 系数在开局和前两天普遍高估善良 7–15 个百分点（v1 基线报表的第一天预测偏差，见第一阶段技术报告）。
+  'd1', 'd2'
+];
+// 由 scripts/calibrate.mjs --sim 1650 拟合（牛顿法，每局总权重 1，按整局分组 5 折交叉验证 Brier 0.186；第三轮改推理模型、加大局修正后重拟合）。
+// aiGoodShare/aiEvilShare 在自对局里恒为 0、无法拟合，沿用旧版按经验设定的值；真实对局积累后由 --records 校准。
+// logitDemonBelief 偏大：模拟玩家完全按公开推断投票，真人还会用线下分享的私密信息，真实数据会把它往下修。
+const WIN_COEF = [-0.13, 2.82, 0, 0.32, 0.37, -0.68, 0.38, -0.32, 0.26, 0.23, 0, -0.08, 0, 1.08, -0.16, -0.1, -2.2, 0, 0.13, 0, 0, 0, 0.04, -0.05];
+
+/**
+ * v2：按人数分组的系数（5–6 / 7–9 / 10–15 人）。由 scripts/calibrate.mjs --grouped 拟合：各组共享一组系数，
+ * 组内的偏离向共享值收缩（交叉验证选收缩强度），小局、大局不再共用一条直线。
+ * 拟合：calibrate --sim 3300 --seed p2a --group-lambda 50（v2 推理模型下的自对局，样本按每局每天等权）。
+ * aiGoodShare / aiEvilShare 在自对局里无法拟合，沿用 v1 的值。
+ */
+const WIN_GROUPS = [['small', 5, 6], ['mid', 7, 9], ['big', 10, 15]];
+const WIN_COEF_V2 = {
+  small: [-0.21, 2.59, 0.06, 0.34, 0.21, -0.05, 0.18, -0.14, 0.12, -0.04, -0.05, -0.11, -0.07, 0.87, 0.28, -0.15, -2.2, 0, 0.05, 0.26, -0.19, 0.06, -0.04, -0.05, -0.36, 0.15, -0.25, 0.06],
+  mid: [-0.14, 2.7, -0.02, 0.15, 0.47, -0.18, 0.27, -0.15, 0.07, 0.01, -0.01, -0.04, 0.03, 0.84, 0.12, -0.04, -2.2, 0, 0.09, 0.2, -0.05, 0.17, -0.09, -0.11, -0.19, 0.07, -0.16, -0.04],
+  big: [-0.12, 2.8, -0.19, 0.35, 0.36, -0.52, 0.08, -0.31, 0.09, -0.04, -0.14, -0.09, 0.01, 0.88, -0.07, -0.03, -2.2, 0, 0.09, 0.2, 0.1, -0.19, 0, -0.01, -0.02, 0.06, -0.05, 0.01]
+};
+
+const winGroupOf = seats => (WIN_GROUPS.find(([, lo, hi]) => seats >= lo && seats <= hi) || WIN_GROUPS[WIN_GROUPS.length - 1])[0];
+
+/** 某人数下实际使用的系数（随模型版本）。 */
+function winCoefFor(seats) {
+  return modelVariant().coef === 'v1' ? WIN_COEF : WIN_COEF_V2[winGroupOf(seats)];
+}
+
+/** 房间所用的胜率模型：剧本自己的（梦殒春宵）或暗流涌动的。 */
+const winModelOf = room => editionOf(room).winModel || null;
+
+/** 房间的胜率特征名（对局记录与校准使用）。 */
+const winFeaturesOf = room => winModelOf(room)?.names ?? WIN_FEATURES;
+
+/** extra：剧本模型需要的额外输入（梦殒春宵：公开视角下恶魔是涡流的概率、裁量假设里将要醉/毒的座位）；暗流涌动不用。 */
+function stateFeatures(room, roles, alive, demonSeat, pTrue, pendingInfo = 0, extra = null) {
+  const wm = winModelOf(room);
+  if (wm) return wm.features(room, roles, alive, demonSeat, pTrue, pendingInfo, extra);
+  const aliveIdx = roles.map((_, i) => i).filter(i => alive[i]);
+  const A = aliveIdx.length;
+  if (demonSeat === -1) return { terminal: 0.98 };
+  if (A <= 2) return { terminal: 0.02 };
+
+  const good = aliveIdx.filter(i => roleAlign(roles[i]) === 'good');
+  const evilAlive = aliveIdx.filter(i => roleAlign(roles[i]) === 'evil');
+  const human = i => room.seats[i]?.occupantType === 'human';
+  const appRole = i => (roles[i] === 'drunk' ? room.seats[i]?.drunkAs : roles[i]);
+  const has = (r, need = () => true) => (aliveIdx.some(i => roles[i] === r && need(i)) ? 1 : 0);
+  const healthy = i => isHealthyIn(room, i, roles);
+  const pt = Math.min(0.99, Math.max(0.01, pTrue));
+  const logitBelief = Math.log(pt / (1 - pt)) - Math.log(1 / (A - 1)); // 相对"完全没线索"的程度
+  const execLeft = Math.floor((A - 1) / 2);
+  const x = [
+    1,
+    logitBelief,
+    execLeft,
+    good.length - evilAlive.length,
+    good.filter(i => ONGOING_INFO.has(appRole(i)) && roles[i] !== 'drunk' && human(i)).length,
+    has('scarlet') && A >= 5 ? 1 : 0,
+    aliveIdx.some(i => roles[i] === 'slayer' && !room.seats[i]?.slayerUsed && human(i)) ? 1 : 0,
+    has('saint'),
+    has('mayor', healthy),
+    has('soldier', healthy),
+    has('monk'),
+    has('poisoner'),
+    has('spy'),
+    logitBelief / Math.max(1, execLeft), // 处决机会越少，锁定恶魔越关键
+    A,
+    room.day || 0,
+    good.length ? good.filter(i => !human(i)).length / good.length : 0,
+    evilAlive.length ? evilAlive.filter(i => !human(i)).length / evilAlive.length : 0,
+    pendingInfo,
+    A === 4 ? 1 : 0,
+    roles.filter((r, i) => !alive[i] && roleAlign(r) === 'evil').length,
+    aliveIdx.some(i => roles[i] === 'drunk' && ONGOING_INFO.has(room.seats[i]?.drunkAs) && human(i)) ? 1 : 0,
+    Math.max(0, roles.length - 7),
+    (room.day || 0) <= 1 ? Math.max(0, roles.length - 7) : 0,
+    roles.length,
+    Number(room.setupZ) || 0,
+    (room.day || 0) <= 1 ? 1 : 0,
+    room.day === 2 ? 1 : 0
+  ];
+  return { x, shift: 0 };
+}
+
+function winChance(room, roles, alive, demonSeat, pTrue, pendingInfo, extra = null) {
+  const f = stateFeatures(room, roles, alive, demonSeat, pTrue, pendingInfo, extra);
+  if (f.terminal != null) return f.terminal;
+  const coef = winModelOf(room)?.coefFor(roles.length) ?? winCoefFor(roles.length);
+  const z = f.x.reduce((a, v, k) => a + v * (coef[k] || 0), 0) + f.shift;
+  return clamp01(logistic(z));
+}
+
+// 今夜还没送达的真人信息条数（由引擎在夜晚结算时维护），黎明后为 0。
+const pendingInfoOf = room => (room.night && Number(room.night.pendingInfo)) || 0;
+
+// ── rules/seats.mjs ──
+// 座位相关的小工具：表面角色、持有的能力、阵营、显示名、存活邻座、编号文字。
+
+
+const trulyAlive = (room, i) => room.seats[i].alive;
+
+// 公开投票资格与显示状态一致，胜负判定仍读取真实存活状态。
+const apparentAlive = (room, i) => editionOf(room).apparentAlive?.(room, i) ?? trulyAlive(room, i);
+
+function getApparentRole(seat) {
+  if (!seat) return null;
+  if (seat.role === 'drunk' && seat.drunkAs) return seat.drunkAs;
+  return seat.role;
+}
+
+/**
+ * 座位实际持有的能力（按哪个角色唤醒、需要选几个目标）。酒鬼持有他以为的那个角色的能力，只是能力无效；
+ * 以后获得别的角色能力的玩家（例如哲学家）记在 seat.ability。
+ */
+function abilityOf(seat) {
+  if (!seat) return null;
+  return seat.ability ?? getApparentRole(seat);
+}
+
+/**
+ * 改变座位的角色（麻脸巫婆、理发师、舞蛇人、方古跳跃等）：同时清掉获得的能力，记下"从今晚起持有"，写入账本。
+ * align 不给时阵营不变（官方规则：变成别的角色不改变阵营，除非能力另有说明）。
+ */
+function setCharacter(room, i, role, { align } = {}) {
+  const s = room.seats[i];
+  s.role = role;
+  s.drunkAs = null;
+  s.ability = null;
+  s.abilityFrom = room.day;
+  s.keepsAbility = false;
+  if (align) s.align = align;
+  room.ledger.push({ t: 'role', day: room.day, seat: i, role, align: s.align });
+  editionOf(room).onRoleChange?.(room, i);
+}
+
+/** 座位是否还持有能力：存活，或死后仍保留能力（被亡骨魔杀死的爪牙）。 */
+const hasAbility = seat => Boolean(seat && (seat.alive || seat.keepsAbility));
+
+/** 座位的实际阵营。开局按角色的默认阵营写入 seat.align；旧版本房间没有这个字段时按角色推出。 */
+function alignOf(room, i) {
+  const s = room.seats[i];
+  return s?.align ?? roleAlign(s?.role);
+}
+
+function getTrueRoleDisplayName(seat, room = null) {
+  if (!seat || !seat.role || !roleDef(seat.role)) return '未知';
+  if (seat.role === 'drunk' && seat.drunkAs && roleDef(seat.drunkAs)) {
+    return `酒鬼(以为是${roleDef(seat.drunkAs).name})`;
+  }
+  const mask = room && editionOf(room).selfIdentity?.(room, seat.index);
+  const name = roleDef(seat.role).name;
+  return mask ? `${name}(以为是${roleDef(mask.role).name})` : name;
+}
+
+function livingNeighbors(room, idx) {
+  const N = room.seats.length;
+  const find = dir => {
+    for (let step = 1; step < N; step++) {
+      const cand = (idx + dir * step + N * N) % N;
+      if (room.seats[cand].alive) return cand;
+    }
+    return -1;
+  };
+  return [...new Set([find(-1), find(1)].filter(x => x !== -1 && x !== idx))];
+}
+
+const seatLabel = (room, i) => `${i + 1} 号「${room.seats[i].name}」`;
+const othersOf = (room, idx) => room.seats.map((_, i) => i).filter(i => i !== idx);
+
+// ── rules/status.mjs ──
+// 座位状态：中毒、醉酒、健康（未醉未毒）。中毒与醉酒存放在提醒标记里（rules/reminders.mjs）；
+// 随座位变化的中毒（例如诺-达鲺的两名镇民邻座）由剧本的 extraPoisoned 钩子算出。
+
+
+/** 某座位此刻是否中毒：投毒者的毒（随投毒者失效）或说书人手动设置的毒（直到说书人清除）。 */
+function isPoisoned(room, i) {
+  return poisonedIn(room, i) || Boolean(editionOf(room).extraPoisoned?.(room, i));
+}
+
+/** 是否醉酒：酒鬼本人，或被心上人、哲学家等弄醉。 */
+function isDrunk(room, i) {
+  const s = room.seats[i];
+  return Boolean(s && (s.role === 'drunk' || drunkIn(room, i)));
+}
+
+function isHealthy(room, idx) {
+  const s = room.seats[idx];
+  return Boolean(s && !isDrunk(room, idx) && !isPoisoned(room, idx));
+}
+
+// ── rules/random.mjs ──
+// 规则层用到的随机工具：房间号等编号、按概率判定、随机抽样。
+
+
+const CODE_CHARS = '23456789ABCDEFGHJKLMNPQRSTUVWXYZ';
+
+/** 编号（日志、裁定、申请、对局记录、房间号）。 */
+function randomCode(len = 6, rand = idRand) {
+  let out = '';
+  for (let i = 0; i < len; i++) {
+    out += CODE_CHARS[Math.floor(rand() * CODE_CHARS.length)];
+  }
+  return out;
+}
+
+/** 凭据（玩家令牌、档案号）：只用不可注入的加密随机数。 */
+function secureCode(len = 16) {
+  return randomCode(len, secureRand);
+}
+
+const ruleChance = p => ruleRand() < p;
+const miscChance = p => miscRand() < p;
+
+const sample = (arr, k) => shuffle(arr, ruleRand).slice(0, k);
+
+// ── rules/log.mjs ──
+// 公屏/私密日志与说书人记录。
+
+
+function nowTime() {
+  const d = new Date(clockNow());
+  return `${String(d.getHours()).padStart(2, '0')}:${String(d.getMinutes()).padStart(2, '0')}`;
+}
+
+/** opts.cue 为过场动画标记（取值见 rules/cues.mjs），不给时不播放过场动画。 */
+function addLog(room, text, opts = {}) {
+  const clean = String(text).slice(0, 350);
+  const kind = opts.kind || (opts.seat != null ? 'private' : 'system');
+  room.logs.push({
+    id: randomCode(10),
+    at: clockNow(),
+    day: room.day || 0,
+    phase: room.phase,
+    text: clean,
+    kind,
+    cue: opts.cue ?? null,
+    seat: opts.seat ?? null,
+    fromSeat: opts.fromSeat ?? null,
+    toSeat: opts.toSeat ?? null,
+    fromToken: opts.fromToken || null,
+    toToken: opts.toToken || null,
+    senderName: opts.senderName || null,
+    time: nowTime()
+  });
+  trimLogs(room);
+  room.updatedAt = clockNow();
+}
+
+// 公屏、聊天、私聊、旧局的私密信息合计最多保留 LOG_CAP 条；本局发给玩家的私密信息（身份、夜间信息）整局都不删，
+// 否则大局打到后半程，玩家会看不到自己最早拿到的身份和信息（v1 按总数截断，15 人局第 7–9 天就会出现）。
+const LOG_CAP = 260;
+const LOG_HARD_CAP = 1500;
+/** 是否为本局的私密信息（整局保留）。 */
+function isGamePrivateLog(room, l) {
+  return l.kind === 'private' && room.startedAt != null && (l.at ?? 0) >= room.startedAt;
+}
+
+function trimLogs(room) {
+  const others = room.logs.reduce((n, l) => n + (isGamePrivateLog(room, l) ? 0 : 1), 0);
+  let drop = others - LOG_CAP;
+  if (drop > 0) room.logs = room.logs.filter(l => isGamePrivateLog(room, l) || drop-- <= 0);
+  if (room.logs.length > LOG_HARD_CAP) room.logs = room.logs.slice(-LOG_HARD_CAP);
+}
+
+function pushStLog(room, entry) {
+  room.stLog.push({ day: room.day || 0, phase: room.phase, ...entry });
+  if (room.stLog.length > 200) room.stLog = room.stLog.slice(-200);
+}
+
+// ── ai/config.mjs ──
+// AI 说书人的风格配置：模式（目标胜率）、强度（温度）、白天即时裁定的预设。
+
+// ───────────────────────── 配置 ─────────────────────────
+
+const ST_MODES = {
+  balanced: { label: '平衡局 · 目标五五开', target: 0.5 },
+  newbie:   { label: '新手友好 · 略偏善良', target: 0.6 },
+  hard:     { label: '高难挑战 · 略偏邪恶', target: 0.4 },
+  random:   { label: '纯随机 · 说书人不干预', target: null }
+};
+
+const ST_INTENSITIES = [
+  { value: 0.4, label: '轻度干预' },
+  { value: 0.7, label: '标准干预' },
+  { value: 1, label: '强力干预' }
+];
+
+// 白天的即时裁定不能停下来等说书人（停顿本身会泄露"目标是陌客/提名者是间谍"），
+// 所以由真人说书人预先设定：ai = 交给 AI 按局势决定，yes / no = 固定登记 / 不登记。
+const RULING_VALUES = ['ai', 'yes', 'no'];
+
+// pause：真人说书人在哪些夜间步骤暂停。branch = 只在有实质分歧（多个候选或醉/毒）时停；all = 每条信息都停。
+// seating：ai = 按局势决定谁拿哪个身份；random = 官方流程，配板后随机落座。
+// rotation：是否按玩家历史做身份/阵营轮换（固定车队可关闭，避免"连当三把好人这把必是邪恶"的场外推理）。
+function normalizeStConfig(cfg) {
+  const mode = cfg && ST_MODES[cfg.mode] ? cfg.mode : 'balanced';
+  const n = Number(cfg?.intensity);
+  const intensity = Number.isFinite(n) ? Math.max(0, Math.min(1, n)) : 0.7;
+  const r = cfg?.rulings || {};
+  const ruling = v => (RULING_VALUES.includes(v) ? v : 'ai');
+  return {
+    mode,
+    intensity,
+    rulings: { recluseSlayer: ruling(r.recluseSlayer), spyVirgin: ruling(r.spyVirgin),
+      ...(r.pacifist != null ? { pacifist: ruling(r.pacifist) } : {}) },
+    pause: cfg?.pause === 'all' ? 'all' : 'branch',
+    seating: cfg?.seating === 'random' ? 'random' : 'ai',
+    rotation: cfg?.rotation !== false
+  };
+}
+
+function targetOf(cfg) {
+  return ST_MODES[cfg.mode].target;
+}
+
+/** 本局的实际目标：风格目标 + 开局抽出的隐藏偏移。配板与夜间裁定使用同一个目标，避免开局先按五五开、入夜又突然朝另一边纠偏。 */
+function targetWithJitter(cfg, jitter = 0) {
+  const base = targetOf(cfg);
+  if (base == null) return null;
+  return Math.max(0.25, Math.min(0.75, base + (Number(jitter) || 0)));
+}
+
+// 强度越高越接近"总选最优"；保留随机性，避免玩家从信息好坏反推局势。
+function temperatureOf(cfg) {
+  return 0.004 + 0.06 * (1 - cfg.intensity);
+}
+
+function nearestKey(table, x) {
+  const keys = Object.keys(table || {}).map(Number);
+  if (!keys.length) return null;
+  return table[keys.reduce((a, b) => (Math.abs(b - x) < Math.abs(a - x) ? b : a))];
+}
 
 // ── ai/evidence.mjs ──
 // 证据似然：每条私密信息与公开事件在某个世界里是否成立、按信息来源合并。
@@ -1456,32 +1721,56 @@ function sourceParams(room, seat, role) {
 /** P(来源的全部信息 | 世界) = (1−分享) + 分享 × [(1−不可靠)·Π一致性 + 不可靠·Π噪声]；nz 为该来源各条（不重复）信息的噪声之积。 */
 const mixSource = (p, lrel, nz) => (1 - p.sh) + p.sh * ((1 - p.q) * lrel + p.q * nz);
 
-// ── rules/setup-counts.mjs ──
-// 官方配板人数表（镇民/外来者/爪牙/恶魔数量）。
+// ── ai/worlds.mjs ──
+// 可能世界的枚举：所有"恶魔座位 + 爪牙集合"组合（按人数缓存）。
 
-const SETUP_TABLE = {
-  5:  { townsfolk: 3, outsider: 0, minion: 1, demon: 1 },
-  6:  { townsfolk: 3, outsider: 1, minion: 1, demon: 1 },
-  7:  { townsfolk: 5, outsider: 0, minion: 1, demon: 1 },
-  8:  { townsfolk: 5, outsider: 1, minion: 1, demon: 1 },
-  9:  { townsfolk: 5, outsider: 2, minion: 1, demon: 1 },
-  10: { townsfolk: 7, outsider: 0, minion: 2, demon: 1 },
-  11: { townsfolk: 7, outsider: 1, minion: 2, demon: 1 },
-  12: { townsfolk: 7, outsider: 2, minion: 2, demon: 1 },
-  13: { townsfolk: 9, outsider: 0, minion: 3, demon: 1 },
-  14: { townsfolk: 9, outsider: 1, minion: 3, demon: 1 },
-  15: { townsfolk: 9, outsider: 2, minion: 3, demon: 1 }
-};
-
-function clampSeatCount(n) {
-  const num = Number(n);
-  if (!Number.isFinite(num)) return 7;
-  return Math.max(5, Math.min(15, Math.round(num)));
+const COMBOS = new Map();
+function combos(n, k) {
+  const key = `${n}:${k}`;
+  if (COMBOS.has(key)) return COMBOS.get(key);
+  const out = [];
+  const cur = [];
+  (function rec(start) {
+    if (cur.length === k) return void out.push([...cur]);
+    for (let i = start; i < n; i++) {
+      cur.push(i);
+      rec(i + 1);
+      cur.pop();
+    }
+  })(0);
+  COMBOS.set(key, out);
+  return out;
 }
 
-function getBaseSetup(seatCount) {
-  const c = clampSeatCount(seatCount);
-  return { ...(SETUP_TABLE[c] || SETUP_TABLE[7]) };
+const WORLDS = new Map();
+function worlds(N, m) {
+  const key = `${N}:${m}`;
+  if (WORLDS.has(key)) return WORLDS.get(key);
+  const demon = [];
+  const mask = [];
+  for (let d = 0; d < N; d++) {
+    const others = Array.from({ length: N }, (_, i) => i).filter(i => i !== d);
+    for (const c of combos(N - 1, m)) {
+      let msk = 1 << d;
+      for (const j of c) msk |= 1 << others[j];
+      demon.push(d);
+      mask.push(msk);
+    }
+  }
+  const W = { n: demon.length, demon: Int8Array.from(demon), mask: Int32Array.from(mask) };
+  WORLDS.set(key, W);
+  return W;
+}
+
+function popcount(x) {
+  x -= (x >>> 1) & 0x55555555;
+  x = (x & 0x33333333) + ((x >>> 2) & 0x33333333);
+  return (((x + (x >>> 4)) & 0x0f0f0f0f) * 0x01010101) >>> 24;
+}
+
+function adjPairs(mask, N) {
+  const rot = (mask >>> 1) | ((mask & 1) << (N - 1));
+  return popcount(mask & rot);
 }
 
 // ── ai/belief.mjs ──
@@ -1655,322 +1944,6 @@ function softPick(items, utilOf, temperature) {
   return items[items.length - 1];
 }
 
-// ── ai/math.mjs ──
-// 数值小工具。
-
-const logistic = x => 1 / (1 + Math.exp(-x));
-const clamp01 = (x, lo = 0.02, hi = 0.98) => Math.max(lo, Math.min(hi, x));
-const round2 = x => Math.round(x * 100) / 100;
-
-// ── ai/knowledge.mjs ──
-// 读取社区经验里的角色强度（支持按人数分段线性插值）。
-
-
-/** 读取角色强度：支持单个数或按人数分段线性插值。 */
-function knowledgeStrength(key, seatCount) {
-  const v = KNOWLEDGE.roleStrength[key];
-  if (v == null) return { value: 0, perSize: false };
-  if (typeof v === 'number') return { value: v, perSize: false };
-  const pts = Object.entries(v).map(([n, x]) => [Number(n), Number(x)]).sort((a, b) => a[0] - b[0]);
-  const n = seatCount;
-  if (n <= pts[0][0]) return { value: pts[0][1], perSize: true };
-  for (let i = 1; i < pts.length; i++) {
-    if (n <= pts[i][0]) {
-      const [n0, x0] = pts[i - 1];
-      const [n1, x1] = pts[i];
-      return { value: x0 + ((x1 - x0) * (n - n0)) / (n1 - n0), perSize: true };
-    }
-  }
-  return { value: pts[pts.length - 1][1], perSize: true };
-}
-
-// ── ai/strength.mjs ──
-// 角色强度与伪装价值（先验来自社区经验），以及信息角色分类。
-
-
-// ───────────────────────── 角色强度 ─────────────────────────
-
-// 角色强度、组合修正、伪装价值等先验全部来自 editions/tb/knowledge.mjs，可由社区经验覆盖。
-
-const INFO_ROLES = new Set(['washerwoman', 'librarian', 'investigator', 'chef', 'empath', 'fortune', 'undertaker', 'ravenkeeper']);
-const ONGOING_INFO = new Set(['empath', 'fortune', 'undertaker', 'ravenkeeper']);
-
-/**
- * 角色强度。按人数分段给出的值直接插值；单个数值时，外来者/爪牙按 sizeScaling 随人数放大
- * （人少时每个外来者、每个爪牙的影响更大）。
- */
-function roleStrength(key, seatCount) {
-  const n = clampSeatCount(seatCount);
-  const { value, perSize } = knowledgeStrength(key, n);
-  if (perSize) return value;
-  const scale = KNOWLEDGE.sizeScaling?.[roleTeam(key)] || 0;
-  return value * (1 + (10 - n) * scale);
-}
-
-const bluffValue = k => KNOWLEDGE.bluffValue?.[k] ?? 0.5;
-
-// ── rules/reminders.mjs ──
-// 提醒标记（魔典上的 reminder token）：中毒、僧侣保护、红鲱鱼、管家主人等附着在座位上的状态。
-//
-// room.reminders = [{ key, seat, by, source, until }]
-//   key    标记种类：'poisoned' | 'protected' | 'red_herring' | 'master' | 'drunk' | 'cursed' | 'mad' | 'twin' | 'used' | 'abnormal'…
-//   seat   标记放在哪个座位上
-//   by     施加者的座位（没有时为 null）
-//   source 来源：施加者的角色，或 'st'（说书人用魔典工具手动设置）
-//   until  何时自动移除：'night' = 下一个夜晚开始结算时；null = 一直保留，直到被替换或手动清除
-//   while  何时生效：'always' = 一直生效；缺省 = 施加者存活并且仍持有来源角色的能力（投毒者的毒、亡骨魔的毒、哲学家造成的醉酒）；
-//          其他取值由剧本的 reminderWhile[取值](room, r, roles) 判断（梦殒春宵的 'philosopher'、'vigor'）
-//   其他字段按种类附带，例如 mad 的 role（要"疯狂"证明的角色）
-//
-// 旧版本房间把这些状态存在 room.poisoned / poisonedBy / stPoison / monkProtected / redHerring 与座位的 masterSeat 上，
-// 第一次读取时原地迁移过来（视图、对局记录、云快照里的字段名和取值不变）。
-
-
-const LEGACY_ROOM_FIELDS = ['poisoned', 'poisonedBy', 'stPoison', 'monkProtected', 'redHerring'];
-
-function migrateReminders(room) {
-  const list = [];
-  // 旧版的 poisonedBy 为空表示更早版本的手动中毒：仍按投毒者的毒处理（入夜结算时清掉），与旧逻辑一致。
-  if (room.poisoned != null) list.push({ key: 'poisoned', seat: room.poisoned, by: room.poisonedBy ?? null, source: 'poisoner', until: 'night' });
-  if (room.stPoison != null) list.push({ key: 'poisoned', seat: room.stPoison, by: null, source: 'st', until: null });
-  if (room.monkProtected != null) list.push({ key: 'protected', seat: room.monkProtected, by: null, source: 'monk', until: 'night' });
-  if (room.redHerring != null) list.push({ key: 'red_herring', seat: room.redHerring, by: null, source: 'fortune', until: null });
-  for (const s of room.seats || []) {
-    if (s.masterSeat != null) list.push({ key: 'master', seat: s.masterSeat, by: s.index, source: 'butler', until: null });
-    delete s.masterSeat;
-  }
-  for (const k of LEGACY_ROOM_FIELDS) delete room[k];
-  room.reminders = list;
-}
-
-/** 房间的全部提醒标记（必要时先从旧字段迁移）。 */
-function reminders(room) {
-  if (!Array.isArray(room.reminders)) migrateReminders(room);
-  return room.reminders;
-}
-
-function addReminder(room, { key, seat, by = null, source = null, until = null, ...extra }) {
-  reminders(room).push({ key, seat, by, source, until, ...extra });
-}
-
-function clearReminders(room, pred) {
-  room.reminders = reminders(room).filter(r => !pred(r));
-}
-
-/** 入夜结算开始时移除 until = 'night' 的标记（投毒者的毒、僧侣的保护）。 */
-function expireReminders(room, when) {
-  clearReminders(room, r => r.until === when);
-}
-
-const first = (room, pred) => reminders(room).find(pred) || null;
-
-// ── 中毒 ──
-
-/**
- * 能力来源的毒是否仍然生效。投毒者死亡或不再是投毒者（例如自刀传位后成了小恶魔）时，毒立即解除。
- * roles 可传入假设的角色数组（AI 推演角色变化时用），生死始终按房间当前状态。
- */
-function reminderActive(room, r, roles = null) {
-  if (r.while === 'always' || r.source === 'st' || r.by == null) return true;
-  // 剧本自定义的生效条件（梦殒春宵：哲学家造成的醉酒要求哲学家健康；亡骨魔的毒随爪牙保留的能力）。暗流涌动没有。
-  const custom = r.while && editionOf(room).reminderWhile?.[r.while];
-  if (custom) return custom(room, r, roles);
-  const s = room.seats[r.by];
-  if (r.source === 'poisoner') return Boolean(s?.alive && (roles ? roles[r.by] : s.role) === 'poisoner');
-  // 其他来源：施加者存活（或死后仍保留能力，例如被亡骨魔杀死的爪牙）并且仍持有来源角色的能力（失去能力时持续效果随之结束）。
-  return Boolean((s?.alive || s?.keepsAbility) && (roles ? roles[r.by] : s.ability ?? s.role) === r.source);
-}
-
-/** 投毒者的毒当前落在哪个座位（失效或没有时为 null）。 */
-function poisonedSeat(room) {
-  const r = first(room, x => x.key === 'poisoned' && x.source !== 'st');
-  return r && reminderActive(room, r) ? r.seat : null;
-}
-
-/** 说书人手动设置的毒落在哪个座位（没有时为 null）。 */
-function stPoisonSeat(room) {
-  return first(room, x => x.key === 'poisoned' && x.source === 'st')?.seat ?? null;
-}
-
-/** 投毒者今夜下毒：替换上一份投毒者的毒。 */
-function setPoisonerPoison(room, by, seat) {
-  clearReminders(room, r => r.key === 'poisoned' && r.source !== 'st');
-  addReminder(room, { key: 'poisoned', seat, by, source: 'poisoner', until: 'night' });
-}
-
-/** 说书人手动设置中毒（不会在入夜时清掉，也不会被投毒者的选择覆盖）；seat 为 null 时清除全部中毒。 */
-function setStPoison(room, seat) {
-  if (seat == null) {
-    clearReminders(room, r => r.key === 'poisoned');
-    return;
-  }
-  clearReminders(room, r => r.key === 'poisoned' && r.source === 'st');
-  addReminder(room, { key: 'poisoned', seat, source: 'st' });
-}
-
-/** 某座位此刻是否中毒（roles 见 reminderActive）。 */
-function poisonedIn(room, i, roles = null) {
-  return reminders(room).some(r => r.key === 'poisoned' && r.seat === i && reminderActive(room, r, roles));
-}
-
-/** 某座位是否因提醒标记而醉酒（心上人、哲学家造成的醉酒）。酒鬼角色本身的醉酒见 rules/status.mjs。 */
-function drunkIn(room, i, roles = null) {
-  return reminders(room).some(r => r.key === 'drunk' && r.seat === i && reminderActive(room, r, roles));
-}
-
-/** 某座位身上某种标记（第一枚）；没有时为 null。 */
-function reminderOn(room, key, seat) {
-  return first(room, x => x.key === key && x.seat === seat);
-}
-
-// ── 保护、红鲱鱼、管家主人 ──
-
-/** 僧侣今夜保护的座位（没有时为 null）。 */
-function protectedSeat(room) {
-  return first(room, x => x.key === 'protected')?.seat ?? null;
-}
-
-function setMonkProtection(room, by, seat) {
-  clearReminders(room, r => r.key === 'protected');
-  addReminder(room, { key: 'protected', seat, by, source: 'monk', until: 'night' });
-}
-
-function redHerringSeat(room) {
-  return first(room, x => x.key === 'red_herring')?.seat ?? null;
-}
-
-function setRedHerring(room, seat) {
-  clearReminders(room, r => r.key === 'red_herring');
-  if (seat != null) addReminder(room, { key: 'red_herring', seat, source: 'fortune' });
-}
-
-/** 管家 butlerSeat 选的主人（没有时为 null）。 */
-function masterOf(room, butlerSeat) {
-  return first(room, x => x.key === 'master' && x.by === butlerSeat)?.seat ?? null;
-}
-
-function setMaster(room, butlerSeat, seat) {
-  clearReminders(room, r => r.key === 'master' && r.by === butlerSeat);
-  if (seat != null) addReminder(room, { key: 'master', seat, by: butlerSeat, source: 'butler' });
-}
-
-// ── ai/winmodel.mjs ──
-// 实时胜率模型：局势特征与逻辑回归系数。
-
-
-// 假设的角色数组下某座位是否健康：投毒者换了角色（例如传位成小恶魔）时，他的毒按假设失效。
-function isHealthyIn(room, i, roles) {
-  return roles[i] !== 'drunk' && !drunkIn(room, i, roles) && !poisonedIn(room, i, roles) && !editionOf(room).extraPoisoned?.(room, i);
-}
-
-// 实时局势特征。系数 WIN_COEF 由 scripts/calibrate.mjs 用自对局结果拟合（带方向约束的逻辑回归）。
-const WIN_FEATURES = [
-  'bias', 'logitDemonBelief', 'executionsLeft', 'goodMinusEvil', 'infoAlive',
-  'scarlet', 'slayer', 'saint', 'mayor', 'soldier', 'monk', 'poisoner', 'spy',
-  'beliefXlate', 'aliveCount', 'day',
-  'aiGoodShare', 'aiEvilShare', 'infoPendingTonight', 'aliveFour', 'deadEvil', 'drunkInfo',
-  // 大局修正 max(0, 人数 − 7)：自对局里 7 人局校准良好，10 人、13 人局模型系统性高估善良，开局时最明显（约 10 个百分点），
-  // 而大多数裁定恰好发生在首夜。bigGame 全程生效，bigEarly 只在第一天（含首夜）生效。
-  'bigGame', 'bigEarly',
-  // v2：人数（按人数分组时用来选系数，也作为组内的线性项）与开局强度 z 分（发身份时由配板评估算出，记在 room.setupZ）。
-  'seats', 'setupZ',
-  // v2：第一天、第二天的截距。按局等权拟合时，样本大多来自第四天以后（大局尤甚），只靠线性的 day 项，
-  // v1 系数在开局和前两天普遍高估善良 7–15 个百分点（v1 基线报表的第一天预测偏差，见第一阶段技术报告）。
-  'd1', 'd2'
-];
-// 由 scripts/calibrate.mjs --sim 1650 拟合（牛顿法，每局总权重 1，按整局分组 5 折交叉验证 Brier 0.186；第三轮改推理模型、加大局修正后重拟合）。
-// aiGoodShare/aiEvilShare 在自对局里恒为 0、无法拟合，沿用旧版按经验设定的值；真实对局积累后由 --records 校准。
-// logitDemonBelief 偏大：模拟玩家完全按公开推断投票，真人还会用线下分享的私密信息，真实数据会把它往下修。
-const WIN_COEF = [-0.13, 2.82, 0, 0.32, 0.37, -0.68, 0.38, -0.32, 0.26, 0.23, 0, -0.08, 0, 1.08, -0.16, -0.1, -2.2, 0, 0.13, 0, 0, 0, 0.04, -0.05];
-
-/**
- * v2：按人数分组的系数（5–6 / 7–9 / 10–15 人）。由 scripts/calibrate.mjs --grouped 拟合：各组共享一组系数，
- * 组内的偏离向共享值收缩（交叉验证选收缩强度），小局、大局不再共用一条直线。
- * 拟合：calibrate --sim 3300 --seed p2a --group-lambda 50（v2 推理模型下的自对局，样本按每局每天等权）。
- * aiGoodShare / aiEvilShare 在自对局里无法拟合，沿用 v1 的值。
- */
-const WIN_GROUPS = [['small', 5, 6], ['mid', 7, 9], ['big', 10, 15]];
-const WIN_COEF_V2 = {
-  small: [-0.21, 2.59, 0.06, 0.34, 0.21, -0.05, 0.18, -0.14, 0.12, -0.04, -0.05, -0.11, -0.07, 0.87, 0.28, -0.15, -2.2, 0, 0.05, 0.26, -0.19, 0.06, -0.04, -0.05, -0.36, 0.15, -0.25, 0.06],
-  mid: [-0.14, 2.7, -0.02, 0.15, 0.47, -0.18, 0.27, -0.15, 0.07, 0.01, -0.01, -0.04, 0.03, 0.84, 0.12, -0.04, -2.2, 0, 0.09, 0.2, -0.05, 0.17, -0.09, -0.11, -0.19, 0.07, -0.16, -0.04],
-  big: [-0.12, 2.8, -0.19, 0.35, 0.36, -0.52, 0.08, -0.31, 0.09, -0.04, -0.14, -0.09, 0.01, 0.88, -0.07, -0.03, -2.2, 0, 0.09, 0.2, 0.1, -0.19, 0, -0.01, -0.02, 0.06, -0.05, 0.01]
-};
-
-const winGroupOf = seats => (WIN_GROUPS.find(([, lo, hi]) => seats >= lo && seats <= hi) || WIN_GROUPS[WIN_GROUPS.length - 1])[0];
-
-/** 某人数下实际使用的系数（随模型版本）。 */
-function winCoefFor(seats) {
-  return modelVariant().coef === 'v1' ? WIN_COEF : WIN_COEF_V2[winGroupOf(seats)];
-}
-
-/** 房间所用的胜率模型：剧本自己的（梦殒春宵）或暗流涌动的。 */
-const winModelOf = room => editionOf(room).winModel || null;
-
-/** 房间的胜率特征名（对局记录与校准使用）。 */
-const winFeaturesOf = room => winModelOf(room)?.names ?? WIN_FEATURES;
-
-/** extra：剧本模型需要的额外输入（梦殒春宵：公开视角下恶魔是涡流的概率、裁量假设里将要醉/毒的座位）；暗流涌动不用。 */
-function stateFeatures(room, roles, alive, demonSeat, pTrue, pendingInfo = 0, extra = null) {
-  const wm = winModelOf(room);
-  if (wm) return wm.features(room, roles, alive, demonSeat, pTrue, pendingInfo, extra);
-  const aliveIdx = roles.map((_, i) => i).filter(i => alive[i]);
-  const A = aliveIdx.length;
-  if (demonSeat === -1) return { terminal: 0.98 };
-  if (A <= 2) return { terminal: 0.02 };
-
-  const good = aliveIdx.filter(i => roleAlign(roles[i]) === 'good');
-  const evilAlive = aliveIdx.filter(i => roleAlign(roles[i]) === 'evil');
-  const human = i => room.seats[i]?.occupantType === 'human';
-  const appRole = i => (roles[i] === 'drunk' ? room.seats[i]?.drunkAs : roles[i]);
-  const has = (r, need = () => true) => (aliveIdx.some(i => roles[i] === r && need(i)) ? 1 : 0);
-  const healthy = i => isHealthyIn(room, i, roles);
-  const pt = Math.min(0.99, Math.max(0.01, pTrue));
-  const logitBelief = Math.log(pt / (1 - pt)) - Math.log(1 / (A - 1)); // 相对"完全没线索"的程度
-  const execLeft = Math.floor((A - 1) / 2);
-  const x = [
-    1,
-    logitBelief,
-    execLeft,
-    good.length - evilAlive.length,
-    good.filter(i => ONGOING_INFO.has(appRole(i)) && roles[i] !== 'drunk' && human(i)).length,
-    has('scarlet') && A >= 5 ? 1 : 0,
-    aliveIdx.some(i => roles[i] === 'slayer' && !room.seats[i]?.slayerUsed && human(i)) ? 1 : 0,
-    has('saint'),
-    has('mayor', healthy),
-    has('soldier', healthy),
-    has('monk'),
-    has('poisoner'),
-    has('spy'),
-    logitBelief / Math.max(1, execLeft), // 处决机会越少，锁定恶魔越关键
-    A,
-    room.day || 0,
-    good.length ? good.filter(i => !human(i)).length / good.length : 0,
-    evilAlive.length ? evilAlive.filter(i => !human(i)).length / evilAlive.length : 0,
-    pendingInfo,
-    A === 4 ? 1 : 0,
-    roles.filter((r, i) => !alive[i] && roleAlign(r) === 'evil').length,
-    aliveIdx.some(i => roles[i] === 'drunk' && ONGOING_INFO.has(room.seats[i]?.drunkAs) && human(i)) ? 1 : 0,
-    Math.max(0, roles.length - 7),
-    (room.day || 0) <= 1 ? Math.max(0, roles.length - 7) : 0,
-    roles.length,
-    Number(room.setupZ) || 0,
-    (room.day || 0) <= 1 ? 1 : 0,
-    room.day === 2 ? 1 : 0
-  ];
-  return { x, shift: 0 };
-}
-
-function winChance(room, roles, alive, demonSeat, pTrue, pendingInfo, extra = null) {
-  const f = stateFeatures(room, roles, alive, demonSeat, pTrue, pendingInfo, extra);
-  if (f.terminal != null) return f.terminal;
-  const coef = winModelOf(room)?.coefFor(roles.length) ?? winCoefFor(roles.length);
-  const z = f.x.reduce((a, v, k) => a + v * (coef[k] || 0), 0) + f.shift;
-  return clamp01(logistic(z));
-}
-
-// 今夜还没送达的真人信息条数（由引擎在夜晚结算时维护），黎明后为 0。
-const pendingInfoOf = room => (room.night && Number(room.night.pendingInfo)) || 0;
-
 // ── ai/evaluate.mjs ──
 // 局势评估：公开信念（每个座位是恶魔的概率）+ 实时胜率，可叠加一条假设的信息或公开后果。
 
@@ -2056,101 +2029,6 @@ function publicDemonBelief(room) {
 /** 只用部分信息时每个座位是恶魔的概率（模拟 v2：某名玩家自己知道的信息）。opts 见 makeContext。 */
 function beliefFromLedger(room, opts) {
   return evaluate(makeContext(room, opts)).belief;
-}
-
-// ── rules/seats.mjs ──
-// 座位相关的小工具：表面角色、持有的能力、阵营、显示名、存活邻座、编号文字。
-
-
-const trulyAlive = (room, i) => room.seats[i].alive;
-
-// 公开投票资格与显示状态一致，胜负判定仍读取真实存活状态。
-const apparentAlive = (room, i) => editionOf(room).apparentAlive?.(room, i) ?? trulyAlive(room, i);
-
-function getApparentRole(seat) {
-  if (!seat) return null;
-  if (seat.role === 'drunk' && seat.drunkAs) return seat.drunkAs;
-  return seat.role;
-}
-
-/**
- * 座位实际持有的能力（按哪个角色唤醒、需要选几个目标）。酒鬼持有他以为的那个角色的能力，只是能力无效；
- * 以后获得别的角色能力的玩家（例如哲学家）记在 seat.ability。
- */
-function abilityOf(seat) {
-  if (!seat) return null;
-  return seat.ability ?? getApparentRole(seat);
-}
-
-/**
- * 改变座位的角色（麻脸巫婆、理发师、舞蛇人、方古跳跃等）：同时清掉获得的能力，记下"从今晚起持有"，写入账本。
- * align 不给时阵营不变（官方规则：变成别的角色不改变阵营，除非能力另有说明）。
- */
-function setCharacter(room, i, role, { align } = {}) {
-  const s = room.seats[i];
-  s.role = role;
-  s.drunkAs = null;
-  s.ability = null;
-  s.abilityFrom = room.day;
-  s.keepsAbility = false;
-  if (align) s.align = align;
-  room.ledger.push({ t: 'role', day: room.day, seat: i, role, align: s.align });
-  editionOf(room).onRoleChange?.(room, i);
-}
-
-/** 座位是否还持有能力：存活，或死后仍保留能力（被亡骨魔杀死的爪牙）。 */
-const hasAbility = seat => Boolean(seat && (seat.alive || seat.keepsAbility));
-
-/** 座位的实际阵营。开局按角色的默认阵营写入 seat.align；旧版本房间没有这个字段时按角色推出。 */
-function alignOf(room, i) {
-  const s = room.seats[i];
-  return s?.align ?? roleAlign(s?.role);
-}
-
-function getTrueRoleDisplayName(seat, room = null) {
-  if (!seat || !seat.role || !roleDef(seat.role)) return '未知';
-  if (seat.role === 'drunk' && seat.drunkAs && roleDef(seat.drunkAs)) {
-    return `酒鬼(以为是${roleDef(seat.drunkAs).name})`;
-  }
-  const mask = room && editionOf(room).selfIdentity?.(room, seat.index);
-  const name = roleDef(seat.role).name;
-  return mask ? `${name}(以为是${roleDef(mask.role).name})` : name;
-}
-
-function livingNeighbors(room, idx) {
-  const N = room.seats.length;
-  const find = dir => {
-    for (let step = 1; step < N; step++) {
-      const cand = (idx + dir * step + N * N) % N;
-      if (room.seats[cand].alive) return cand;
-    }
-    return -1;
-  };
-  return [...new Set([find(-1), find(1)].filter(x => x !== -1 && x !== idx))];
-}
-
-const seatLabel = (room, i) => `${i + 1} 号「${room.seats[i].name}」`;
-const othersOf = (room, idx) => room.seats.map((_, i) => i).filter(i => i !== idx);
-
-// ── rules/status.mjs ──
-// 座位状态：中毒、醉酒、健康（未醉未毒）。中毒与醉酒存放在提醒标记里（rules/reminders.mjs）；
-// 随座位变化的中毒（例如诺-达鲺的两名镇民邻座）由剧本的 extraPoisoned 钩子算出。
-
-
-/** 某座位此刻是否中毒：投毒者的毒（随投毒者失效）或说书人手动设置的毒（直到说书人清除）。 */
-function isPoisoned(room, i) {
-  return poisonedIn(room, i) || Boolean(editionOf(room).extraPoisoned?.(room, i));
-}
-
-/** 是否醉酒：酒鬼本人，或被心上人、哲学家等弄醉。 */
-function isDrunk(room, i) {
-  const s = room.seats[i];
-  return Boolean(s && (s.role === 'drunk' || drunkIn(room, i)));
-}
-
-function isHealthy(room, idx) {
-  const s = room.seats[idx];
-  return Boolean(s && !isDrunk(room, idx) && !isPoisoned(room, idx));
 }
 
 // ── ai/policy.mjs ──
@@ -2637,31 +2515,6 @@ function revealCandidates(room, x, idx, msgOf) {
   });
 }
 
-// ── rules/random.mjs ──
-// 规则层用到的随机工具：房间号等编号、按概率判定、随机抽样。
-
-
-const CODE_CHARS = '23456789ABCDEFGHJKLMNPQRSTUVWXYZ';
-
-/** 编号（日志、裁定、申请、对局记录、房间号）。 */
-function randomCode(len = 6, rand = idRand) {
-  let out = '';
-  for (let i = 0; i < len; i++) {
-    out += CODE_CHARS[Math.floor(rand() * CODE_CHARS.length)];
-  }
-  return out;
-}
-
-/** 凭据（玩家令牌、档案号）：只用不可注入的加密随机数。 */
-function secureCode(len = 16) {
-  return randomCode(len, secureRand);
-}
-
-const ruleChance = p => ruleRand() < p;
-const miscChance = p => miscRand() < p;
-
-const sample = (arr, k) => shuffle(arr, ruleRand).slice(0, k);
-
 // ── editions/tb/info.mjs ──
 // 暗流涌动的信息角色：洗衣妇/图书管理员/调查员、厨师、共情者、占卜师、送葬者、守鸦人的合法候选。
 
@@ -2852,591 +2705,6 @@ function ravenkeeperDecision(room, idx, t) {
   if (t == null || !room.seats[t]) return null;
   const cands = revealCandidates(room, t, idx, role => `你在第 ${room.day} 夜不幸遇害，临终查验了 ${seatLabel(room, t)}——他的角色是【${roleName(role)}】！`);
   return infoDecision(room, idx, '🐦 【守鸦人临终查验】', cands, `查验目标：${t + 1}号 ${getTrueRoleDisplayName(room.seats[t])}`);
-}
-
-// ── rules/log.mjs ──
-// 公屏/私密日志与说书人记录。
-
-
-function nowTime() {
-  const d = new Date(clockNow());
-  return `${String(d.getHours()).padStart(2, '0')}:${String(d.getMinutes()).padStart(2, '0')}`;
-}
-
-/** opts.cue 为过场动画标记（取值见 rules/cues.mjs），不给时不播放过场动画。 */
-function addLog(room, text, opts = {}) {
-  const clean = String(text).slice(0, 350);
-  const kind = opts.kind || (opts.seat != null ? 'private' : 'system');
-  room.logs.push({
-    id: randomCode(10),
-    at: clockNow(),
-    day: room.day || 0,
-    phase: room.phase,
-    text: clean,
-    kind,
-    cue: opts.cue ?? null,
-    seat: opts.seat ?? null,
-    fromSeat: opts.fromSeat ?? null,
-    toSeat: opts.toSeat ?? null,
-    fromToken: opts.fromToken || null,
-    toToken: opts.toToken || null,
-    senderName: opts.senderName || null,
-    time: nowTime()
-  });
-  trimLogs(room);
-  room.updatedAt = clockNow();
-}
-
-// 公屏、聊天、私聊、旧局的私密信息合计最多保留 LOG_CAP 条；本局发给玩家的私密信息（身份、夜间信息）整局都不删，
-// 否则大局打到后半程，玩家会看不到自己最早拿到的身份和信息（v1 按总数截断，15 人局第 7–9 天就会出现）。
-const LOG_CAP = 260;
-const LOG_HARD_CAP = 1500;
-/** 是否为本局的私密信息（整局保留）。 */
-function isGamePrivateLog(room, l) {
-  return l.kind === 'private' && room.startedAt != null && (l.at ?? 0) >= room.startedAt;
-}
-
-function trimLogs(room) {
-  const others = room.logs.reduce((n, l) => n + (isGamePrivateLog(room, l) ? 0 : 1), 0);
-  let drop = others - LOG_CAP;
-  if (drop > 0) room.logs = room.logs.filter(l => isGamePrivateLog(room, l) || drop-- <= 0);
-  if (room.logs.length > LOG_HARD_CAP) room.logs = room.logs.slice(-LOG_HARD_CAP);
-}
-
-function pushStLog(room, entry) {
-  room.stLog.push({ day: room.day || 0, phase: room.phase, ...entry });
-  if (room.stLog.length > 200) room.stLog = room.stLog.slice(-200);
-}
-
-// ── editions/tb/night.mjs ──
-// 暗流涌动的夜晚：唤醒顺序、每个角色的夜间步骤、AI 补位玩家的目标、恶魔击杀与传位、红唇女郎继任。
-
-
-/**
- * 每个角色的夜晚信息：order = [首夜, 其他夜晚] 的唤醒顺序号（取自 townsquare 的 roles.json，0 = 该夜不唤醒），
- * targets = [首夜, 其他夜晚] 需要选择的玩家数，notSelf = 不能选自己。
- * 红唇女郎的顺序号只作记录：她的继任在恶魔死亡时立即结算，没有夜间步骤。
- */
-const NIGHT_META = {
-  poisoner:     { order: [17, 7], targets: [1, 1] },
-  washerwoman:  { order: [33, 0] },
-  librarian:    { order: [34, 0] },
-  investigator: { order: [35, 0] },
-  chef:         { order: [36, 0] },
-  empath:       { order: [37, 53] },
-  fortune:      { order: [38, 54], targets: [2, 2] },
-  butler:       { order: [39, 67], targets: [1, 1], notSelf: true },
-  spy:          { order: [49, 68] },
-  monk:         { order: [0, 12], targets: [0, 1], notSelf: true },
-  scarlet:      { order: [0, 19] },
-  imp:          { order: [0, 24], targets: [0, 1] },
-  ravenkeeper:  { order: [0, 52] },
-  undertaker:   { order: [0, 55] }
-};
-
-/** 今夜会收到信息的角色（用于"今夜待发的真人信息条数"这一局势特征）。 */
-function infoRolesTonight(room) {
-  return room.day === 1
-    ? ['washerwoman', 'librarian', 'investigator', 'chef', 'empath', 'fortune']
-    : ['empath', 'fortune', ...(room.lastExecutedSeat != null ? ['undertaker'] : [])];
-}
-
-/**
- * AI 说书人局的夜晚最短时长（第 fromNight 夜起，minMs 加 0–jitterMs 随机）。守鸦人在夜里死亡后要醒来选人，
- * 结算会变慢；统一时长，避免从"天亮得慢"推断"今晚死的是守鸦人"。真人说书人局不加，夜晚节奏本来由说书人掌握。
- */
-const NIGHT_PACE = { fromNight: 2, minMs: 10000, jitterMs: 5000 };
-
-/** 入夜结算开始时记下今夜行动的小恶魔：他当晚传位后，继任者不会在同一晚再行动一次。 */
-function onNightStart(room, night) {
-  night.impSeat = room.seats.findIndex(s => s.alive && s.role === 'imp');
-}
-
-/** 默认按"存活且持有该能力"唤醒；这里是例外（守鸦人是今夜死去的那一位）。返回要唤醒的座位列表。 */
-const WAKE_SEATS = {
-  imp: room => (room.night.impSeat !== -1 ? [room.night.impSeat] : []),
-  ravenkeeper: room => room.night.deaths.filter(i => abilityOf(room.seats[i]) === 'ravenkeeper'),
-  undertaker: (room, seats) => (room.lastExecutedSeat == null ? [] : seats)
-};
-
-/** 夜里被单独唤醒时的提示。 */
-function tbWakePrompt(wake) {
-  if (wake.role === 'ravenkeeper') return '【守鸦人】你在今夜死亡，现被唤醒：请在倒计时结束前点击圆桌上的 1 名玩家，你会得知他的角色（可以选自己或已死的玩家）。';
-  return null;
-}
-
-/** AI 补位玩家的夜间目标。 */
-function botTargets(room, i, role) {
-  const N = room.seats.length;
-  const living = room.seats.map((_, idx) => idx).filter(idx => room.seats[idx].alive);
-  if (role === 'poisoner' || role === 'imp') {
-    const good = living.filter(idx => alignOf(room, idx) === 'good');
-    return [pick(good.length ? good : living, miscRand)];
-  }
-  if (role === 'monk' || role === 'butler') {
-    const others = living.filter(idx => idx !== i);
-    return [pick(others.length ? others : Array.from({ length: N }, (_, idx) => idx).filter(idx => idx !== i), miscRand)];
-  }
-  if (role === 'fortune') return shuffle(Array.from({ length: N }, (_, idx) => idx).filter(idx => idx !== i), miscRand).slice(0, 2);
-  return null;
-}
-
-/** 玩家提交夜间行动后的回执（只发给本人）；返回 null 时用通用回执。 */
-function actionNote(room, idx, role, targets) {
-  const t = targets[0];
-  const tl = t != null ? `${t + 1} 号「${room.seats[t].name}」` : '';
-  const night = `第 ${room.day} 夜：`;
-  if (role === 'poisoner') return `${night}你对 ${tl}悄然下毒。`;
-  if (role === 'monk' && room.day >= 2) return `${night}你祈祷庇护 ${tl}今晚免受恶魔侵害。`;
-  if (role === 'imp' && room.day >= 2) return `${night}你选择在暗夜中袭击 ${tl}。`;
-  if (role === 'butler') return `${night}你选择 ${tl}作为明天白天的主人（只有他举手时你才能举手）。`;
-  if (role === 'fortune') return `${night}你已提交占卜目标（${targets.map(x => `${x + 1}号`).join('、')}），天亮前将揭晓占卜结果。`;
-  return null;
-}
-
-/** 提交时立即生效的部分：管家的主人在提交时就记下（说书人魔典里马上能看到）。 */
-function onSubmit(room, idx, role, targets) {
-  if (role === 'butler') setMaster(room, idx, targets[0]);
-}
-
-function checkScarletWomanTakeover(room, aliveBeforeDeath) {
-  const impAlive = room.seats.some(s => s.alive && s.role === 'imp');
-  if (impAlive) return false;
-  if (aliveBeforeDeath < 5) return false;
-
-  const scarlet = room.seats.find(s => s.alive && s.role === 'scarlet' && isHealthy(room, s.index));
-  if (!scarlet) return false;
-
-  scarlet.role = 'imp'; // 阵营不变（爪牙本来就是邪恶）
-  room.ledger?.push({ t: 'scarlet', day: room.day, seat: scarlet.index });
-  addLog(
-    room,
-    `💋 【红唇女郎继任】原小恶魔已死亡，且当时场上有 ${aliveBeforeDeath} 名玩家存活（≥5人），你已秘密化身为新的【小恶魔】！`,
-    { seat: scarlet.index, cue: 'scarlet' }
-  );
-  return true;
-}
-
-// ───────────────────────── 夜晚：说书人按夜晚顺序结算 ─────────────────────────
-// 每一步要么直接生效，要么生成一个"裁量点"（合法候选 + AI 推荐）。
-// 无真人说书人时直接采纳 AI 推荐；有真人说书人时停在该步等待拍板。
-
-// 保护成功只记入魔典账本（复盘可见），不给任何玩家发回执：真实游戏里僧侣、士兵、镇长都不会得知自己挡下了袭击。
-function markSaved(room, i) {
-  const s = room.seats[i];
-  const by = protectedSeat(room) === i ? 'monk' : s?.role === 'soldier' ? 'soldier' : !s?.alive ? 'dead' : null;
-  if (by) room.ledger.push({ t: 'saved', day: room.day, seat: i, by });
-}
-
-function becomeImpByStarpass(room, heir) {
-  room.seats[heir].role = 'imp';
-  room.ledger.push({ t: 'starpass', day: room.day, seat: heir });
-  nightPrivate(room, '♆ 【恶魔传位】原小恶魔在暗夜自杀传位，你已继任成为新的【小恶魔】！', heir, 'imp');
-}
-
-function impDecision(room, idx) {
-  const imp = room.seats[idx];
-  const t = imp.nightTargets?.[0];
-  if (!imp.alive || imp.role !== 'imp' || t == null || !isHealthy(room, idx)) return null;
-  const target = room.seats[t];
-  if (!target) return null;
-  // 僧侣保护的目标（包括小恶魔自己）当晚不会因恶魔死亡：保护小恶魔时自刀无效，也不传位。
-  if (protectedSeat(room) === t) {
-    markSaved(room, t);
-    return null;
-  }
-  if (!target.alive) return null;
-
-  if (t === idx) {
-    const aliveBefore = room.seats.filter(s => s.alive).length;
-    killAtNight(room, idx);
-    const minions = room.seats.filter(s => s.alive && roleTeam(s.role) === 'minion');
-    if (!minions.length) return null;
-    const scarlet = minions.find(s => s.role === 'scarlet' && isHealthy(room, s.index));
-    if (scarlet && aliveBefore >= 5) {
-      becomeImpByStarpass(room, scarlet.index);
-      return null;
-    }
-    return {
-      kind: 'starpass',
-      seat: idx,
-      meta: { highLeverage: true },
-      title: `第 ${room.day} 夜 · 小恶魔 ${idx + 1}号自刀传位：选择继任的爪牙`,
-      candidates: minions.map(m => ({
-        key: `h${m.index}`, label: `${m.index + 1}号「${m.name}」（${roleName(m.role)}）继任`, tag: '', truthful: true,
-        roleChanges: [[m.index, 'imp']], effect: { heir: m.index }
-      }))
-    };
-  }
-  if (target.role === 'mayor' && isHealthy(room, t)) {
-    // 镇长转移可以指向任意其他玩家：已死玩家、健康士兵、受僧侣保护者都会导致平安夜。
-    // 转给小恶魔本人属于"合法但不建议"的极端裁定，不列入候选（真人说书人可用魔典工具处理）。
-    const cands = [{ key: 'none', label: `镇长 ${t + 1}号 正常死亡`, tag: '', truthful: true, kills: [t], publicEvidence: [{ k: 'nightdeath', x: t }], effect: { victim: t } }];
-    for (const s of room.seats) {
-      const v = s.index;
-      if (v === t || v === idx) continue;
-      const saved = !s.alive || protectedSeat(room) === v || (s.role === 'soldier' && isHealthy(room, v));
-      cands.push({
-        key: `b${v}`,
-        label: `转移给 ${v + 1}号「${s.name}」（${roleName(s.role)}${s.alive ? '' : '·已死'}）${saved ? '，无人死亡' : ''}`,
-        tag: '镇长能力',
-        truthful: true,
-        kills: saved ? [] : [v],
-        publicEvidence: saved ? [] : [{ k: 'nightdeath', x: v }],
-        effect: { victim: saved ? null : v, bounced: v, mayor: t }
-      });
-    }
-    return { kind: 'kill', seat: t, meta: { highLeverage: true }, title: `第 ${room.day} 夜 · 恶魔袭击镇长 ${t + 1}号：是否转移死亡`, candidates: cands };
-  }
-  if (target.role === 'soldier' && isHealthy(room, t)) {
-    markSaved(room, t);
-    return null;
-  }
-  killAtNight(room, t);
-  return null;
-}
-
-const NIGHT_STEPS = {
-  poisoner(room, idx) {
-    const s = room.seats[idx];
-    if (s.role === 'poisoner' && s.nightTargets.length === 1) {
-      setPoisonerPoison(room, idx, s.nightTargets[0]);
-    }
-    return null;
-  },
-  monk(room, idx) {
-    const s = room.seats[idx];
-    const t = s.nightTargets[0];
-    if (s.role === 'monk' && isHealthy(room, idx) && t != null && t !== idx) setMonkProtection(room, idx, t);
-    return null;
-  },
-  imp: impDecision,
-  // 官方流程：守鸦人在夜里死亡后被唤醒，再选择一名玩家（见 rules/night.mjs 的唤醒）。
-  ravenkeeper(room, idx) {
-    const choice = wakeChoiceOf(room, idx, 'ravenkeeper');
-    if (!choice) return { kind: 'wake', seat: idx, role: 'ravenkeeper', count: 1 };
-    return ravenkeeperDecision(room, idx, choice[0]);
-  },
-  washerwoman: (room, idx) => pairInfoDecision(room, idx, 'washerwoman'),
-  librarian: (room, idx) => pairInfoDecision(room, idx, 'librarian'),
-  investigator: (room, idx) => pairInfoDecision(room, idx, 'investigator'),
-  chef: chefDecision,
-  empath: empathDecision,
-  fortune: fortuneDecision,
-  undertaker: undertakerDecision,
-  butler(room, idx) {
-    const s = room.seats[idx];
-    if (s.nightTargets.length === 1) setMaster(room, idx, s.nightTargets[0]);
-    return null;
-  },
-  spy(room, idx) {
-    if (room.seats[idx].role !== 'spy') return null;
-    const view = isHealthy(room, idx) ? grimoireView(room) : poisonedSpyView(room);
-    nightPrivate(room, `👁 【间谍第 ${room.day} 夜魔典密报】${grimoireText(room, view)}`, idx, 'spy');
-    return null;
-  }
-};
-
-// ── rules/review.mjs ──
-// 终局复盘：阵营、高光与时间线。
-
-
-function buildGameReview(room) {
-  const winAlign = winAlignOf(room.winner);
-  const roster = room.seats.map((s, i) => {
-    const align = alignOf(room, i) || 'good';
-    const won = align === winAlign;
-    let score = (won ? 55 : 28) + (s.alive ? 10 : 0);
-    const highlights = [];
-
-    if (s.slayerHit) { score += 45; highlights.push('🏹 猎手一箭诛魔'); }
-    else if (s.slayerUsed && s.role !== 'slayer') { score += 14; highlights.push('🎭 伪装猎手开枪'); }
-    else if (s.slayerUsed) { score += 8; highlights.push('🏹 亮出猎手开枪试探'); }
-
-    if (s.role === 'imp' && won) { score += 28; highlights.push('♆ 暗夜恶魔统御全局'); }
-    const led = room.ledger || [];
-    if (led.some(e => e.t === 'scarlet' && e.seat === i)) { score += 36; highlights.push('💋 红唇女郎临危继位'); }
-    if (led.some(e => e.t === 'starpass' && e.seat === i)) { score += 30; highlights.push('♆ 承接恶魔自刀传位'); }
-    const monkSaves = led.filter(e => e.t === 'saved' && e.by === 'monk').length;
-    if (s.role === 'monk' && monkSaves) { score += 34; highlights.push('☸ 圣光庇护挡下死劫'); }
-    if (led.some(e => e.t === 'saved' && e.by === 'soldier' && e.seat === i)) { score += 30; highlights.push('♜ 坚盾硬抗恶魔夜袭'); }
-    if (led.some(e => e.t === 'saved' && e.by === 'mayor' && e.seat === i)) { score += 26; highlights.push('♛ 镇长气运弹开夜袭'); }
-    if (s.role === 'mayor' && String(room.winner || '').includes('镇长和平胜利')) { score += 45; highlights.push('♛ 达成镇长和平胜利'); }
-    if (s.role === 'virgin' && led.some(e => e.t === 'virgin')) { score += 26; highlights.push('⚜ 贞洁者能力触发'); }
-
-    const nightActs = room.logs.filter(l => l.kind === 'private' && l.seat === i && l.day >= 1 && !l.text?.startsWith('你的秘密身份') && !l.text?.includes('确认闭眼')).length;
-    if (nightActs > 0) {
-      score += Math.min(28, nightActs * 7);
-      highlights.push(`🔍 完成 ${nightActs} 次暗夜关键行动/查验`);
-    }
-    if (!highlights.length) highlights.push(won ? '✨ 协同阵营夺取最终胜利' : '🕯 在迷雾博弈中奋战到底');
-
-    const title = s.slayerHit ? '破魔神射手' : (s.role === 'imp' && won) ? '午夜支配者' : won ? '钟楼功勋旅人' : '迷雾探索者';
-    return {
-      seat: i,
-      name: s.name,
-      occupantType: s.occupantType,
-      role: s.role,
-      roleName: getTrueRoleDisplayName(s, room),
-      roleSymbol: roleDef(s.role)?.icon ?? '✧',
-      align,
-      alive: s.alive,
-      won,
-      score,
-      title,
-      highlights
-    };
-  });
-
-  const sorted = [...roster].sort((a, b) => (b.score - a.score) || ((b.occupantType === 'human') - (a.occupantType === 'human')));
-  const mvp = sorted[0] || null;
-  const timeline = room.logs
-    .filter(l => l.kind === 'system' || (l.kind === 'private' && !l.text?.startsWith('你的秘密身份') && !l.text?.includes('确认闭眼')))
-    .slice(-60)
-    .map(l => ({
-      day: l.day || 0,
-      phase: l.phase,
-      time: l.time,
-      seat: l.seat,
-      text: l.seat != null ? `【${l.seat + 1}号 ${room.seats[l.seat]?.name || ''}】${l.text}` : l.text
-    }));
-
-  const decisions = (room.stLog || []).map(d => ({
-    day: d.day,
-    title: d.title,
-    chosen: d.chosen,
-    recommended: d.recommended,
-    by: d.by,
-    pAfter: d.pAfter ?? null
-  }));
-  return { winner: room.winner, winAlign, mvp, roster, timeline, decisions, setup: room.setupSummary || null };
-}
-
-// ── rules/win.mjs ──
-// 胜负判定。
-
-
-/**
- * 终局判词的胜方阵营。判词都以"善良阵营获胜"或"邪恶阵营获胜"开头，括号里的说明可能提到另一方
- * （"邪恶阵营获胜（善良的双子被处决）"、"善良阵营获胜（邪恶的呆瓜选中了邪恶玩家）"），所以按开头判断，
- * 不能看判词里有没有"善良"/"邪恶"。复盘、玩家历史、对局记录、自对局统计都用它。
- */
-function winAlignOf(winner) {
-  const s = String(winner || '');
-  if (s.startsWith('善良')) return 'good';
-  if (s.startsWith('邪恶')) return 'evil';
-  return s.includes('邪恶') ? 'evil' : 'good';
-}
-
-function checkWin(room) {
-  if (room.phase === 'end') return true;
-  const impAlive = room.seats.some(s => s.alive && roleTeam(s.role) === 'demon');
-  const aliveCount = room.seats.filter(s => s.alive).length;
-
-  // 剧本可以阻止善良获胜（镜像双子：双子都存活时善良无法获胜）。这时只剩两人存活，同样是邪恶获胜（官方规则："If just two players are left alive, evil wins."）。
-  const blocked = !impAlive && Boolean(editionOf(room).blocksGoodWin?.(room));
-  if (!impAlive && !room.winner && !blocked) {
-    if (editionOf(room).onDemonDown?.(room)) return false;
-    room.winner = '善良阵营获胜（恶魔已伏诛）';
-  } else if (aliveCount <= 2 && (impAlive || blocked) && !room.winner) {
-    room.winner = impAlive ? '邪恶阵营获胜（恶魔屠城）' : '邪恶阵营获胜（只剩两名玩家存活）';
-  }
-
-  if (room.winner) {
-    room.phase = 'end';
-    // 终局时刻只记一次：对局记录的结束时间与时长以它为准（服务端重启后补写记录也不会把停机时间算进时长）。
-    room.endedAt = room.endedAt || clockNow();
-    room.night = null;
-    room.stPending = null;
-    room.voteState = null;
-    room.recordId = room.recordId || randomCode(12);
-    recordAssignmentHistory(room);
-    recordResults(room);
-    const revealSummary = room.seats
-      .map((s, i) => `${i + 1}号「${s.name}」:${getTrueRoleDisplayName(s, room)}`)
-      .join(' ｜ ');
-    addLog(room, `🏆 终局揭晓：【${room.winner}】！全员真实身份：${revealSummary}`, { cue: 'end' });
-    room.review = buildGameReview(room);
-    room.updatedAt = clockNow();
-    return true;
-  }
-  return false;
-}
-
-// ── rules/history.mjs ──
-// 玩家历史与对局记录：身份轮换参考、实时局势记录、终局记录与问卷。
-
-
-// ───────────────────────── 开局：配板与发身份 ─────────────────────────
-
-// 有长期档案号时按档案统计（服务端会跨房间累积），否则退回本次会话令牌。
-const historyKey = (room, i) => {
-  const s = room.seats[i];
-  if (s.occupantType === 'human' && s.profileId) return `pf_${s.profileId}`;
-  return s.playerToken || `seat_${i}`;
-};
-
-function seatInfoOf(room) {
-  return room.seats.map((s, i) => ({ human: s.occupantType === 'human', hist: room.playerHistory?.[historyKey(room, i)] || null }));
-}
-
-// 客户端只能上传自己的历史记录，数值做范围校验；服务端已有档案时以服务端为准。
-function mergeClientHistory(room, clientHistory, playerToken) {
-  room.playerHistory = room.playerHistory || {};
-  const v = clientHistory && typeof clientHistory === 'object' ? clientHistory[playerToken] : null;
-  const seat = findSeatByToken(room, playerToken);
-  const key = seat !== -1 ? historyKey(room, seat) : playerToken;
-  if (!playerToken || !v || typeof v !== 'object' || room.playerHistory[key]) return;
-  const num = x => Math.max(0, Math.min(999, Math.floor(Number(x) || 0)));
-  const roles = {};
-  for (const [r, c] of Object.entries(v.roles || {})) if (roleDef(r)) roles[r] = num(c);
-  const games = num(v.games);
-  room.playerHistory[key] = {
-    roles,
-    lastRole: roleDef(v.lastRole) ? v.lastRole : null,
-    lastAlign: v.lastAlign === 'good' || v.lastAlign === 'evil' ? v.lastAlign : null,
-    alignStreak: num(v.alignStreak),
-    games,
-    wins: Math.min(num(v.wins), games)
-  };
-}
-
-function recordAssignmentHistory(room) {
-  room.playerHistory = room.playerHistory || {};
-  room.seats.forEach((s, i) => {
-    const key = historyKey(room, i);
-    const role = room.setupRoles?.[i] || s.role;
-    const align = roleAlign(role) || 'good';
-    const h = room.playerHistory[key] || (room.playerHistory[key] = { roles: {}, lastRole: null, lastAlign: null, alignStreak: 0, games: 0, wins: 0 });
-    h.roles = h.roles || {};
-    h.roles[role] = (h.roles[role] || 0) + 1;
-    h.alignStreak = h.lastAlign === align ? (h.alignStreak || 1) + 1 : 1;
-    h.lastRole = role;
-    h.lastAlign = align;
-  });
-}
-
-function recordResults(room) {
-  const winAlign = winAlignOf(room.winner);
-  room.seats.forEach((s, i) => {
-    if (s.occupantType !== 'human') return;
-    const h = room.playerHistory?.[historyKey(room, i)];
-    if (!h) return;
-    h.games = (h.games || 0) + 1;
-    if (alignOf(room, i) === winAlign) h.wins = (h.wins || 0) + 1;
-  });
-}
-
-// 每天开始与结束时记录一次实时局势估算与特征，供真实数据校准。
-function recordForecast(room, when) {
-  if (!room.seats.some(s => s.role)) return;
-  const a = analyzeRoom(room);
-  const f = currentFeatures(room);
-  room.forecasts.push({ day: room.day, when, p: a?.pGood ?? null, x: f.x ? f.x.map(v => Math.round(v * 1000) / 1000) : null });
-}
-
-/** 去掉所有「昵称」：记录与发给大模型的文本里只保留座位号。 */
-function scrubNames(value) {
-  if (typeof value === 'string') return value.replace(/「[^」]*」/g, '');
-  if (Array.isArray(value)) return value.map(scrubNames);
-  if (value && typeof value === 'object') return Object.fromEntries(Object.entries(value).map(([k, v]) => [k, scrubNames(v)]));
-  return value;
-}
-
-/** 当前配板是否符合官方配比（说书人手动改出的非标准配板不参与角色强度校准）。 */
-function isStandardSetup(roles, room = null) {
-  const custom = room && editionOf(room).isStandardSetup;
-  if (custom) return custom(roles);
-  const N = roles.length;
-  const base = getBaseSetup(N);
-  const std = roles.includes('baron') ? { ...base, townsfolk: base.townsfolk - 2, outsider: base.outsider + 2 } : base;
-  const count = team => roles.filter(r => roleTeam(r) === team).length;
-  return count('townsfolk') === std.townsfolk && count('outsider') === Math.min(4, std.outsider) && count('minion') === std.minion && count('demon') === 1;
-}
-
-/**
- * 一局结束后的结构化记录（不含令牌与玩家昵称）。服务端负责追加到 .data/records/*.jsonl，
- * 并把 seats[].profileId 替换成不可逆的匿名编号。
- */
-function buildGameRecord(room) {
-  const winAlign = winAlignOf(room.winner);
-  const roles = room.setupRoles || room.seats.map(s => s.role);
-  // 结束时间取终局那一刻（checkWin 记下的 endedAt）；旧存档没有这个字段时退回当前时间。
-  const endTs = room.endedAt || clockNow();
-  return scrubNames({
-    type: 'game',
-    v: 3,
-    id: room.recordId,
-    edition: room.edition || 'tb',
-    startedAt: room.startedAt ? new Date(room.startedAt).toISOString() : null,
-    endedAt: new Date(endTs).toISOString(),
-    durationMin: room.startedAt ? Math.round((endTs - room.startedAt) / 6000) / 10 : null,
-    knowledge: KNOWLEDGE.version,
-    features: winFeaturesOf(room),
-    players: room.seats.length,
-    humans: room.seats.filter(s => s.occupantType === 'human').length,
-    config: room.stConfig,
-    targetJitter: room.stTargetJitter ?? 0,
-    humanStoryteller: Boolean(room.storyteller),
-    advisor: room.advisor || null,
-    presetLocks: room.presetLocks || 0,
-    standardSetup: isStandardSetup(roles, room),
-    seats: room.seats.map((s, i) => ({
-      seat: i,
-      human: s.occupantType === 'human',
-      profileId: s.occupantType === 'human' ? s.profileId || null : null,
-      role: roles[i],
-      finalRole: s.role,
-      drunkAs: s.drunkAs || null,
-      align: roleAlign(roles[i]),
-      alive: s.alive
-    })),
-    setup: {
-      roles,
-      redHerring: redHerringSeat(room),
-      bluffKeys: room.bluffKeys,
-      ...(room.setupSummary || {})
-    },
-    ledger: room.ledger,
-    decisions: room.stLog,
-    forecasts: room.forecasts,
-    outcome: { winner: room.winner, winAlign, days: room.day }
-  });
-}
-
-// 终局问卷。玩家亮完身份后对"哪方占优"的判断会被胜负污染，所以玩家主要回答体验类问题：
-//   suspense 悬念：0 很早看穿 / 1 中盘分晓 / 2 胶着到最后
-//   agency   能动感：0 没有 / 1 有一点 / 2 我的选择影响了结局
-//   natural  我收到的信息：0 一眼看出不对劲 / 1 略怪 / 2 自然（没收到信息可不答）
-//   shared   我在线下分享自己的信息：0 没分享 / 1 只告诉少数人 / 2 公开说过
-//   fun 1–5；balance −2…2（邪恶明显占优…善良明显占优，主要请说书人回答，玩家可选）
-const FEEDBACK_FIELDS = { suspense: [0, 2], agency: [0, 2], natural: [0, 2], shared: [0, 2], fun: [1, 5], balance: [-2, 2] };
-
-function submitFeedbackState(room, body) {
-  const { playerToken } = body;
-  if (room.phase !== 'end' || !room.recordId) throw new Error('对局结束后才能评价');
-  const isSt = isStorytellerToken(room, playerToken);
-  const seat = findSeatByToken(room, playerToken);
-  if (!isSt && seat === -1) throw new Error('只有本局玩家或说书人可以评价');
-  const key = isSt ? 'st' : `s${seat}`;
-  const entry = { ...(room.feedback[key] || {}) };
-  let any = false;
-  for (const [f, [lo, hi]] of Object.entries(FEEDBACK_FIELDS)) {
-    if (body[f] == null || body[f] === '') continue;
-    const v = Math.round(Number(body[f]));
-    if (!(v >= lo && v <= hi)) throw new Error('评价选项无效');
-    entry[f] = v;
-    any = true;
-  }
-  if (!any) throw new Error('请至少选择一项评价');
-  Object.assign(entry, {
-    seat: isSt ? null : seat,
-    storyteller: isSt,
-    align: isSt ? null : roleAlign(room.setupRoles?.[seat] || room.seats[seat].role),
-    at: clockNow()
-  });
-  room.feedback[key] = entry;
-  room.updatedAt = clockNow();
 }
 
 // ── ai/setup.mjs ──
@@ -3779,6 +3047,132 @@ function resolvePreset(code, N) {
     }
   }
   return out;
+}
+
+// ── rules/review.mjs ──
+// 终局复盘：阵营、高光与时间线。
+
+
+function buildGameReview(room) {
+  const winAlign = winAlignOf(room.winner);
+  const roster = room.seats.map((s, i) => {
+    const align = alignOf(room, i) || 'good';
+    const won = align === winAlign;
+    let score = (won ? 55 : 28) + (s.alive ? 10 : 0);
+    const highlights = [];
+
+    if (s.slayerHit) { score += 45; highlights.push('🏹 猎手一箭诛魔'); }
+    else if (s.slayerUsed && s.role !== 'slayer') { score += 14; highlights.push('🎭 伪装猎手开枪'); }
+    else if (s.slayerUsed) { score += 8; highlights.push('🏹 亮出猎手开枪试探'); }
+
+    if (s.role === 'imp' && won) { score += 28; highlights.push('♆ 暗夜恶魔统御全局'); }
+    const led = room.ledger || [];
+    if (led.some(e => e.t === 'scarlet' && e.seat === i)) { score += 36; highlights.push('💋 红唇女郎临危继位'); }
+    if (led.some(e => e.t === 'starpass' && e.seat === i)) { score += 30; highlights.push('♆ 承接恶魔自刀传位'); }
+    const monkSaves = led.filter(e => e.t === 'saved' && e.by === 'monk').length;
+    if (s.role === 'monk' && monkSaves) { score += 34; highlights.push('☸ 圣光庇护挡下死劫'); }
+    if (led.some(e => e.t === 'saved' && e.by === 'soldier' && e.seat === i)) { score += 30; highlights.push('♜ 坚盾硬抗恶魔夜袭'); }
+    if (led.some(e => e.t === 'saved' && e.by === 'mayor' && e.seat === i)) { score += 26; highlights.push('♛ 镇长气运弹开夜袭'); }
+    if (s.role === 'mayor' && String(room.winner || '').includes('镇长和平胜利')) { score += 45; highlights.push('♛ 达成镇长和平胜利'); }
+    if (s.role === 'virgin' && led.some(e => e.t === 'virgin')) { score += 26; highlights.push('⚜ 贞洁者能力触发'); }
+
+    const nightActs = room.logs.filter(l => l.kind === 'private' && l.seat === i && l.day >= 1 && !l.text?.startsWith('你的秘密身份') && !l.text?.includes('确认闭眼')).length;
+    if (nightActs > 0) {
+      score += Math.min(28, nightActs * 7);
+      highlights.push(`🔍 完成 ${nightActs} 次暗夜关键行动/查验`);
+    }
+    if (!highlights.length) highlights.push(won ? '✨ 协同阵营夺取最终胜利' : '🕯 在迷雾博弈中奋战到底');
+
+    const title = s.slayerHit ? '破魔神射手' : (s.role === 'imp' && won) ? '午夜支配者' : won ? '钟楼功勋旅人' : '迷雾探索者';
+    return {
+      seat: i,
+      name: s.name,
+      occupantType: s.occupantType,
+      role: s.role,
+      roleName: getTrueRoleDisplayName(s, room),
+      roleSymbol: roleDef(s.role)?.icon ?? '✧',
+      align,
+      alive: s.alive,
+      won,
+      score,
+      title,
+      highlights
+    };
+  });
+
+  const sorted = [...roster].sort((a, b) => (b.score - a.score) || ((b.occupantType === 'human') - (a.occupantType === 'human')));
+  const mvp = sorted[0] || null;
+  const timeline = room.logs
+    .filter(l => l.kind === 'system' || (l.kind === 'private' && !l.text?.startsWith('你的秘密身份') && !l.text?.includes('确认闭眼')))
+    .slice(-60)
+    .map(l => ({
+      day: l.day || 0,
+      phase: l.phase,
+      time: l.time,
+      seat: l.seat,
+      text: l.seat != null ? `【${l.seat + 1}号 ${room.seats[l.seat]?.name || ''}】${l.text}` : l.text
+    }));
+
+  const decisions = (room.stLog || []).map(d => ({
+    day: d.day,
+    title: d.title,
+    chosen: d.chosen,
+    recommended: d.recommended,
+    by: d.by,
+    pAfter: d.pAfter ?? null
+  }));
+  return { winner: room.winner, winAlign, mvp, roster, timeline, decisions, setup: room.setupSummary || null };
+}
+
+// ── rules/win.mjs ──
+// 胜负判定。
+
+
+/**
+ * 终局判词的胜方阵营。判词都以"善良阵营获胜"或"邪恶阵营获胜"开头，括号里的说明可能提到另一方
+ * （"邪恶阵营获胜（善良的双子被处决）"、"善良阵营获胜（邪恶的呆瓜选中了邪恶玩家）"），所以按开头判断，
+ * 不能看判词里有没有"善良"/"邪恶"。复盘、玩家历史、对局记录、自对局统计都用它。
+ */
+function winAlignOf(winner) {
+  const s = String(winner || '');
+  if (s.startsWith('善良')) return 'good';
+  if (s.startsWith('邪恶')) return 'evil';
+  return s.includes('邪恶') ? 'evil' : 'good';
+}
+
+function checkWin(room) {
+  if (room.phase === 'end') return true;
+  const impAlive = room.seats.some(s => s.alive && roleTeam(s.role) === 'demon');
+  const aliveCount = room.seats.filter(s => s.alive).length;
+
+  // 剧本可以阻止善良获胜（镜像双子：双子都存活时善良无法获胜）。这时只剩两人存活，同样是邪恶获胜（官方规则："If just two players are left alive, evil wins."）。
+  const blocked = !impAlive && Boolean(editionOf(room).blocksGoodWin?.(room));
+  if (!impAlive && !room.winner && !blocked) {
+    if (editionOf(room).onDemonDown?.(room)) return false;
+    room.winner = '善良阵营获胜（恶魔已伏诛）';
+  } else if (aliveCount <= 2 && (impAlive || blocked) && !room.winner) {
+    room.winner = impAlive ? '邪恶阵营获胜（恶魔屠城）' : '邪恶阵营获胜（只剩两名玩家存活）';
+  }
+
+  if (room.winner) {
+    room.phase = 'end';
+    // 终局时刻只记一次：对局记录的结束时间与时长以它为准（服务端重启后补写记录也不会把停机时间算进时长）。
+    room.endedAt = room.endedAt || clockNow();
+    room.night = null;
+    room.stPending = null;
+    room.voteState = null;
+    room.recordId = room.recordId || randomCode(12);
+    recordAssignmentHistory(room);
+    recordResults(room);
+    const revealSummary = room.seats
+      .map((s, i) => `${i + 1}号「${s.name}」:${getTrueRoleDisplayName(s, room)}`)
+      .join(' ｜ ');
+    addLog(room, `🏆 终局揭晓：【${room.winner}】！全员真实身份：${revealSummary}`, { cue: 'end' });
+    room.review = buildGameReview(room);
+    room.updatedAt = clockNow();
+    return true;
+  }
+  return false;
 }
 
 // ── rules/st-tools.mjs ──
@@ -5087,247 +4481,180 @@ function autoBotProgress(room) {
   }
 }
 
-// ── rules/decision.mjs ──
-// 裁量点：候选排序与截断、挂起等待真人说书人或大模型顾问、采纳后生效。
+// ── rules/history.mjs ──
+// 玩家历史与对局记录：身份轮换参考、实时局势记录、终局记录与问卷。
 
 
-function trimCandidates(sorted, recommended) {
-  const keep = sorted.slice(0, 10);
-  const add = c => c && !keep.includes(c) && keep.push(c);
-  add(sorted.find(c => c.key === recommended));
-  add(sorted.find(c => c.truthful));
-  add(sorted.find(c => c.cover));
-  add(sorted.find(c => c.bluff));
-  return keep;
+// ───────────────────────── 开局：配板与发身份 ─────────────────────────
+
+// 有长期档案号时按档案统计（服务端会跨房间累积），否则退回本次会话令牌。
+const historyKey = (room, i) => {
+  const s = room.seats[i];
+  if (s.occupantType === 'human' && s.profileId) return `pf_${s.profileId}`;
+  return s.playerToken || `seat_${i}`;
+};
+
+function seatInfoOf(room) {
+  return room.seats.map((s, i) => ({ human: s.occupantType === 'human', hist: room.playerHistory?.[historyKey(room, i)] || null }));
 }
 
-// 大模型代为裁定时，只能在"与统计最优项效用接近"的候选里选（至少 2 个、至多 5 个），局势仍由统计模型把关。
-function advisorPool(sorted) {
-  const best = sorted[0]?.util ?? 0;
-  const ok = c => best - (c.util ?? best) <= 0.04 && (c.surprise ?? 0) < 2.5;
-  let pool = sorted.filter(ok).slice(0, 5);
-  if (pool.length < 2) pool = sorted.slice(0, 2);
-  // 给大模型留一个有叙事素材的选项（掩护世界一致 / 顺着恶魔伪装）。
-  const flavored = sorted.find(c => ok(c) && (c.cover || c.bluff || c.bluffMatch) && !pool.includes(c));
-  if (flavored) pool = pool.length >= 5 ? [...pool.slice(0, 4), flavored] : [...pool, flavored];
-  return pool.map(c => c.key);
-}
-
-// 返回 true 表示已结算；false 表示已挂起，等待真人说书人、服务端的大模型顾问，或 AI 说书人的回复延迟（d.delayMs）。
-// 白天的裁量点（博学者、艺术家……）遇到已有待裁定项时排队，前一项处理完再接着处理。
-function settleDecision(room, d) {
-  if (!d.candidates.length) return true;
-  if (!d.stepKey && room.stPending) {
-    (room.decisionQueue = room.decisionQueue || []).push(d);
-    return false;
-  }
-  const ranked = rankCandidates(room, d.candidates, { ...(d.meta || { seat: d.infoSeat }), kind: d.kind, title: d.title });
-  const kept = trimCandidates(ranked.sorted, ranked.recommended);
-  const pending = {
-    id: `${room.day}-${d.stepKey || d.kind}-${room.stLog.length}-${Math.floor(idRand() * 1e6)}`,
-    kind: d.kind,
-    title: d.title,
-    desc: d.desc || '',
-    seat: d.seat ?? null,
-    prefix: d.prefix || '',
-    cue: d.cue || null,
-    stepKey: d.stepKey || null,
-    allowCustom: Boolean(d.allowCustom),
-    pBefore: ranked.pBefore,
-    target: ranked.target,
-    // 必须由真人判断的内容在无人确认时退回，不能把随机推荐当成事实。
-    recommended: d.manualFallback ?? ranked.recommended,
-    ...(d.manualFallback ? { manualOnly: true } : {}),
-    candidates: kept,
-    more: ranked.sorted.filter(c => !kept.includes(c)).slice(0, 60),
-    advisorKeys: advisorPool(ranked.sorted),
-    features: ranked.features,
-    awaiting: null,
-    advice: null
+// 客户端只能上传自己的历史记录，数值做范围校验；服务端已有档案时以服务端为准。
+function mergeClientHistory(room, clientHistory, playerToken) {
+  room.playerHistory = room.playerHistory || {};
+  const v = clientHistory && typeof clientHistory === 'object' ? clientHistory[playerToken] : null;
+  const seat = findSeatByToken(room, playerToken);
+  const key = seat !== -1 ? historyKey(room, seat) : playerToken;
+  if (!playerToken || !v || typeof v !== 'object' || room.playerHistory[key]) return;
+  const num = x => Math.max(0, Math.min(999, Math.floor(Number(x) || 0)));
+  const roles = {};
+  for (const [r, c] of Object.entries(v.roles || {})) if (roleDef(r)) roles[r] = num(c);
+  const games = num(v.games);
+  room.playerHistory[key] = {
+    roles,
+    lastRole: roleDef(v.lastRole) ? v.lastRole : null,
+    lastAlign: v.lastAlign === 'good' || v.lastAlign === 'evil' ? v.lastAlign : null,
+    alignStreak: num(v.alignStreak),
+    games,
+    wins: Math.min(num(v.wins), games)
   };
-  const pause = normalizeStConfig(room.stConfig).pause;
-  const branching = pending.candidates.length + pending.more.length > 1;
-  const humanReview = room.storyteller && !room.night?.autoRest && (branching || (pause === 'all' && pending.allowCustom));
-  const advisorReview = !pending.manualOnly && !room.storyteller && room.advisor === 'llm' && !room.night?.autoRest && branching && !room.llmPaused;
-  // AI 说书人回复白天的私下请求时，回复时刻固定在 readyAt：大模型顾问早到的建议先保存、到点再生效，
-  // 迟到的建议作废、按统计推荐回复，避免从回复快慢推断这条信息有没有分歧（例如醉/毒时才有两个候选）。
-  if (!room.storyteller && d.delayMs) pending.readyAt = d.readyAt ?? clockNow() + d.delayMs;
-  if (humanReview || advisorReview) {
-    pending.awaiting = humanReview ? 'storyteller' : 'advisor';
-    room.stPending = pending;
-    room.updatedAt = clockNow();
-    return false;
-  }
-  if (!room.storyteller && d.delayMs) {
-    pending.awaiting = 'timer';
-    room.stPending = pending;
-    room.updatedAt = clockNow();
-    return false;
-  }
-  applyDecision(room, pending, pending.recommended, null, room.storyteller ? '说书人（自动放行）' : 'AI');
-  return true;
 }
 
-const anonText = text => String(text || '').replace(/「[^」]*」/g, '');
-const findCandidate = (p, key) => p.candidates.find(c => c.key === key) || (p.more || []).find(c => c.key === key);
-
-function applyDecision(room, p, key, customText, by, note = null) {
-  const cand = customText ? null : findCandidate(p, key);
-  if (!cand && !customText) throw new Error('无效的选项');
-  if (p.kind === 'info') {
-    const text = customText || cand.msg;
-    nightPrivate(room, `${p.prefix}${text}`, p.seat, p.cue ?? null);
-    if (room.night && room.seats[p.seat]?.occupantType === 'human') room.night.pendingInfo = Math.max(0, room.night.pendingInfo - 1);
-    room.ledger.push({
-      t: 'info', day: room.day, seat: p.seat, human: room.seats[p.seat]?.occupantType === 'human',
-      role: getApparentRole(room.seats[p.seat]), healthy: isHealthy(room, p.seat),
-      ev: cand?.evidence || null, truthful: cand ? cand.truthful : null, tag: cand?.tag || null,
-      cover: Boolean(cand?.cover), custom: Boolean(customText), text: anonText(`${p.prefix}${text}`).slice(0, 200)
-    });
-  } else if (p.kind === 'kill') {
-    const { victim, bounced, mayor } = cand.effect;
-    if (bounced != null) room.ledger.push({ t: 'saved', day: room.day, seat: mayor, by: 'mayor', to: bounced });
-    if (bounced != null && victim == null) markSaved(room, bounced);
-    if (victim != null) killAtNight(room, victim);
-  } else if (p.kind === 'starpass') {
-    becomeImpByStarpass(room, cand.effect.heir);
-  } else {
-    editionOf(room).applyDecision?.(room, p, cand, customText);
-  }
-  if (p.kind === 'info') editionOf(room).onInfoGiven?.(room, p, cand, customText);
-  const rec = findCandidate(p, p.recommended);
-  pushStLog(room, {
-    title: p.title,
-    chosen: customText ? `自定义：${customText}` : `${cand.label}${cand.tag ? `（${cand.tag}）` : ''}`,
-    recommended: rec ? rec.label : null,
-    followed: !customText && key === p.recommended,
-    by,
-    pBefore: p.pBefore,
-    pAfter: cand ? cand.pGood : null,
-    target: p.target,
-    prob: cand?.prob ?? null,
-    options: (p.candidates.length + (p.more?.length || 0)),
-    x: p.features || null,
-    advice: p.advice?.key ? { key: p.advice.key, followed: !customText && key === p.advice.key } : null,
-    note
+function recordAssignmentHistory(room) {
+  room.playerHistory = room.playerHistory || {};
+  room.seats.forEach((s, i) => {
+    const key = historyKey(room, i);
+    const role = room.setupRoles?.[i] || s.role;
+    const align = roleAlign(role) || 'good';
+    const h = room.playerHistory[key] || (room.playerHistory[key] = { roles: {}, lastRole: null, lastAlign: null, alignStreak: 0, games: 0, wins: 0 });
+    h.roles = h.roles || {};
+    h.roles[role] = (h.roles[role] || 0) + 1;
+    h.alignStreak = h.lastAlign === align ? (h.alignStreak || 1) + 1 : 1;
+    h.lastRole = role;
+    h.lastAlign = align;
   });
 }
 
-function resolvePending(room, key, customText, by, note = null) {
-  const p = room.stPending;
-  applyDecision(room, p, key, customText, by, note);
-  room.stPending = null;
-  if (p.stepKey && room.night) {
-    room.night.done.push(p.stepKey);
-    runNightQueue(room);
-  } else {
-    runDecisionQueue(room);
-  }
+function recordResults(room) {
+  const winAlign = winAlignOf(room.winner);
+  room.seats.forEach((s, i) => {
+    if (s.occupantType !== 'human') return;
+    const h = room.playerHistory?.[historyKey(room, i)];
+    if (!h) return;
+    h.games = (h.games || 0) + 1;
+    if (alignOf(room, i) === winAlign) h.wins = (h.wins || 0) + 1;
+  });
 }
 
-/** 处理排队中的白天裁量点（前一项刚处理完）。 */
-function runDecisionQueue(room) {
-  while (!room.stPending && room.decisionQueue?.length) {
-    const d = room.decisionQueue.shift();
-    settleDecision(room, d);
-  }
+// 每天开始与结束时记录一次实时局势估算与特征，供真实数据校准。
+function recordForecast(room, when) {
+  if (!room.seats.some(s => s.role)) return;
+  const a = analyzeRoom(room);
+  const f = currentFeatures(room);
+  room.forecasts.push({ day: room.day, when, p: a?.pGood ?? null, x: f.x ? f.x.map(v => Math.round(v * 1000) / 1000) : null });
 }
 
-/** 白天结束前把所有没处理的白天裁量点按推荐处理掉（真人说书人没来得及处理时也是如此）。 */
-function flushDayDecisions(room, by = 'AI（白天结束）') {
-  // 还在等大模型的私下请求先退回模板（博学者得到模板候选、艺术家的自由提问不消耗能力），再一起按推荐处理。
-  editionOf(room).flushLlmTasks?.(room);
-  let guard = 0;
-  while ((room.stPending && !room.stPending.stepKey) && guard++ < 50) resolvePending(room, room.stPending.recommended, null, by);
+/** 去掉所有「昵称」：记录与发给大模型的文本里只保留座位号。 */
+function scrubNames(value) {
+  if (typeof value === 'string') return value.replace(/「[^」]*」/g, '');
+  if (Array.isArray(value)) return value.map(scrubNames);
+  if (value && typeof value === 'object') return Object.fromEntries(Object.entries(value).map(([k, v]) => [k, scrubNames(v)]));
+  return value;
 }
 
-function resumeAutoStoryteller(room) {
-  if (room.storyteller) return;
-  if (room.phase === 'setup' && room.setupDraft) {
-    applySetupPlan(room, room.setupDraft, 'AI');
-    return;
-  }
-  if (!room.stPending) return;
-  if (!room.stPending.manualOnly && room.advisor === 'llm' && room.stPending.candidates.length > 1) {
-    room.stPending.awaiting = 'advisor';
-    return;
-  }
-  resolvePending(room, room.stPending.recommended, null, 'AI');
-}
-
-// 到达白天回复时刻后，无论定时器和顾问回调谁先执行，都只采用此前保存的选择或统计推荐。
-function resolveTimedDecision(room) {
-  const p = room.stPending;
-  const late = p.awaiting === 'advisor';
-  resolvePending(room, p.held?.key ?? p.recommended, null, p.held?.by ?? 'AI', p.held?.note ?? (late ? '大模型超时，采用统计推荐' : null));
-  room.updatedAt = clockNow();
-  return true;
+/** 当前配板是否符合官方配比（说书人手动改出的非标准配板不参与角色强度校准）。 */
+function isStandardSetup(roles, room = null) {
+  const custom = room && editionOf(room).isStandardSetup;
+  if (custom) return custom(roles);
+  const N = roles.length;
+  const base = getBaseSetup(N);
+  const std = roles.includes('baron') ? { ...base, townsfolk: base.townsfolk - 2, outsider: base.outsider + 2 } : base;
+  const count = team => roles.filter(r => roleTeam(r) === team).length;
+  return count('townsfolk') === std.townsfolk && count('outsider') === Math.min(4, std.outsider) && count('minion') === std.minion && count('demon') === 1;
 }
 
 /**
- * 服务端大模型顾问的回调（不经过玩家令牌，只由服务端调用）。
- * awaiting = 'advisor'：代为裁定，只接受 advisorKeys 里的 key，否则退回统计推荐。
- * awaiting = 'storyteller'：只附上建议，供真人说书人参考。
+ * 一局结束后的结构化记录（不含令牌与玩家昵称）。服务端负责追加到 .data/records/*.jsonl，
+ * 并把 seats[].profileId 替换成不可逆的匿名编号。
  */
-function applyAdvisorResult(room, { pendingId, key = null, reason = '', model = '', error = '' }) {
-  ensureRoomFields(room);
-  const p = room.stPending;
-  if (!p || p.id !== pendingId) return false;
-  if (p.awaiting === 'timer') return false;
-  if (p.awaiting === 'advisor' && p.readyAt != null && clockNow() >= p.readyAt) return resolveTimedDecision(room);
-  const valid = key != null && Boolean(findCandidate(p, key));
-  if (p.awaiting === 'advisor') {
-    const allowed = valid && p.advisorKeys.includes(key);
-    const note = allowed ? `大模型（${model}）：${reason}`.slice(0, 160) : `大模型${error ? '不可用' : '建议越界'}，采用统计推荐`;
-    p.advice = allowed ? { key, reason, model } : { error: error || '建议不在允许范围内', model };
-    const choice = { key: allowed ? key : p.recommended, by: allowed ? 'AI（大模型）' : 'AI', note };
-    if (p.readyAt != null) {
-      // 白天的私下回复：结果先存着，到 readyAt 再发出（runTimers）。
-      p.held = choice;
-      p.awaiting = 'timer';
-    } else {
-      resolvePending(room, choice.key, null, choice.by, choice.note);
-    }
-  } else {
-    p.advice = valid ? { key, reason: String(reason).slice(0, 200), model } : { error: error || '大模型返回了无效选项', model };
-  }
-  room.updatedAt = clockNow();
-  return true;
+function buildGameRecord(room) {
+  const winAlign = winAlignOf(room.winner);
+  const roles = room.setupRoles || room.seats.map(s => s.role);
+  // 结束时间取终局那一刻（checkWin 记下的 endedAt）；旧存档没有这个字段时退回当前时间。
+  const endTs = room.endedAt || clockNow();
+  return scrubNames({
+    type: 'game',
+    v: 3,
+    id: room.recordId,
+    edition: room.edition || 'tb',
+    startedAt: room.startedAt ? new Date(room.startedAt).toISOString() : null,
+    endedAt: new Date(endTs).toISOString(),
+    durationMin: room.startedAt ? Math.round((endTs - room.startedAt) / 6000) / 10 : null,
+    knowledge: KNOWLEDGE.version,
+    features: winFeaturesOf(room),
+    players: room.seats.length,
+    humans: room.seats.filter(s => s.occupantType === 'human').length,
+    config: room.stConfig,
+    targetJitter: room.stTargetJitter ?? 0,
+    humanStoryteller: Boolean(room.storyteller),
+    advisor: room.advisor || null,
+    presetLocks: room.presetLocks || 0,
+    standardSetup: isStandardSetup(roles, room),
+    seats: room.seats.map((s, i) => ({
+      seat: i,
+      human: s.occupantType === 'human',
+      profileId: s.occupantType === 'human' ? s.profileId || null : null,
+      role: roles[i],
+      finalRole: s.role,
+      drunkAs: s.drunkAs || null,
+      align: roleAlign(roles[i]),
+      alive: s.alive
+    })),
+    setup: {
+      roles,
+      redHerring: redHerringSeat(room),
+      bluffKeys: room.bluffKeys,
+      ...(room.setupSummary || {})
+    },
+    ledger: room.ledger,
+    decisions: room.stLog,
+    forecasts: room.forecasts,
+    outcome: { winner: room.winner, winAlign, days: room.day }
+  });
 }
 
-/** 等待服务端大模型处理的剧本任务（梦殒春宵：艺术家自由提问的翻译、博学者的陈述提议）。 */
-const llmTasksOf = room => (Array.isArray(room.llmTasks) ? room.llmTasks : []);
+// 终局问卷。玩家亮完身份后对"哪方占优"的判断会被胜负污染，所以玩家主要回答体验类问题：
+//   suspense 悬念：0 很早看穿 / 1 中盘分晓 / 2 胶着到最后
+//   agency   能动感：0 没有 / 1 有一点 / 2 我的选择影响了结局
+//   natural  我收到的信息：0 一眼看出不对劲 / 1 略怪 / 2 自然（没收到信息可不答）
+//   shared   我在线下分享自己的信息：0 没分享 / 1 只告诉少数人 / 2 公开说过
+//   fun 1–5；balance −2…2（邪恶明显占优…善良明显占优，主要请说书人回答，玩家可选）
+const FEEDBACK_FIELDS = { suspense: [0, 2], agency: [0, 2], natural: [0, 2], shared: [0, 2], fun: [1, 5], balance: [-2, 2] };
 
-/**
- * 服务端大模型任务的回调（不经过玩家令牌）：result 为解析、校验后的结果，error 为失败原因。
- * 任务已处理或不存在时返回 false；超时未处理的任务由剧本按失败退回。
- */
-function applyLlmTaskResult(room, { id, result = null, error = '' }) {
-  ensureRoomFields(room);
-  const task = llmTasksOf(room).find(t => t.id === id);
-  if (!task) return false;
-  if (!error && task.deadline != null && clockNow() >= task.deadline) error = '大模型没有在时限内完成';
-  room.llmTasks = llmTasksOf(room).filter(t => t !== task);
-  editionOf(room).applyLlmTask?.(room, task, error ? null : result, error);
-  room.updatedAt = clockNow();
-  return true;
-}
-
-// ───────────────────────── 白天的即时裁定 ─────────────────────────
-
-function instantRuling(room, rulingKey, title, candidates, meta = {}) {
-  const ranked = rankCandidates(room, candidates, { ...meta, highLeverage: true });
-  const preset = room.stConfig?.rulings?.[rulingKey];
-  let key = ranked.recommended;
-  let by = 'AI';
-  if (room.storyteller && (preset === 'yes' || preset === 'no')) {
-    key = preset;
-    by = '说书人预设';
+function submitFeedbackState(room, body) {
+  const { playerToken } = body;
+  if (room.phase !== 'end' || !room.recordId) throw new Error('对局结束后才能评价');
+  const isSt = isStorytellerToken(room, playerToken);
+  const seat = findSeatByToken(room, playerToken);
+  if (!isSt && seat === -1) throw new Error('只有本局玩家或说书人可以评价');
+  const key = isSt ? 'st' : `s${seat}`;
+  const entry = { ...(room.feedback[key] || {}) };
+  let any = false;
+  for (const [f, [lo, hi]] of Object.entries(FEEDBACK_FIELDS)) {
+    if (body[f] == null || body[f] === '') continue;
+    const v = Math.round(Number(body[f]));
+    if (!(v >= lo && v <= hi)) throw new Error('评价选项无效');
+    entry[f] = v;
+    any = true;
   }
-  const cand = candidates.find(c => c.key === key) || candidates[0];
-  const rec = candidates.find(c => c.key === ranked.recommended);
-  pushStLog(room, { title, chosen: cand.label, recommended: rec?.label || null, followed: key === ranked.recommended, by, pBefore: ranked.pBefore, pAfter: cand.pGood, target: ranked.target, prob: cand.prob ?? null, options: candidates.length, x: ranked.features });
-  return cand.key === 'yes';
+  if (!any) throw new Error('请至少选择一项评价');
+  Object.assign(entry, {
+    seat: isSt ? null : seat,
+    storyteller: isSt,
+    align: isSt ? null : roleAlign(room.setupRoles?.[seat] || room.seats[seat].role),
+    at: clockNow()
+  });
+  room.feedback[key] = entry;
+  room.updatedAt = clockNow();
 }
 
 // ── rules/night.mjs ──
@@ -5745,6 +5072,521 @@ function finishDawn(room) {
   room.updatedAt = clockNow();
 }
 
+// ── editions/tb/night.mjs ──
+// 暗流涌动的夜晚：唤醒顺序、每个角色的夜间步骤、AI 补位玩家的目标、恶魔击杀与传位、红唇女郎继任。
+
+
+/**
+ * 每个角色的夜晚信息：order = [首夜, 其他夜晚] 的唤醒顺序号（取自 townsquare 的 roles.json，0 = 该夜不唤醒），
+ * targets = [首夜, 其他夜晚] 需要选择的玩家数，notSelf = 不能选自己。
+ * 红唇女郎的顺序号只作记录：她的继任在恶魔死亡时立即结算，没有夜间步骤。
+ */
+const NIGHT_META = {
+  poisoner:     { order: [17, 7], targets: [1, 1] },
+  washerwoman:  { order: [33, 0] },
+  librarian:    { order: [34, 0] },
+  investigator: { order: [35, 0] },
+  chef:         { order: [36, 0] },
+  empath:       { order: [37, 53] },
+  fortune:      { order: [38, 54], targets: [2, 2] },
+  butler:       { order: [39, 67], targets: [1, 1], notSelf: true },
+  spy:          { order: [49, 68] },
+  monk:         { order: [0, 12], targets: [0, 1], notSelf: true },
+  scarlet:      { order: [0, 19] },
+  imp:          { order: [0, 24], targets: [0, 1] },
+  ravenkeeper:  { order: [0, 52] },
+  undertaker:   { order: [0, 55] }
+};
+
+/** 今夜会收到信息的角色（用于"今夜待发的真人信息条数"这一局势特征）。 */
+function infoRolesTonight(room) {
+  return room.day === 1
+    ? ['washerwoman', 'librarian', 'investigator', 'chef', 'empath', 'fortune']
+    : ['empath', 'fortune', ...(room.lastExecutedSeat != null ? ['undertaker'] : [])];
+}
+
+/**
+ * AI 说书人局的夜晚最短时长（第 fromNight 夜起，minMs 加 0–jitterMs 随机）。守鸦人在夜里死亡后要醒来选人，
+ * 结算会变慢；统一时长，避免从"天亮得慢"推断"今晚死的是守鸦人"。真人说书人局不加，夜晚节奏本来由说书人掌握。
+ */
+const NIGHT_PACE = { fromNight: 2, minMs: 10000, jitterMs: 5000 };
+
+/** 入夜结算开始时记下今夜行动的小恶魔：他当晚传位后，继任者不会在同一晚再行动一次。 */
+function onNightStart(room, night) {
+  night.impSeat = room.seats.findIndex(s => s.alive && s.role === 'imp');
+}
+
+/** 默认按"存活且持有该能力"唤醒；这里是例外（守鸦人是今夜死去的那一位）。返回要唤醒的座位列表。 */
+const WAKE_SEATS = {
+  imp: room => (room.night.impSeat !== -1 ? [room.night.impSeat] : []),
+  ravenkeeper: room => room.night.deaths.filter(i => abilityOf(room.seats[i]) === 'ravenkeeper'),
+  undertaker: (room, seats) => (room.lastExecutedSeat == null ? [] : seats)
+};
+
+/** 夜里被单独唤醒时的提示。 */
+function tbWakePrompt(wake) {
+  if (wake.role === 'ravenkeeper') return '【守鸦人】你在今夜死亡，现被唤醒：请在倒计时结束前点击圆桌上的 1 名玩家，你会得知他的角色（可以选自己或已死的玩家）。';
+  return null;
+}
+
+/** AI 补位玩家的夜间目标。 */
+function botTargets(room, i, role) {
+  const N = room.seats.length;
+  const living = room.seats.map((_, idx) => idx).filter(idx => room.seats[idx].alive);
+  if (role === 'poisoner' || role === 'imp') {
+    const good = living.filter(idx => alignOf(room, idx) === 'good');
+    return [pick(good.length ? good : living, miscRand)];
+  }
+  if (role === 'monk' || role === 'butler') {
+    const others = living.filter(idx => idx !== i);
+    return [pick(others.length ? others : Array.from({ length: N }, (_, idx) => idx).filter(idx => idx !== i), miscRand)];
+  }
+  if (role === 'fortune') return shuffle(Array.from({ length: N }, (_, idx) => idx).filter(idx => idx !== i), miscRand).slice(0, 2);
+  return null;
+}
+
+/** 玩家提交夜间行动后的回执（只发给本人）；返回 null 时用通用回执。 */
+function actionNote(room, idx, role, targets) {
+  const t = targets[0];
+  const tl = t != null ? `${t + 1} 号「${room.seats[t].name}」` : '';
+  const night = `第 ${room.day} 夜：`;
+  if (role === 'poisoner') return `${night}你对 ${tl}悄然下毒。`;
+  if (role === 'monk' && room.day >= 2) return `${night}你祈祷庇护 ${tl}今晚免受恶魔侵害。`;
+  if (role === 'imp' && room.day >= 2) return `${night}你选择在暗夜中袭击 ${tl}。`;
+  if (role === 'butler') return `${night}你选择 ${tl}作为明天白天的主人（只有他举手时你才能举手）。`;
+  if (role === 'fortune') return `${night}你已提交占卜目标（${targets.map(x => `${x + 1}号`).join('、')}），天亮前将揭晓占卜结果。`;
+  return null;
+}
+
+/** 提交时立即生效的部分：管家的主人在提交时就记下（说书人魔典里马上能看到）。 */
+function onSubmit(room, idx, role, targets) {
+  if (role === 'butler') setMaster(room, idx, targets[0]);
+}
+
+function checkScarletWomanTakeover(room, aliveBeforeDeath) {
+  const impAlive = room.seats.some(s => s.alive && s.role === 'imp');
+  if (impAlive) return false;
+  if (aliveBeforeDeath < 5) return false;
+
+  const scarlet = room.seats.find(s => s.alive && s.role === 'scarlet' && isHealthy(room, s.index));
+  if (!scarlet) return false;
+
+  scarlet.role = 'imp'; // 阵营不变（爪牙本来就是邪恶）
+  room.ledger?.push({ t: 'scarlet', day: room.day, seat: scarlet.index });
+  addLog(
+    room,
+    `💋 【红唇女郎继任】原小恶魔已死亡，且当时场上有 ${aliveBeforeDeath} 名玩家存活（≥5人），你已秘密化身为新的【小恶魔】！`,
+    { seat: scarlet.index, cue: 'scarlet' }
+  );
+  return true;
+}
+
+// ───────────────────────── 夜晚：说书人按夜晚顺序结算 ─────────────────────────
+// 每一步要么直接生效，要么生成一个"裁量点"（合法候选 + AI 推荐）。
+// 无真人说书人时直接采纳 AI 推荐；有真人说书人时停在该步等待拍板。
+
+// 保护成功只记入魔典账本（复盘可见），不给任何玩家发回执：真实游戏里僧侣、士兵、镇长都不会得知自己挡下了袭击。
+function markSaved(room, i) {
+  const s = room.seats[i];
+  const by = protectedSeat(room) === i ? 'monk' : s?.role === 'soldier' ? 'soldier' : !s?.alive ? 'dead' : null;
+  if (by) room.ledger.push({ t: 'saved', day: room.day, seat: i, by });
+}
+
+function becomeImpByStarpass(room, heir) {
+  room.seats[heir].role = 'imp';
+  room.ledger.push({ t: 'starpass', day: room.day, seat: heir });
+  nightPrivate(room, '♆ 【恶魔传位】原小恶魔在暗夜自杀传位，你已继任成为新的【小恶魔】！', heir, 'imp');
+}
+
+function impDecision(room, idx) {
+  const imp = room.seats[idx];
+  const t = imp.nightTargets?.[0];
+  if (!imp.alive || imp.role !== 'imp' || t == null || !isHealthy(room, idx)) return null;
+  const target = room.seats[t];
+  if (!target) return null;
+  // 僧侣保护的目标（包括小恶魔自己）当晚不会因恶魔死亡：保护小恶魔时自刀无效，也不传位。
+  if (protectedSeat(room) === t) {
+    markSaved(room, t);
+    return null;
+  }
+  if (!target.alive) return null;
+
+  if (t === idx) {
+    const aliveBefore = room.seats.filter(s => s.alive).length;
+    killAtNight(room, idx);
+    const minions = room.seats.filter(s => s.alive && roleTeam(s.role) === 'minion');
+    if (!minions.length) return null;
+    const scarlet = minions.find(s => s.role === 'scarlet' && isHealthy(room, s.index));
+    if (scarlet && aliveBefore >= 5) {
+      becomeImpByStarpass(room, scarlet.index);
+      return null;
+    }
+    return {
+      kind: 'starpass',
+      seat: idx,
+      meta: { highLeverage: true },
+      title: `第 ${room.day} 夜 · 小恶魔 ${idx + 1}号自刀传位：选择继任的爪牙`,
+      candidates: minions.map(m => ({
+        key: `h${m.index}`, label: `${m.index + 1}号「${m.name}」（${roleName(m.role)}）继任`, tag: '', truthful: true,
+        roleChanges: [[m.index, 'imp']], effect: { heir: m.index }
+      }))
+    };
+  }
+  if (target.role === 'mayor' && isHealthy(room, t)) {
+    // 镇长转移可以指向任意其他玩家：已死玩家、健康士兵、受僧侣保护者都会导致平安夜。
+    // 转给小恶魔本人属于"合法但不建议"的极端裁定，不列入候选（真人说书人可用魔典工具处理）。
+    const cands = [{ key: 'none', label: `镇长 ${t + 1}号 正常死亡`, tag: '', truthful: true, kills: [t], publicEvidence: [{ k: 'nightdeath', x: t }], effect: { victim: t } }];
+    for (const s of room.seats) {
+      const v = s.index;
+      if (v === t || v === idx) continue;
+      const saved = !s.alive || protectedSeat(room) === v || (s.role === 'soldier' && isHealthy(room, v));
+      cands.push({
+        key: `b${v}`,
+        label: `转移给 ${v + 1}号「${s.name}」（${roleName(s.role)}${s.alive ? '' : '·已死'}）${saved ? '，无人死亡' : ''}`,
+        tag: '镇长能力',
+        truthful: true,
+        kills: saved ? [] : [v],
+        publicEvidence: saved ? [] : [{ k: 'nightdeath', x: v }],
+        effect: { victim: saved ? null : v, bounced: v, mayor: t }
+      });
+    }
+    return { kind: 'kill', seat: t, meta: { highLeverage: true }, title: `第 ${room.day} 夜 · 恶魔袭击镇长 ${t + 1}号：是否转移死亡`, candidates: cands };
+  }
+  if (target.role === 'soldier' && isHealthy(room, t)) {
+    markSaved(room, t);
+    return null;
+  }
+  killAtNight(room, t);
+  return null;
+}
+
+const NIGHT_STEPS = {
+  poisoner(room, idx) {
+    const s = room.seats[idx];
+    if (s.role === 'poisoner' && s.nightTargets.length === 1) {
+      setPoisonerPoison(room, idx, s.nightTargets[0]);
+    }
+    return null;
+  },
+  monk(room, idx) {
+    const s = room.seats[idx];
+    const t = s.nightTargets[0];
+    if (s.role === 'monk' && isHealthy(room, idx) && t != null && t !== idx) setMonkProtection(room, idx, t);
+    return null;
+  },
+  imp: impDecision,
+  // 官方流程：守鸦人在夜里死亡后被唤醒，再选择一名玩家（见 rules/night.mjs 的唤醒）。
+  ravenkeeper(room, idx) {
+    const choice = wakeChoiceOf(room, idx, 'ravenkeeper');
+    if (!choice) return { kind: 'wake', seat: idx, role: 'ravenkeeper', count: 1 };
+    return ravenkeeperDecision(room, idx, choice[0]);
+  },
+  washerwoman: (room, idx) => pairInfoDecision(room, idx, 'washerwoman'),
+  librarian: (room, idx) => pairInfoDecision(room, idx, 'librarian'),
+  investigator: (room, idx) => pairInfoDecision(room, idx, 'investigator'),
+  chef: chefDecision,
+  empath: empathDecision,
+  fortune: fortuneDecision,
+  undertaker: undertakerDecision,
+  butler(room, idx) {
+    const s = room.seats[idx];
+    if (s.nightTargets.length === 1) setMaster(room, idx, s.nightTargets[0]);
+    return null;
+  },
+  spy(room, idx) {
+    if (room.seats[idx].role !== 'spy') return null;
+    const view = isHealthy(room, idx) ? grimoireView(room) : poisonedSpyView(room);
+    nightPrivate(room, `👁 【间谍第 ${room.day} 夜魔典密报】${grimoireText(room, view)}`, idx, 'spy');
+    return null;
+  }
+};
+
+// ── rules/decision.mjs ──
+// 裁量点：候选排序与截断、挂起等待真人说书人或大模型顾问、采纳后生效。
+
+
+function trimCandidates(sorted, recommended) {
+  const keep = sorted.slice(0, 10);
+  const add = c => c && !keep.includes(c) && keep.push(c);
+  add(sorted.find(c => c.key === recommended));
+  add(sorted.find(c => c.truthful));
+  add(sorted.find(c => c.cover));
+  add(sorted.find(c => c.bluff));
+  return keep;
+}
+
+// 大模型代为裁定时，只能在"与统计最优项效用接近"的候选里选（至少 2 个、至多 5 个），局势仍由统计模型把关。
+function advisorPool(sorted) {
+  const best = sorted[0]?.util ?? 0;
+  const ok = c => best - (c.util ?? best) <= 0.04 && (c.surprise ?? 0) < 2.5;
+  let pool = sorted.filter(ok).slice(0, 5);
+  if (pool.length < 2) pool = sorted.slice(0, 2);
+  // 给大模型留一个有叙事素材的选项（掩护世界一致 / 顺着恶魔伪装）。
+  const flavored = sorted.find(c => ok(c) && (c.cover || c.bluff || c.bluffMatch) && !pool.includes(c));
+  if (flavored) pool = pool.length >= 5 ? [...pool.slice(0, 4), flavored] : [...pool, flavored];
+  return pool.map(c => c.key);
+}
+
+// 返回 true 表示已结算；false 表示已挂起，等待真人说书人、服务端的大模型顾问，或 AI 说书人的回复延迟（d.delayMs）。
+// 白天的裁量点（博学者、艺术家……）遇到已有待裁定项时排队，前一项处理完再接着处理。
+function settleDecision(room, d) {
+  if (!d.candidates.length) return true;
+  if (!d.stepKey && room.stPending) {
+    (room.decisionQueue = room.decisionQueue || []).push(d);
+    return false;
+  }
+  const ranked = rankCandidates(room, d.candidates, { ...(d.meta || { seat: d.infoSeat }), kind: d.kind, title: d.title });
+  const kept = trimCandidates(ranked.sorted, ranked.recommended);
+  const pending = {
+    id: `${room.day}-${d.stepKey || d.kind}-${room.stLog.length}-${Math.floor(idRand() * 1e6)}`,
+    kind: d.kind,
+    title: d.title,
+    desc: d.desc || '',
+    seat: d.seat ?? null,
+    prefix: d.prefix || '',
+    cue: d.cue || null,
+    stepKey: d.stepKey || null,
+    allowCustom: Boolean(d.allowCustom),
+    pBefore: ranked.pBefore,
+    target: ranked.target,
+    // 必须由真人判断的内容在无人确认时退回，不能把随机推荐当成事实。
+    recommended: d.manualFallback ?? ranked.recommended,
+    ...(d.manualFallback ? { manualOnly: true } : {}),
+    candidates: kept,
+    more: ranked.sorted.filter(c => !kept.includes(c)).slice(0, 60),
+    advisorKeys: advisorPool(ranked.sorted),
+    features: ranked.features,
+    awaiting: null,
+    advice: null
+  };
+  const pause = normalizeStConfig(room.stConfig).pause;
+  const branching = pending.candidates.length + pending.more.length > 1;
+  const humanReview = room.storyteller && !room.night?.autoRest && (branching || (pause === 'all' && pending.allowCustom));
+  const advisorReview = !pending.manualOnly && !room.storyteller && room.advisor === 'llm' && !room.night?.autoRest && branching && !room.llmPaused;
+  // AI 说书人回复白天的私下请求时，回复时刻固定在 readyAt：大模型顾问早到的建议先保存、到点再生效，
+  // 迟到的建议作废、按统计推荐回复，避免从回复快慢推断这条信息有没有分歧（例如醉/毒时才有两个候选）。
+  if (!room.storyteller && d.delayMs) pending.readyAt = d.readyAt ?? clockNow() + d.delayMs;
+  if (humanReview || advisorReview) {
+    pending.awaiting = humanReview ? 'storyteller' : 'advisor';
+    room.stPending = pending;
+    room.updatedAt = clockNow();
+    return false;
+  }
+  if (!room.storyteller && d.delayMs) {
+    pending.awaiting = 'timer';
+    room.stPending = pending;
+    room.updatedAt = clockNow();
+    return false;
+  }
+  applyDecision(room, pending, pending.recommended, null, room.storyteller ? '说书人（自动放行）' : 'AI');
+  return true;
+}
+
+const anonText = text => String(text || '').replace(/「[^」]*」/g, '');
+const findCandidate = (p, key) => p.candidates.find(c => c.key === key) || (p.more || []).find(c => c.key === key);
+
+function applyDecision(room, p, key, customText, by, note = null) {
+  const cand = customText ? null : findCandidate(p, key);
+  if (!cand && !customText) throw new Error('无效的选项');
+  if (p.kind === 'info') {
+    const text = customText || cand.msg;
+    nightPrivate(room, `${p.prefix}${text}`, p.seat, p.cue ?? null);
+    if (room.night && room.seats[p.seat]?.occupantType === 'human') room.night.pendingInfo = Math.max(0, room.night.pendingInfo - 1);
+    room.ledger.push({
+      t: 'info', day: room.day, seat: p.seat, human: room.seats[p.seat]?.occupantType === 'human',
+      role: getApparentRole(room.seats[p.seat]), healthy: isHealthy(room, p.seat),
+      ev: cand?.evidence || null, truthful: cand ? cand.truthful : null, tag: cand?.tag || null,
+      cover: Boolean(cand?.cover), custom: Boolean(customText), text: anonText(`${p.prefix}${text}`).slice(0, 200)
+    });
+  } else if (p.kind === 'kill') {
+    const { victim, bounced, mayor } = cand.effect;
+    if (bounced != null) room.ledger.push({ t: 'saved', day: room.day, seat: mayor, by: 'mayor', to: bounced });
+    if (bounced != null && victim == null) markSaved(room, bounced);
+    if (victim != null) killAtNight(room, victim);
+  } else if (p.kind === 'starpass') {
+    becomeImpByStarpass(room, cand.effect.heir);
+  } else {
+    editionOf(room).applyDecision?.(room, p, cand, customText);
+  }
+  if (p.kind === 'info') editionOf(room).onInfoGiven?.(room, p, cand, customText);
+  const rec = findCandidate(p, p.recommended);
+  pushStLog(room, {
+    title: p.title,
+    chosen: customText ? `自定义：${customText}` : `${cand.label}${cand.tag ? `（${cand.tag}）` : ''}`,
+    recommended: rec ? rec.label : null,
+    followed: !customText && key === p.recommended,
+    by,
+    pBefore: p.pBefore,
+    pAfter: cand ? cand.pGood : null,
+    target: p.target,
+    prob: cand?.prob ?? null,
+    options: (p.candidates.length + (p.more?.length || 0)),
+    x: p.features || null,
+    advice: p.advice?.key ? { key: p.advice.key, followed: !customText && key === p.advice.key } : null,
+    note
+  });
+}
+
+function resolvePending(room, key, customText, by, note = null) {
+  const p = room.stPending;
+  applyDecision(room, p, key, customText, by, note);
+  room.stPending = null;
+  if (p.stepKey && room.night) {
+    room.night.done.push(p.stepKey);
+    runNightQueue(room);
+  } else {
+    runDecisionQueue(room);
+  }
+}
+
+/** 处理排队中的白天裁量点（前一项刚处理完）。 */
+function runDecisionQueue(room) {
+  while (!room.stPending && room.decisionQueue?.length) {
+    const d = room.decisionQueue.shift();
+    settleDecision(room, d);
+  }
+}
+
+/** 白天结束前把所有没处理的白天裁量点按推荐处理掉（真人说书人没来得及处理时也是如此）。 */
+function flushDayDecisions(room, by = 'AI（白天结束）') {
+  // 还在等大模型的私下请求先退回模板（博学者得到模板候选、艺术家的自由提问不消耗能力），再一起按推荐处理。
+  editionOf(room).flushLlmTasks?.(room);
+  let guard = 0;
+  while ((room.stPending && !room.stPending.stepKey) && guard++ < 50) resolvePending(room, room.stPending.recommended, null, by);
+}
+
+function resumeAutoStoryteller(room) {
+  if (room.storyteller) return;
+  if (room.phase === 'setup' && room.setupDraft) {
+    applySetupPlan(room, room.setupDraft, 'AI');
+    return;
+  }
+  if (!room.stPending) return;
+  if (!room.stPending.manualOnly && room.advisor === 'llm' && room.stPending.candidates.length > 1) {
+    room.stPending.awaiting = 'advisor';
+    return;
+  }
+  resolvePending(room, room.stPending.recommended, null, 'AI');
+}
+
+// 到达白天回复时刻后，无论定时器和顾问回调谁先执行，都只采用此前保存的选择或统计推荐。
+function resolveTimedDecision(room) {
+  const p = room.stPending;
+  const late = p.awaiting === 'advisor';
+  resolvePending(room, p.held?.key ?? p.recommended, null, p.held?.by ?? 'AI', p.held?.note ?? (late ? '大模型超时，采用统计推荐' : null));
+  room.updatedAt = clockNow();
+  return true;
+}
+
+/**
+ * 服务端大模型顾问的回调（不经过玩家令牌，只由服务端调用）。
+ * awaiting = 'advisor'：代为裁定，只接受 advisorKeys 里的 key，否则退回统计推荐。
+ * awaiting = 'storyteller'：只附上建议，供真人说书人参考。
+ */
+function applyAdvisorResult(room, { pendingId, key = null, reason = '', model = '', error = '' }) {
+  ensureRoomFields(room);
+  const p = room.stPending;
+  if (!p || p.id !== pendingId) return false;
+  if (p.awaiting === 'timer') return false;
+  if (p.awaiting === 'advisor' && p.readyAt != null && clockNow() >= p.readyAt) return resolveTimedDecision(room);
+  const valid = key != null && Boolean(findCandidate(p, key));
+  if (p.awaiting === 'advisor') {
+    const allowed = valid && p.advisorKeys.includes(key);
+    const note = allowed ? `大模型（${model}）：${reason}`.slice(0, 160) : `大模型${error ? '不可用' : '建议越界'}，采用统计推荐`;
+    p.advice = allowed ? { key, reason, model } : { error: error || '建议不在允许范围内', model };
+    const choice = { key: allowed ? key : p.recommended, by: allowed ? 'AI（大模型）' : 'AI', note };
+    if (p.readyAt != null) {
+      // 白天的私下回复：结果先存着，到 readyAt 再发出（runTimers）。
+      p.held = choice;
+      p.awaiting = 'timer';
+    } else {
+      resolvePending(room, choice.key, null, choice.by, choice.note);
+    }
+  } else {
+    p.advice = valid ? { key, reason: String(reason).slice(0, 200), model } : { error: error || '大模型返回了无效选项', model };
+  }
+  room.updatedAt = clockNow();
+  return true;
+}
+
+/** 等待服务端大模型处理的剧本任务（梦殒春宵：艺术家自由提问的翻译、博学者的陈述提议）。 */
+const llmTasksOf = room => (Array.isArray(room.llmTasks) ? room.llmTasks : []);
+
+/**
+ * 服务端大模型任务的回调（不经过玩家令牌）：result 为解析、校验后的结果，error 为失败原因。
+ * 任务已处理或不存在时返回 false；超时未处理的任务由剧本按失败退回。
+ */
+function applyLlmTaskResult(room, { id, result = null, error = '' }) {
+  ensureRoomFields(room);
+  const task = llmTasksOf(room).find(t => t.id === id);
+  if (!task) return false;
+  if (!error && task.deadline != null && clockNow() >= task.deadline) error = '大模型没有在时限内完成';
+  room.llmTasks = llmTasksOf(room).filter(t => t !== task);
+  editionOf(room).applyLlmTask?.(room, task, error ? null : result, error);
+  room.updatedAt = clockNow();
+  return true;
+}
+
+// ───────────────────────── 白天的即时裁定 ─────────────────────────
+
+function instantRuling(room, rulingKey, title, candidates, meta = {}) {
+  const ranked = rankCandidates(room, candidates, { ...meta, highLeverage: true });
+  const preset = room.stConfig?.rulings?.[rulingKey];
+  let key = ranked.recommended;
+  let by = 'AI';
+  if (room.storyteller && (preset === 'yes' || preset === 'no')) {
+    key = preset;
+    by = '说书人预设';
+  }
+  const cand = candidates.find(c => c.key === key) || candidates[0];
+  const rec = candidates.find(c => c.key === ranked.recommended);
+  pushStLog(room, { title, chosen: cand.label, recommended: rec?.label || null, followed: key === ranked.recommended, by, pBefore: ranked.pBefore, pAfter: cand.pGood, target: ranked.target, prob: cand.prob ?? null, options: candidates.length, x: ranked.features });
+  return cand.key === 'yes';
+}
+
+// ── editions/bmr/roles.mjs ──
+const BMR_ROLES = {
+  // 镇民（13）
+  grandmother: ['祖母',       '镇民', '在你的首个夜晚，你会得知一名善良玩家和他的角色。如果恶魔杀死了他，你也会死亡。', '👵', 'good'],
+  sailor:      ['水手',       '镇民', '每个夜晚，你要选择一名存活的玩家：你或他之一会醉酒直到下个黄昏。你不会死亡。', '⚓', 'good'],
+  chambermaid: ['侍女',       '镇民', '每个夜晚，你要选择除你以外的两名存活的玩家：你会得知他们中有几人在当晚因其自身能力而被唤醒。', '🛏', 'good'],
+  exorcist:    ['驱魔人',     '镇民', '每个夜晚*，你要选择一名玩家（与上个夜晚不同）：如果你选中了恶魔，他会得知你是驱魔人，但他当晚不会因其自身能力被唤醒。', '✝', 'good'],
+  innkeeper:   ['旅店老板',   '镇民', '每个夜晚*，你要选择两名玩家：他们当晚不会死亡，但其中一人会醉酒直到下个黄昏。', '🍻', 'good'],
+  gambler:     ['赌徒',       '镇民', '每个夜晚*，你要选择一名玩家并猜测该玩家的角色：如果你猜错了，你会死亡。', '🎲', 'good'],
+  gossip:      ['造谣者',     '镇民', '每个白天，你可以公开发表一个声明。如果该声明正确，在当晚会有一名玩家死亡。', '🗣', 'good'],
+  courtier:    ['侍臣',       '镇民', '每局游戏限一次，在夜晚时，你可以选择一个角色：如果该角色在场，该角色之一从当晚开始醉酒三天三夜。', '🎭', 'good'],
+  professor:   ['教授',       '镇民', '每局游戏限一次，在夜晚时*，你可以选择一名死亡的玩家：如果他是镇民，你会将他起死回生。', '🧪', 'good'],
+  minstrel:    ['吟游诗人',   '镇民', '当一名爪牙死于处决时，除了你和旅行者以外的所有其他玩家醉酒直到明天黄昏。', '🎻', 'good'],
+  tealady:     ['茶艺师',     '镇民', '如果与你邻近的两名存活的玩家是善良的，他们不会死亡。', '🍵', 'good'],
+  pacifist:    ['和平主义者', '镇民', '被处决的善良玩家可能不会死亡。', '🕊', 'good'],
+  fool:        ['弄臣',       '镇民', '当你首次将要死亡时，你不会死亡。', '🃏', 'good'],
+
+  // 外来者（4）
+  tinker:      ['修补匠', '外来者', '你随时可能死亡。', '🔧', 'good'],
+  moonchild:   ['月之子', '外来者', '当你得知你死亡时，你要公开选择一名存活的玩家。如果他是善良的，在当晚他会死亡。', '🌙', 'good'],
+  goon:        ['莽夫',   '外来者', '每个夜晚，首个使用其自身能力选择了你的玩家会醉酒直到下个黄昏。你会转变为他的阵营。', '👊', 'good'],
+  lunatic:     ['疯子',   '外来者', '你以为你是一个恶魔，但其实你不是。恶魔知道你是疯子以及你在每个夜晚选择了哪些玩家。', '🌑', 'good'],
+
+  // 爪牙（4）
+  godfather:      ['教父',       '爪牙', '在你的首个夜晚，你会得知有哪些外来者角色在场。如果有外来者在白天死亡，你会在当晚被唤醒并且你要选择一名玩家：他死亡。［-1或+1外来者］', '🤵', 'evil'],
+  devilsadvocate:  ['魔鬼代言人', '爪牙', '每个夜晚，你要选择一名存活的玩家（与上个夜晚不同）：如果明天白天他被处决，他不会死亡。', '⚖', 'evil'],
+  assassin:        ['刺客',       '爪牙', '每局游戏限一次，在夜晚时*，你可以选择一名玩家：他死亡，即使因为任何原因让他不会死亡。', '🗡', 'evil'],
+  mastermind:      ['主谋',       '爪牙', '如果恶魔因为死于处决而因此导致游戏结束时，再额外进行一个夜晚和一个白天。在那个白天如果有玩家被处决，他的阵营落败。', '🕴', 'evil'],
+
+  // 恶魔（4）
+  zombuul:   ['僵怖',   '恶魔', '每个夜晚*，如果今天白天没有人死亡，你会被唤醒并要选择一名玩家：他死亡。当你首次死亡后，你仍存活，但会被当作死亡。', '🧟', 'evil'],
+  pukka:     ['普卡',   '恶魔', '每个夜晚，你要选择一名玩家：他中毒。上个因你的能力中毒的玩家会死亡并恢复健康。', '🦂', 'evil'],
+  shabaloth: ['沙巴洛斯', '恶魔', '每个夜晚*，你要选择两名玩家：他们死亡。你上个夜晚选择过且当前死亡的玩家之一可能会被你反刍。', '👹', 'evil'],
+  po:        ['珀',     '恶魔', '每个夜晚*，你可以选择一名玩家：他死亡。如果你上次选择时没有选择任何玩家，当晚你要选择三名玩家：他们死亡。', '🌺', 'evil']
+};
+
+const BMR_GROUPS = {
+  townsfolk: ['grandmother', 'sailor', 'chambermaid', 'exorcist', 'innkeeper', 'gambler', 'gossip', 'courtier', 'professor', 'minstrel', 'tealady', 'pacifist', 'fool'],
+  outsider: ['tinker', 'moonchild', 'goon', 'lunatic'],
+  minion: ['godfather', 'devilsadvocate', 'assassin', 'mastermind'],
+  demon: ['zombuul', 'pukka', 'shabaloth', 'po']
+};
+
 // ── editions/bmr/common.mjs ──
 
 function bmrDiedToday(room, match = () => true) {
@@ -5859,130 +5701,6 @@ function bmrBotTargets(room, i, role, choice) {
     targets: shuffle(candidates, miscRand).slice(0, choice.players),
     characters: choice.characters ? shuffle(choice.characters.pool, miscRand).slice(0, choice.characters.count) : []
   };
-}
-
-// ── editions/bmr/hooks.mjs ──
-
-function bmrOnTargetedTonight(room, by, target) {
-  const goon = room.seats[target];
-  if (goon?.role !== 'goon' || !goon.alive || !isHealthy(room, target)) return false;
-  if (room.ledger.some(e => e.t === 'bmr_goon' && e.day === room.day && e.target === target)) return false;
-  goon.align = alignOf(room, by);
-  addReminder(room, { key: 'drunk', seat: by, by: target, source: 'goon', while: 'goon',
-    expireAtDusk: room.day, until: 'night' });
-  room.ledger.push({ t: 'bmr_goon', day: room.day, by, target, align: goon.align });
-  return true;
-}
-
-function bmrOnRevive(room, seat, by) {
-  if (!room.night) return;
-  (room.night.revived ??= []).push(seat);
-  // 真人裁定或单独唤醒后会从夜序开头续跑，不能补做已经过去的步骤。
-  const role = room.seats[seat].role;
-  const order = BMR_NIGHT[role]?.order[1];
-  const current = BMR_NIGHT[room.seats[by]?.role]?.order[1];
-  const key = role + ':' + seat;
-  if (order && order < current && room.night.done && !room.night.done.includes(key)) room.night.done.push(key);
-}
-
-// 只有复活发生在本人步骤之前，才会走到这里。复用引擎的单独唤醒与超时处理。
-function bmrRevivedChoice(room, i, role) {
-  if (!room.night?.revived?.includes(i)) return;
-  const choice = nightChoiceFor(room, i);
-  if (!choice?.players) return;
-  const targets = wakeChoiceOf(room, i, role);
-  if (targets) {
-    room.seats[i].nightTargets = targets;
-    return;
-  }
-  return {
-    kind: 'wake', seat: i, role, count: choice.players, optional: choice.optional,
-    notSelf: choice.notSelf, aliveOnly: choice.aliveOnly, selfOk: !choice.notSelf,
-    exclude: room.seats.flatMap((s, j) => (choice.deadOnly && s.alive) || (choice.aliveOnly && s.feigned) ? [j] : [])
-  };
-}
-
-function bmrOnDawn(room) {
-  const revived = room.ledger.filter(e => e.t === 'bmr_revive' && e.day === room.day && room.seats[e.seat].alive);
-  if (revived.length) {
-    const names = revived.map(e => `${e.seat + 1} 号「${room.seats[e.seat].name}」`);
-    addLog(room, `昨夜 ${names.join('、')} 复活了。`, { cue: 'revive' });
-  }
-}
-
-// checkWin 在最后一个恶魔真正死亡后调用。延长期内不复查主谋的生死或醉毒。
-function bmrOnDemonDown(room) {
-  if (room.bmrMastermind) return true;
-  const seat = room.lastExecutedSeat;
-  if (seat == null || room.seats[seat].alive || roleTeam(room.seats[seat].role) !== 'demon') return false;
-  if (!room.ledger.some(e => e.t === 'death' && e.day === room.day && e.seat === seat && e.cause === 'exec')) return false;
-  if (!room.seats.some((s, i) => s.role === 'mastermind' && s.alive && isHealthy(room, i))) return false;
-  room.bmrMastermind = { day: room.day, extraExecuted: false };
-  return true;
-}
-
-// endDay 已经把今天的处决写入 lastExecutedSeat。不能用死亡记录替代处决结果。
-function bmrSettleMastermindDay(room) {
-  const extension = room.bmrMastermind;
-  if (!extension || room.day !== extension.day + 1 || room.phase !== 'day' || room.winner) return;
-  const seat = room.lastExecutedSeat;
-  extension.extraExecuted = seat != null;
-  const loser = seat == null ? null : alignOf(room, seat);
-  const winner = loser === 'good' ? 'evil' : 'good';
-  room.winner = seat == null ? '善良阵营获胜（主谋的额外一天无人被处决）'
-    : `${winner === 'good' ? '善良' : '邪恶'}阵营获胜（主谋的额外一天，${seat + 1} 号被处决）`;
-  room.ledger.push({ t: 'bmr_mastermind_day', day: room.day, seat, loser, winner });
-}
-
-function bmrAdvocateProtection(room) {
-  return (room.ledger || []).find(e => e.t === 'bmr_da' && e.day === room.day && e.healthy
-    && room.seats[e.seat]?.role === 'devilsadvocate' && room.seats[e.seat].alive && isHealthy(room, e.seat));
-}
-
-// 处决中的免死与假死在这里生效。真死交给 endDay 统一记账和通知死亡钩子。
-function bmrResolveExecution(room, seat) {
-  if (!room.seats[seat].alive) return { died: false };
-  const da = bmrAdvocateProtection(room);
-  if (da?.target === seat) {
-    room.ledger.push({ t: 'bmr_da_saved', day: room.day, seat, by: da.seat });
-    return { died: false };
-  }
-  if (alignOf(room, seat) === 'good' && room.seats.some((s, i) => s.role === 'pacifist' && s.alive && isHealthy(room, i))) {
-    const save = instantRuling(room, 'pacifist', `和平主义者 · 是否让 ${seat + 1} 号免于处决死亡？`, [
-      { key: 'yes', label: '保住该玩家' },
-      { key: 'no', label: '照常结算处决', kills: [seat] }
-    ]);
-    if (save) {
-      room.ledger.push({ t: 'bmr_saved', day: room.day, seat, by: 'pacifist' });
-      return { died: false };
-    }
-  }
-  const { outcome } = bmrDeathAttempt(room, seat, { cause: 'exec' });
-  return { died: outcome === 'death', feigned: outcome === 'feign' };
-}
-
-// 仅真死时由 endDay 调用，未死（包括假死）由共享流程记录。
-function bmrOnExecute(room, seat) {
-  room.ledger.push({ t: 'execution', day: room.day, seat, died: true });
-  if (roleTeam(room.seats[seat].role) !== 'minion') return;
-  room.ledger.push({ t: 'bmr_minion_executed', day: room.day, seat });
-  const by = room.seats.findIndex((s, i) => s.alive && s.role === 'minstrel' && isHealthy(room, i));
-  if (by < 0) return;
-  clearReminders(room, r => r.source === 'minstrel' && r.key === 'drunk');
-  room.seats.forEach((_, i) => {
-    if (i !== by) addReminder(room, { key: 'drunk', seat: i, by, source: 'minstrel', while: 'minstrel', expireAtDusk: room.day + 1 });
-  });
-}
-
-function bmrMinstrelActive(room, mark, roles) {
-  const i = mark.by;
-  const s = room.seats[i];
-  if (!s?.alive || (roles ? roles[i] : s.role) !== 'minstrel' || room.day > mark.expireAtDusk) return false;
-  // 判断来源健康时剔除自己的醉酒效果，避免与普卡、侍臣的持续效果循环求值。
-  return !reminders(room).some(r => r.seat === i && (r.key === 'drunk' || r.key === 'poisoned')
-    && r.source !== 'minstrel' && reminderActive({
-      ...room, reminders: reminders(room).filter(x => x.source !== 'minstrel')
-    }, r, roles));
 }
 
 // ── editions/bmr/act.mjs ──
@@ -6214,6 +5932,347 @@ function bmrResolveDeath(room, target, { by = null, assassin = false, cause = ro
   }
   return result;
 }
+
+// ── editions/bmr/hooks.mjs ──
+
+function bmrOnTargetedTonight(room, by, target) {
+  const goon = room.seats[target];
+  if (goon?.role !== 'goon' || !goon.alive || !isHealthy(room, target)) return false;
+  if (room.ledger.some(e => e.t === 'bmr_goon' && e.day === room.day && e.target === target)) return false;
+  goon.align = alignOf(room, by);
+  addReminder(room, { key: 'drunk', seat: by, by: target, source: 'goon', while: 'goon',
+    expireAtDusk: room.day, until: 'night' });
+  room.ledger.push({ t: 'bmr_goon', day: room.day, by, target, align: goon.align });
+  return true;
+}
+
+function bmrOnRevive(room, seat, by) {
+  if (!room.night) return;
+  (room.night.revived ??= []).push(seat);
+  // 真人裁定或单独唤醒后会从夜序开头续跑，不能补做已经过去的步骤。
+  const role = room.seats[seat].role;
+  const order = BMR_NIGHT[role]?.order[1];
+  const current = BMR_NIGHT[room.seats[by]?.role]?.order[1];
+  const key = role + ':' + seat;
+  if (order && order < current && room.night.done && !room.night.done.includes(key)) room.night.done.push(key);
+}
+
+// 只有复活发生在本人步骤之前，才会走到这里。复用引擎的单独唤醒与超时处理。
+function bmrRevivedChoice(room, i, role) {
+  if (!room.night?.revived?.includes(i)) return;
+  const choice = nightChoiceFor(room, i);
+  if (!choice?.players) return;
+  const targets = wakeChoiceOf(room, i, role);
+  if (targets) {
+    room.seats[i].nightTargets = targets;
+    return;
+  }
+  return {
+    kind: 'wake', seat: i, role, count: choice.players, optional: choice.optional,
+    notSelf: choice.notSelf, aliveOnly: choice.aliveOnly, selfOk: !choice.notSelf,
+    exclude: room.seats.flatMap((s, j) => (choice.deadOnly && s.alive) || (choice.aliveOnly && s.feigned) ? [j] : [])
+  };
+}
+
+function bmrOnDawn(room) {
+  const revived = room.ledger.filter(e => e.t === 'bmr_revive' && e.day === room.day && room.seats[e.seat].alive);
+  if (revived.length) {
+    const names = revived.map(e => `${e.seat + 1} 号「${room.seats[e.seat].name}」`);
+    addLog(room, `昨夜 ${names.join('、')} 复活了。`, { cue: 'revive' });
+  }
+}
+
+// checkWin 在最后一个恶魔真正死亡后调用。延长期内不复查主谋的生死或醉毒。
+function bmrOnDemonDown(room) {
+  if (room.bmrMastermind) return true;
+  const seat = room.lastExecutedSeat;
+  if (seat == null || room.seats[seat].alive || roleTeam(room.seats[seat].role) !== 'demon') return false;
+  if (!room.ledger.some(e => e.t === 'death' && e.day === room.day && e.seat === seat && e.cause === 'exec')) return false;
+  if (!room.seats.some((s, i) => s.role === 'mastermind' && s.alive && isHealthy(room, i))) return false;
+  room.bmrMastermind = { day: room.day, extraExecuted: false };
+  return true;
+}
+
+// endDay 已经把今天的处决写入 lastExecutedSeat。不能用死亡记录替代处决结果。
+function bmrSettleMastermindDay(room) {
+  const extension = room.bmrMastermind;
+  if (!extension || room.day !== extension.day + 1 || room.phase !== 'day' || room.winner) return;
+  const seat = room.lastExecutedSeat;
+  extension.extraExecuted = seat != null;
+  const loser = seat == null ? null : alignOf(room, seat);
+  const winner = loser === 'good' ? 'evil' : 'good';
+  room.winner = seat == null ? '善良阵营获胜（主谋的额外一天无人被处决）'
+    : `${winner === 'good' ? '善良' : '邪恶'}阵营获胜（主谋的额外一天，${seat + 1} 号被处决）`;
+  room.ledger.push({ t: 'bmr_mastermind_day', day: room.day, seat, loser, winner });
+}
+
+function bmrAdvocateProtection(room) {
+  return (room.ledger || []).find(e => e.t === 'bmr_da' && e.day === room.day && e.healthy
+    && room.seats[e.seat]?.role === 'devilsadvocate' && room.seats[e.seat].alive && isHealthy(room, e.seat));
+}
+
+// 处决中的免死与假死在这里生效。真死交给 endDay 统一记账和通知死亡钩子。
+function bmrResolveExecution(room, seat) {
+  if (!room.seats[seat].alive) return { died: false };
+  const da = bmrAdvocateProtection(room);
+  if (da?.target === seat) {
+    room.ledger.push({ t: 'bmr_da_saved', day: room.day, seat, by: da.seat });
+    return { died: false };
+  }
+  if (alignOf(room, seat) === 'good' && room.seats.some((s, i) => s.role === 'pacifist' && s.alive && isHealthy(room, i))) {
+    const save = instantRuling(room, 'pacifist', `和平主义者 · 是否让 ${seat + 1} 号免于处决死亡？`, [
+      { key: 'yes', label: '保住该玩家' },
+      { key: 'no', label: '照常结算处决', kills: [seat] }
+    ]);
+    if (save) {
+      room.ledger.push({ t: 'bmr_saved', day: room.day, seat, by: 'pacifist' });
+      return { died: false };
+    }
+  }
+  const { outcome } = bmrDeathAttempt(room, seat, { cause: 'exec' });
+  return { died: outcome === 'death', feigned: outcome === 'feign' };
+}
+
+// 仅真死时由 endDay 调用，未死（包括假死）由共享流程记录。
+function bmrOnExecute(room, seat) {
+  room.ledger.push({ t: 'execution', day: room.day, seat, died: true });
+  if (roleTeam(room.seats[seat].role) !== 'minion') return;
+  room.ledger.push({ t: 'bmr_minion_executed', day: room.day, seat });
+  const by = room.seats.findIndex((s, i) => s.alive && s.role === 'minstrel' && isHealthy(room, i));
+  if (by < 0) return;
+  clearReminders(room, r => r.source === 'minstrel' && r.key === 'drunk');
+  room.seats.forEach((_, i) => {
+    if (i !== by) addReminder(room, { key: 'drunk', seat: i, by, source: 'minstrel', while: 'minstrel', expireAtDusk: room.day + 1 });
+  });
+}
+
+function bmrMinstrelActive(room, mark, roles) {
+  const i = mark.by;
+  const s = room.seats[i];
+  if (!s?.alive || (roles ? roles[i] : s.role) !== 'minstrel' || room.day > mark.expireAtDusk) return false;
+  // 判断来源健康时剔除自己的醉酒效果，避免与普卡、侍臣的持续效果循环求值。
+  return !reminders(room).some(r => r.seat === i && (r.key === 'drunk' || r.key === 'poisoned')
+    && r.source !== 'minstrel' && reminderActive({
+      ...room, reminders: reminders(room).filter(x => x.source !== 'minstrel')
+    }, r, roles));
+}
+
+// ── editions/bmr/winmodel.mjs ──
+
+// 正值代表有利于善良。暂用先验，校准脚本输出按人数段的替换值。
+const BMR_WIN_FEATURES = [
+  'bias', 'belief', 'aliveCount', 'goodMargin', 'seats', 'day', 'setupZ', 'pendingInfo',
+  'zombuulLife', 'feigned', 'zombuulP', 'mastermindDay', 'pukkaPoison', 'poCharge',
+  'protectedGood', 'protectedDemon', 'sickGood', 'sickEvil', 'professorReady', 'assassinReady'
+];
+const BMR_WIN_SIGN = {
+  belief: 1, goodMargin: 1, setupZ: 1, pendingInfo: 1, zombuulLife: -1, pukkaPoison: -1,
+  poCharge: -1, protectedGood: 1, protectedDemon: -1, sickGood: -1, sickEvil: 1,
+  professorReady: 1, assassinReady: -1
+};
+const BMR_BASE_COEF = [
+  -.15, .65, -.11, .28, -.035, .02, .24, .06,
+  -.35, -.14, .1, -.25, -.16, -.38,
+  .12, -.25, -.12, .2, .12, -.22
+];
+const BMR_WIN_COEF = {
+  small: [...BMR_BASE_COEF], mid: [...BMR_BASE_COEF], big: [...BMR_BASE_COEF]
+};
+const bmrWinCoefFor = n => BMR_WIN_COEF[winGroupOf(n)];
+
+function bmrStateFeatures(room, roles, alive, demon, pTrue, pending, extra) {
+  const living = roles.flatMap((_, i) => alive[i] ? [i] : []);
+  const n = living.length;
+  if (!room.bmrMastermind) {
+    if (demon < 0) return { terminal: .98 };
+    if (n <= 2) return { terminal: .02 };
+  }
+  const good = living.filter(i => alignOf(room, i) === 'good');
+  const sick = i => extra?.sick?.includes(i) || !isHealthy(room, i);
+  const ready = role => Number(living.some(i => roles[i] === role && !room.seats[i].bmrOncePer?.[role] && !sick(i)));
+  const active = reminders(room).filter(r => alive[r.by] && !sick(r.by) && reminderActive(room, r));
+  const da = bmrAdvocateProtection(room);
+  const protectedSeats = new Set(active.filter(r => r.key === 'protected' && r.day === room.day).map(r => r.seat));
+  if (da && alive[da.seat] && !sick(da.seat)) protectedSeats.add(da.target);
+  const tea = living.find(i => roles[i] === 'tealady' && !sick(i));
+  if (tea != null) {
+    const visible = living.filter(i => !room.seats[i].feigned);
+    const j = visible.indexOf(tea);
+    const pair = [visible.at(j - 1), visible[(j + 1) % visible.length]];
+    if (pair[0] !== pair[1] && pair.every(i => good.includes(i))) pair.forEach(i => protectedSeats.add(i));
+  }
+  const p = Math.max(.01, Math.min(.99, pTrue));
+  const feigned = !!room.seats[demon]?.feigned;
+  const sickGood = good.filter(sick).length;
+  return { x: [
+    1, demon < 0 ? 0 : Math.log(p * Math.max(1, n - 1) / (1 - p)), n, 2 * good.length - n,
+    roles.length, room.day || 0, room.setupZ || 0, pending,
+    Number(roles[demon] === 'zombuul' && !feigned && !sick(demon)), Number(feigned),
+    extra?.typedP ?? .25, Number(!!room.bmrMastermind),
+    Number(active.some(r => r.source === 'pukka' && r.key === 'poisoned' && alive[r.seat])),
+    Number(roles[demon] === 'po' && !!room.seats[demon].poCharge),
+    good.filter(i => protectedSeats.has(i)).length, Number(protectedSeats.has(demon)),
+    sickGood, living.filter(sick).length - sickGood, ready('professor'), ready('assassin')
+  ], shift: 0 };
+}
+
+// ── editions/bmr/evidence.mjs ──
+// 带类型的世界只缓存静态组合。复活假设会重新打开已排除的恶魔座位。
+
+const BMR_WORLDS = new Map();
+function bmrWorlds(N, m) {
+  const key = N + ':' + m;
+  if (!BMR_WORLDS.has(key)) {
+    const base = worlds(N, m);
+    const n = 2 * base.n;
+    const demon = new Int8Array(n), mask = new Int32Array(n), type = new Int8Array(n);
+    for (const offset of [0, base.n]) {
+      demon.set(base.demon, offset);
+      mask.set(base.mask, offset);
+    }
+    type.fill(1, base.n);
+    BMR_WORLDS.set(key, { n, demon, mask, type });
+  }
+  return BMR_WORLDS.get(key);
+}
+
+// 只取公开生死，忽略死因来源、阵营与驱魔是否命中。假死后的真死不会再公告。
+function bmrWorldFacts(room) {
+  const deaths = room.seats.map(() => 0);
+  const dead = room.seats.map(() => false);
+  const nights = new Map(), daytime = new Set();
+  const last = (room.day || 0) - Number(room.phase === 'night');
+  for (const e of room.ledger || []) {
+    if (e.day > last && (e.cause === 'night' || e.t === 'bmr_revive')) continue;
+    if (e.t === 'bmr_revive') dead[e.seat] = false;
+    if ((e.t !== 'death' && e.t !== 'bmr_feign') || dead[e.seat]) continue;
+    deaths[e.seat]++;
+    dead[e.seat] = true;
+    if (e.cause === 'night') nights.set(e.day, (nights.get(e.day) || 0) + 1);
+    else daytime.add(e.day);
+  }
+  // 每晚 0、1、2、至少 3 人死亡的初始似然，留出其他角色造成的死亡和保护。
+  const posterior = { zombuul: .25, pukka: .25, shabaloth: .25, po: .25 };
+  for (let day = 2; day <= last; day++) {
+    const count = Math.min(3, nights.get(day) || 0);
+    posterior.zombuul *= (daytime.has(day - 1) ? [.68, .23, .07, .02] : [.31, .49, .15, .05])[count];
+    posterior.pukka *= [.3, .5, .15, .05][count];
+    posterior.shabaloth *= [.16, .34, .38, .12][count];
+    posterior.po *= [.39, .34, .14, .13][count];
+    const z = Object.values(posterior).reduce((a, b) => a + b);
+    for (const k of Object.keys(posterior)) posterior[k] /= z;
+  }
+  // 位 0 为普通恶魔，位 1 为僵怖。假设处决首次死亡者时允许假死。
+  function demonTypes(hyp = {}) {
+    return deaths.map((n, i) => {
+      if (hyp.kills?.includes(i)) return n === 0 ? 2 : 0;
+      if (!dead[i] || hyp.revives?.includes(i)) return 3;
+      return n === 1 ? 2 : 0;
+    });
+  }
+  return { posterior, nights, deaths, demonTypes };
+}
+
+function bmrWorldPrior(room, W, facts = bmrWorldFacts(room)) {
+  const types = facts.demonTypes();
+  const p = facts.posterior.zombuul;
+  // 每类先验平分给合法座位。未开放的座位保留单座权重，评估时再按假设过滤。
+  const weights = [1 - p, p].map((v, t) => v / Math.max(1, types.filter(x => x & (1 << t)).length));
+  return Float64Array.from(W.type, t => weights[t]);
+}
+
+const BMR_INFO_EVIDENCE = {
+  bmr_grandmother: { holds: (e, d, mask) => !(mask & (1 << e.child)), noise: (e, N, m) => (N - m - 1) / N },
+  bmr_chambermaid: {
+    // 世界中只有恶魔类别可知，另一座位的唤醒概率边缘化。首夜只有普卡能主动选择。
+    lik(e, d, mask, N, alive, tm, type) {
+      if (!e.pair.includes(d)) return [.25, .5, .25][e.count];
+      const wake = tm.day === 1 ? (type ? 0 : 1 / 3) : type ? .38 : .8;
+      return [(1 - wake) / 2, .5, wake / 2][e.count];
+    }, noise: () => 1 / 3
+  },
+  bmr_gambler: {
+    lik(e, d, mask, N, alive, tm, type) {
+      const plausible = BMR_GROUPS.demon.includes(e.guess)
+        ? e.target === d && Boolean(type) === (e.guess === 'zombuul')
+        : e.target !== d && Boolean(mask & (1 << e.target)) === BMR_GROUPS.minion.includes(e.guess);
+      return plausible === e.survived ? 1 : e.survived ? .32 : .75;
+    }
+  },
+  bmr_exorcist: { lik: (e, d) => d !== e.target ? 1 : e.quiet ? 1.7 : .65 }
+};
+
+const BMR_PUBLIC_EVIDENCE = {
+  bmr_returned: (e, d) => d === e.seat ? .15 : 1
+};
+
+function bmrPublicEvidence(e) {
+  return e.t === 'bmr_revive' ? { k: 'bmr_returned', seat: e.seat } : null;
+}
+
+// 赌徒与驱魔人只分享自己的尝试和黎明公告，不能得知赌错、被保护或驱魔命中与否。
+function bmrObservations(room) {
+  const today = room.ledger.filter(e => e.day === room.day);
+  const died = today.filter(e => (e.t === 'death' || e.t === 'bmr_feign') && e.cause === 'night');
+  for (const { t, seat, role, targets, chars } of today) {
+    if (t !== 'act' || !targets?.length || !['gambler', 'exorcist'].includes(role)) continue;
+    if (!today.some(e => e.t === 'bmr_woke' && e.seat === seat)) continue;
+    const ev = role === 'gambler'
+      ? { k: 'bmr_gambler', target: targets[0], guess: chars[0], survived: !died.some(e => e.seat === seat) }
+      : { k: 'bmr_exorcist', target: targets[0], quiet: !died.length };
+    room.ledger.push({ t: 'bmr_observation', day: room.day, seat, role, ev });
+  }
+}
+
+// ── editions/bmr/guide.mjs ──
+const BMR_GUIDE = {
+  title: '黯月初升 · 玩法指南',
+  sections: [
+    {
+      h: '从第一天开始记死亡时间',
+      items: [
+        '把白天被处决的人、实际死亡的人和次日黎明公布的死者分开记。处决可能无人死亡，夜里也可能有多人死亡或有人复活。',
+        '能力中的星号表示首夜除外。每天讨论时先还原前一天发生的事，再核对夜里谁选择了谁。普卡的中毒和死亡就分属两个夜晚。',
+        '僵怖第一次死亡后仍能行动。若怀疑死者中藏着恶魔，可以再次提名看起来已经死亡的玩家。'
+      ]
+    },
+    {
+      h: '如何核对信息',
+      items: [
+        '先请大家各自报出选择，再讨论谁可能醉酒。若两人先后选中过莽夫，选择顺序会影响判断。',
+        '公开声明时尽量只说一件可以核实的事。其他玩家也可以发表声明，给真正的造谣者打掩护。',
+        '处决后对局还在继续，先回顾主谋是否可能在场。额外一天里，处决善良玩家会让善良阵营落败。'
+      ]
+    }
+  ],
+  tips: {
+    grandmother: '先让孙子独立说出身份，再私下核对。公开你们的关系可能让恶魔一次带走两人。',
+    sailor: '记下每晚选过谁，次日问对方的能力是否正常，再判断醉酒落在了谁身上。',
+    chambermaid: '连续两晚保留一名目标，只换另一名，再对照两晚各自应该醒来的角色。',
+    exorcist: '提前准备两个交替目标。即使当晚有人死亡，也要考虑造谣者等其他死因。',
+    innkeeper: '保护关键玩家后，次日提醒两人各自核对信息，其中一人可能醉酒。',
+    gambler: '先与目标核对角色，再决定要不要下注。即使活到天亮，也要考虑醉酒和保护。',
+    gossip: '把声明原话和日期记下来。尽量用一个明确的座位或角色，让次日的死亡更容易解释。',
+    courtier: '先根据死亡节奏锁定一个角色，再发动能力，记好效果覆盖的三个夜晚。',
+    professor: '先问清死者生前的角色和行动记录。选中外来者也会消耗这次机会。',
+    minstrel: '疑似爪牙被处决后，把下一晚的信息单独标记，第二天再找其他证据核对。',
+    tealady: '每次有人死亡或复活后，沿两个方向重新找最近的存活邻座，再判断保护是否成立。',
+    pacifist: '有人被处决却活了下来，先询问其他保护来源，别急着替他担保。',
+    fool: '第一次逃过死亡时先查是否还有其他保护，弄清自己的一次免死是否已经消耗。',
+    tinker: '有重要线索就尽早分享。你可能随时死亡，别把自己的死当成恶魔行动的确证。',
+    moonchild: '提前准备一名可疑的存活目标，得知死讯时公开选择，便于大家次日追查死因。',
+    goon: '私下记录每次阵营变化和可能选中你的人，临近终局时尤其要确认当前阵营。',
+    lunatic: '若你选择的人连续存活，试着私下核实同伴身份，也要考虑真恶魔可能故意配合你的选择。',
+    godfather: '把首夜得知的外来者名单记好。白天有人死亡时，提前想好当晚可能要选择的目标。',
+    devilsadvocate: '每天留意谁最可能被处决，交替安排保护，避免连续两晚选择同一人。',
+    assassin: '留意多次逃过死亡的玩家，把唯一一次行动留给最需要突破保护的时机。',
+    mastermind: '恶魔被处决后别急着暴露身份。想好额外一天怎样说服大家处决善良玩家。',
+    zombuul: '记录白天是否真的有人死亡。假死后留好幽灵票，也要留意谁正准备再次提名你。',
+    pukka: '分两列记录今晚下毒与上晚中毒的目标，避免把预期死亡时间算早一晚。',
+    shabaloth: '记住上一晚的两名目标，若其中一人复活，重新评估他能带回哪些线索。',
+    po: '决定是否蓄力前，先估计自己能否活到下次行动，再准备三个不同的目标。'
+  },
+};
 
 // ── rules/statements.mjs ──
 // 结构化陈述（"陈述 DSL"）：博学者的两条信息、艺术家的结构化提问都用它表示。
@@ -6723,6 +6782,20 @@ function bmrChambermaidStep(room, i) {
   })));
 }
 
+// ── editions/bmr/knowledge.mjs ──
+// 开局善良胜率的对数几率先验。待独立随机局校准时按人数段替换。
+const BMR_ROLE_PRIOR = {
+  grandmother: .08, sailor: .08, chambermaid: .24, exorcist: .18, innkeeper: .22,
+  gambler: -.07, gossip: .04, courtier: .14, professor: .18, minstrel: .08,
+  tealady: .15, pacifist: .1, fool: .12,
+  tinker: -.18, moonchild: -.16, goon: -.12, lunatic: -.1,
+  godfather: -.21, devilsadvocate: -.24, assassin: -.28, mastermind: -.15,
+  zombuul: -.2, pukka: -.13, shabaloth: -.25, po: -.17
+};
+const BMR_ROLE_STRENGTH = { ...BMR_ROLE_PRIOR };
+const BMR_SETUP_BIAS = { 5: .11, 6: .21, 7: -.12, 8: .02, 9: .16, 10: -.18, 11: -.04, 12: .1, 13: -.22, 14: -.08, 15: .06 };
+const bmrSetupGroupOf = n => n <= 7 ? 'small' : n <= 11 ? 'mid' : 'big';
+
 // ── editions/bmr/setup.mjs ──
 // 黯月初升的恶魔不改变配比。只有教父改变外来者数，镇民反向调整。
 
@@ -6789,7 +6862,8 @@ function bmrDescribeSetup({ roles, grandchild, lunaticDemon }) {
   if (grandchild != null) notes.push(`祖母的孙子：${grandchild + 1}号【${BMR_ROLES[roles[grandchild]][0]}】`);
   else if (roles.includes('grandmother')) notes.push('⚠ 没有其他善良玩家，无法指定孙子。');
   if (lunaticDemon) notes.push(`疯子所见的身份：【${BMR_ROLES[lunaticDemon][0]}】`);
-  return { notes, pGood: null, score: null, good: null, evil: null };
+  const score = bmrSetupScore(roles);
+  return { notes, pGood: logistic(score + BMR_SETUP_BIAS[roles.length]), score, good: null, evil: null };
 }
 
 function bmrCombinations(size, count) {
@@ -6846,13 +6920,39 @@ function bmrAssignRoles(bag, seatInfo = null, cfg = {}) {
   }, 0.04);
 }
 
+const BMR_SETUP_MOMENTS = new Map();
+const bmrSetupScore = roles => roles.reduce((sum, r) => sum + BMR_ROLE_STRENGTH[r], 0);
+
+function bmrSetupZ(roles) {
+  const n = roles.length;
+  if (!BMR_SETUP_MOMENTS.has(n)) {
+    // 独立随机流，冷热缓存与其他剧本的历史均不会改变本局配板。
+    const rng = seededRandom('bmr-scale:' + n);
+    const xs = Array.from({ length: 1024 }, () => bmrSetupScore(bmrSampleBag(n, rng)));
+    const mean = xs.reduce((a, b) => a + b) / xs.length;
+    const sd = Math.sqrt(xs.reduce((a, x) => a + (x - mean) ** 2, 0) / xs.length);
+    BMR_SETUP_MOMENTS.set(n, { mean, sd });
+  }
+  const { mean, sd } = BMR_SETUP_MOMENTS.get(n);
+  return sd ? (bmrSetupScore(roles) - mean) / sd : 0;
+}
+
 function bmrPlanSetup(room, { seatInfo } = {}) {
-  const roles = bmrAssignRoles(bmrSampleBag(room.seats.length), seatInfo, room.stConfig ?? {});
+  const n = room.seats.length;
+  const cfg = normalizeStConfig(room.stConfig);
+  const target = targetWithJitter(cfg, room.stTargetJitter);
+  const demonVariety = target != null && setupRand() < .6;
+  const fixed = demonVariety ? pick(BMR_GROUPS.demon, setupRand) : undefined;
+  const bag = target == null ? bmrSampleBag(n) : softPick(
+    Array.from({ length: 48 }, () => bmrSampleBag(n, setupRand, fixed)),
+    roles => -Math.abs(logistic(bmrSetupScore(roles) + BMR_SETUP_BIAS[n]) - target), temperatureOf(cfg));
+  const roles = bmrAssignRoles(bag, seatInfo, cfg);
   const draft = bmrValidateSetup(room, { roles });
-  return { ...draft, ...bmrDescribeSetup(draft) };
+  return { ...draft, ...bmrDescribeSetup(draft), target, demonVariety };
 }
 
 function bmrOnSetup(room, plan) {
+  room.setupZ = Math.round(bmrSetupZ(plan.roles) * 1000) / 1000;
   clearReminders(room, r => r.key === 'grandchild');
   const by = plan.roles.indexOf('grandmother');
   if (by >= 0 && plan.grandchild != null) addReminder(room, { key: 'grandchild', seat: plan.grandchild, by, source: 'grandmother', while: 'always' });
@@ -6988,6 +7088,7 @@ function bmrEdition() {
     worlds: bmrWorlds,
     worldFacts: bmrWorldFacts,
     worldPrior: bmrWorldPrior,
+    winModel: { names: BMR_WIN_FEATURES, features: bmrStateFeatures, coefFor: bmrWinCoefFor },
     planSetup: bmrPlanSetup,
     validateSetup: bmrValidateSetup,
     describeSetup: bmrDescribeSetup,

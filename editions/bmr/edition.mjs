@@ -32,7 +32,8 @@ function bmrNightSteps(steps) {
     const wake = bmrRevivedChoice(room, i, role);
     if (wake) return wake;
     const s = room.seats[i];
-    const choice = BMR_NIGHT[role].choice?.(room, i);
+    // 教授提交后，沙巴洛斯可能先复活最后一名死者。已提交的选择仍计入唤醒。
+    const choice = role === 'professor' || BMR_NIGHT[role].choice?.(room, i);
     if (choice && (s.nightTargets.length || s.nightChars.length)) {
       room.ledger.push({ t: 'bmr_woke', day: room.day, seat: i });
       // 多刀、普卡与刺客要在各自的结算位置处理。侍臣只选角色，没有玩家目标。

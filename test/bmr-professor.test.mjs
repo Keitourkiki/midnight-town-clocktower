@@ -25,6 +25,17 @@ test('教授只复活死亡镇民，恢复票权和每局一次能力，醉毒�
   }
 });
 
+test('唯一死者已先被复活，教授仍唤醒并消耗能力，复活只记录一次', () => {
+  const room = lab('fool');
+  room.seats[4].role = 'shabaloth';
+  bmrRevive(room, 1, 4);
+  assert.equal(nightChoiceFor(room, 0), null);
+  runNightQueue(room);
+  assert.equal(room.seats[0].bmrOncePer.professor, true);
+  assert.equal(room.ledger.filter(e => e.t === 'bmr_woke' && e.seat === 0).length, 1);
+  assert.equal(room.ledger.filter(e => e.t === 'bmr_revive').length, 1);
+});
+
 test('复活的侍女当晚单独唤醒，黎明先公布死亡再公布复活，隐去来源', () => {
   const room = lab('chambermaid');
   room.seats[4].nightTargets = [3];

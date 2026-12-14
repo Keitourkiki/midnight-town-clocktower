@@ -2,6 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { checkBmrRoom } from '../scripts/lib/oracle-bmr.mjs';
 import { playGame, seedGame, unseedGame } from '../scripts/simulate.mjs';
+import { bmrTestRoom } from './lib/bmr.mjs';
 import { applyAction } from '../engine.mjs';
 
 function simulate(seed, opts) {
@@ -85,15 +86,11 @@ test('Property 14 · 健康信息逐条篡改分种类统计，并核对遗漏�
 
 test('真人魔典改动留有可独立识别的跳过原因', () => {
   for (const tool of ['role', 'poison', 'kill', 'revive']) {
-    let edited = false;
-    const room = simulate('tool-' + tool, { players: 7, storyteller: true, onDay(r) {
-      if (edited) return;
-      const seat = r.seats.findIndex(s => tool === 'revive' ? !s.alive : s.alive);
-      if (seat < 0) return;
-      applyAction(r, 'st_tool', { tool, seat, role: r.seats[seat].role }, 'sim_st');
-      edited = true;
-    } });
-    assert.ok(edited);
+    // 直接准备可复活的座位，避免首日即分胜负时没有机会验证复活工具。
+    const room = bmrTestRoom(['sailor', 'fool', 'gossip', 'assassin', 'po']);
+    Object.assign(room, { phase: 'day', night: null, storyteller: { name: '主持', playerToken: 'sim_st' } });
+    room.seats[0].alive = tool !== 'revive';
+    applyAction(room, 'st_tool', { tool, seat: 0, role: 'professor' }, 'sim_st');
     assert.match(checkBmrRoom(room).skipped, /魔典工具/);
   }
 });

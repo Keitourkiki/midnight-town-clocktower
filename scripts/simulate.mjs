@@ -139,6 +139,15 @@ function richNightChoice(room, i, c) {
       return apparentAlive(room, x) ? 0 : 1;
     };
     shuffled.sort((a, b) => priority(a) - priority(b));
+  } else if (room.edition === 'bmr' && ['exorcist', 'innkeeper', 'sailor'].includes(role)) {
+    // 驱魔人优先找可疑玩家，旅店老板优先保护可信者，水手避免选自己。
+    const bel = agentBelief(room, i);
+    const priority = x => {
+      if (!apparentAlive(room, x)) return 3;
+      if (role === 'innkeeper') return bel[x];
+      return x === i ? 2 : -bel[x];
+    };
+    shuffled.sort((a, b) => priority(a) - priority(b));
   }
   let targets = shuffled.slice(0, c.players || 0);
   if (SUSPECT_FIRST.has(role) && roleAlign(room.seats[i].role) === 'good' && c.players) {
@@ -148,6 +157,9 @@ function richNightChoice(room, i, c) {
     if (top != null) targets = [top, ...shuffle(pool.filter(x => x !== top && x !== i), agentRand)].slice(0, c.players);
   }
   let characters = c.characters ? [apick(c.characters.pool)] : [];
+  if (room.edition === 'bmr' && role === 'courtier' && c.characters) {
+    characters = [apick(c.characters.pool.filter(r => roleTeam(r) === 'demon'))];
+  }
   // 邪恶的洗脑师、麻脸巫婆选善良玩家；麻脸巫婆优先把他变成不在场的外来者（削弱善良）。
   const evilSeat = (room.seats[i].align ?? roleAlign(room.seats[i].role)) === 'evil';
   if (evilSeat && (role === 'cerenovus' || role === 'pithag') && c.players) {
@@ -255,7 +267,8 @@ function playBmrDay(room) {
     nom = alive.find(i => i !== target);
   }
   applyAction(room, 'nominate', { targetSeat: target }, tok(nom));
-  if (room.phase === 'vote') castVotes(room, target, revisit || own[target] > 1.4 / alive.length || alive.length <= 4, alive.length);
+  // 简单档每天只提出一名最可疑者。支持本轮首提，避免证据稀少时连续空过。
+  if (room.phase === 'vote') castVotes(room, target, true, alive.length);
   if (room.phase !== 'day') return;
   // 邪恶已把善良玩家推上处决台时不再另提一人制造平票。
   if (room.onTheBlock?.seat != null && good.includes(room.onTheBlock.seat)) return;

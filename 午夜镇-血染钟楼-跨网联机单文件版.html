@@ -3,7 +3,7 @@
 <html lang="zh-CN">
 <head>
   <meta charset="utf-8">
-  <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'sha256-Wo+iZe8iwpTnyfmgxtCOKAyUSm/y6qtSYTyvGXKde78='; style-src 'self' 'unsafe-inline'; img-src 'self' data:; connect-src 'self' http://localhost:3000 http://127.0.0.1:* ws://127.0.0.1:* wss://broker-cn.emqx.io:8084 wss://broker.emqx.io:8084; base-uri 'none'">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'sha256-x6IO9ucLk+IC3cmz4jyg1+31XI8erspHzGnZ7TDzT2o='; style-src 'self' 'unsafe-inline'; img-src 'self' data:; connect-src 'self' http://localhost:3000 http://127.0.0.1:* ws://127.0.0.1:* wss://broker-cn.emqx.io:8084 wss://broker.emqx.io:8084; base-uri 'none'">
   <meta name="viewport" content="width=device-width,initial-scale=1">
   <meta name="theme-color" content="#121316">
   <title>午夜镇 · 血染钟楼（多人联机版）</title>
@@ -7102,7 +7102,8 @@ function bmrNightSteps(steps) {
     const wake = bmrRevivedChoice(room, i, role);
     if (wake) return wake;
     const s = room.seats[i];
-    const choice = BMR_NIGHT[role].choice?.(room, i);
+    // 教授提交后，沙巴洛斯可能先复活最后一名死者。已提交的选择仍计入唤醒。
+    const choice = role === 'professor' || BMR_NIGHT[role].choice?.(room, i);
     if (choice && (s.nightTargets.length || s.nightChars.length)) {
       room.ledger.push({ t: 'bmr_woke', day: room.day, seat: i });
       // 多刀、普卡与刺客要在各自的结算位置处理。侍臣只选角色，没有玩家目标。

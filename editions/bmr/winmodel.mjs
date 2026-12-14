@@ -4,7 +4,7 @@ import { isHealthy } from '../../rules/status.mjs';
 import { reminders, reminderActive } from '../../rules/reminders.mjs';
 import { bmrAdvocateProtection } from './hooks.mjs';
 
-// 正值代表有利于善良。暂用先验，校准脚本输出按人数段的替换值。
+// 正值代表有利于善良。按整局分折拟合，种子 bmr39-c。
 export const BMR_WIN_FEATURES = [
   'bias', 'belief', 'aliveCount', 'goodMargin', 'seats', 'day', 'setupZ', 'pendingInfo',
   'zombuulLife', 'feigned', 'zombuulP', 'mastermindDay', 'pukkaPoison', 'poCharge',
@@ -15,13 +15,10 @@ export const BMR_WIN_SIGN = {
   poCharge: -1, protectedGood: 1, protectedDemon: -1, sickGood: -1, sickEvil: 1,
   professorReady: 1, assassinReady: -1
 };
-const BMR_BASE_COEF = [
-  -.15, .65, -.11, .28, -.035, .02, .24, .06,
-  -.35, -.14, .1, -.25, -.16, -.38,
-  .12, -.25, -.12, .2, .12, -.22
-];
 export const BMR_WIN_COEF = {
-  small: [...BMR_BASE_COEF], mid: [...BMR_BASE_COEF], big: [...BMR_BASE_COEF]
+  small: [-0.04, 0.71, 0.13, 0.39, -0.25, -0.09, 0.17, 0.06, -0.64, 0.44, 0.22, -0.09, 0, -0.5, 0.37, -0.16, -0.03, 0, 0, 0],
+  mid: [0.12, 0.85, -0.12, 0.43, -0.07, -0.04, 0.14, 0.06, -0.56, 0.46, 0.17, -0.22, -0.01, -0.46, 0.2, -0.11, -0.08, 0.03, 0, -0.01],
+  big: [0.14, 0.76, -0.21, 0.49, -0.01, -0.03, 0.02, 0.06, -0.46, 0.36, 0.43, -0.19, -0.01, -0.31, 0.16, -0.11, -0.04, 0.04, 0, -0.05]
 };
 export const bmrWinCoefFor = n => BMR_WIN_COEF[winGroupOf(n)];
 

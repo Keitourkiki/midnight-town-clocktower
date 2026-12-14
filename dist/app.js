@@ -655,7 +655,7 @@ function render() {
   txt('scriptArtName', ed ? ed.name : '暗流涌动');
   txt('scriptArtEn', ed ? EDITION_EN[ed.id] || ed.id.toUpperCase() : EDITION_EN.tb);
   show('editionNote', !!ed);
-  if (ed) txt('editionNote', ed.id === 'bmr' ? '黯月初升为实验性剧本，AI 说书人的胜率模型尚待校准。'
+  if (ed) txt('editionNote', ed.id === 'bmr' ? '黯月初升为实验性剧本，AI 说书人已用模拟对局校准，真人桌的胜率可能不同。'
     : '梦殒春宵为实验性剧本：规则与局势平衡已接入 AI 说书人，但系数主要来自自对局，仍需真实对局校准。');
   txt('scriptMetaDist', dist);
   show('lobbyControls', !room, 'flex');

@@ -1,6 +1,6 @@
 import { normalizeStConfig, targetWithJitter, temperatureOf } from '../../ai/config.mjs';
 import { logistic } from '../../ai/math.mjs';
-import { BMR_ROLE_STRENGTH, BMR_SETUP_BIAS } from './knowledge.mjs';
+import { BMR_ROLE_STRENGTH, BMR_ROLE_STRENGTH_BY_SIZE, BMR_SETUP_SCALE, BMR_SETUP_BIAS, bmrSetupGroupOf } from './knowledge.mjs';
 // 黯月初升的恶魔不改变配比。只有教父改变外来者数，镇民反向调整。
 import { softPick } from '../../ai/choice.mjs';
 import { pick, seededRandom, setupRand, shuffle } from '../../core/random.mjs';
@@ -131,7 +131,11 @@ export function bmrAssignRoles(bag, seatInfo = null, cfg = {}) {
 }
 
 const BMR_SETUP_MOMENTS = new Map();
-const bmrSetupScore = roles => roles.reduce((sum, r) => sum + BMR_ROLE_STRENGTH[r], 0);
+function bmrSetupScore(roles) {
+  const group = bmrSetupGroupOf(roles.length);
+  const weights = BMR_ROLE_STRENGTH_BY_SIZE[group];
+  return BMR_SETUP_SCALE[group] * roles.reduce((sum, r) => sum + (weights[r] ?? BMR_ROLE_STRENGTH[r]), 0);
+}
 
 export function bmrSetupZ(roles) {
   const n = roles.length;

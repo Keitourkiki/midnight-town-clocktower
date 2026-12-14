@@ -3,7 +3,7 @@
 <html lang="zh-CN">
 <head>
   <meta charset="utf-8">
-  <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'sha256-x6IO9ucLk+IC3cmz4jyg1+31XI8erspHzGnZ7TDzT2o='; style-src 'self' 'unsafe-inline'; img-src 'self' data:; connect-src 'self' http://localhost:3000 http://127.0.0.1:* ws://127.0.0.1:* wss://broker-cn.emqx.io:8084 wss://broker.emqx.io:8084; base-uri 'none'">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'sha256-QVSnwxvktRn0wPrcrAX009cRZwe/ZYFgn8+bxDMRUu0='; style-src 'self' 'unsafe-inline'; img-src 'self' data:; connect-src 'self' http://localhost:3000 http://127.0.0.1:* ws://127.0.0.1:* wss://broker-cn.emqx.io:8084 wss://broker.emqx.io:8084; base-uri 'none'">
   <meta name="viewport" content="width=device-width,initial-scale=1">
   <meta name="theme-color" content="#121316">
   <title>午夜镇 · 血染钟楼（多人联机版）</title>
@@ -6092,7 +6092,7 @@ function bmrMinstrelActive(room, mark, roles) {
 
 // ── editions/bmr/winmodel.mjs ──
 
-// 正值代表有利于善良。暂用先验，校准脚本输出按人数段的替换值。
+// 正值代表有利于善良。按整局分折拟合，种子 bmr39-c。
 const BMR_WIN_FEATURES = [
   'bias', 'belief', 'aliveCount', 'goodMargin', 'seats', 'day', 'setupZ', 'pendingInfo',
   'zombuulLife', 'feigned', 'zombuulP', 'mastermindDay', 'pukkaPoison', 'poCharge',
@@ -6103,13 +6103,10 @@ const BMR_WIN_SIGN = {
   poCharge: -1, protectedGood: 1, protectedDemon: -1, sickGood: -1, sickEvil: 1,
   professorReady: 1, assassinReady: -1
 };
-const BMR_BASE_COEF = [
-  -.15, .65, -.11, .28, -.035, .02, .24, .06,
-  -.35, -.14, .1, -.25, -.16, -.38,
-  .12, -.25, -.12, .2, .12, -.22
-];
 const BMR_WIN_COEF = {
-  small: [...BMR_BASE_COEF], mid: [...BMR_BASE_COEF], big: [...BMR_BASE_COEF]
+  small: [-0.04, 0.71, 0.13, 0.39, -0.25, -0.09, 0.17, 0.06, -0.64, 0.44, 0.22, -0.09, 0, -0.5, 0.37, -0.16, -0.03, 0, 0, 0],
+  mid: [0.12, 0.85, -0.12, 0.43, -0.07, -0.04, 0.14, 0.06, -0.56, 0.46, 0.17, -0.22, -0.01, -0.46, 0.2, -0.11, -0.08, 0.03, 0, -0.01],
+  big: [0.14, 0.76, -0.21, 0.49, -0.01, -0.03, 0.02, 0.06, -0.46, 0.36, 0.43, -0.19, -0.01, -0.31, 0.16, -0.11, -0.04, 0.04, 0, -0.05]
 };
 const bmrWinCoefFor = n => BMR_WIN_COEF[winGroupOf(n)];
 
@@ -6821,7 +6818,7 @@ function bmrChambermaidStep(room, i) {
 }
 
 // ── editions/bmr/knowledge.mjs ──
-// 开局善良胜率的对数几率先验。待独立随机局校准时按人数段替换。
+// 开局善良胜率的对数几率先验。拟合时向此表收缩。
 const BMR_ROLE_PRIOR = {
   grandmother: .08, sailor: .08, chambermaid: .24, exorcist: .18, innkeeper: .22,
   gambler: -.07, gossip: .04, courtier: .14, professor: .18, minstrel: .08,
@@ -6830,8 +6827,17 @@ const BMR_ROLE_PRIOR = {
   godfather: -.21, devilsadvocate: -.24, assassin: -.28, mastermind: -.15,
   zombuul: -.2, pukka: -.13, shabaloth: -.25, po: -.17
 };
-const BMR_ROLE_STRENGTH = { ...BMR_ROLE_PRIOR };
-const BMR_SETUP_BIAS = { 5: .11, 6: .21, 7: -.12, 8: .02, 9: .16, 10: -.18, 11: -.04, 12: .1, 13: -.22, 14: -.08, 15: .06 };
+// 纯随机自对局 bmr39-c，五折交叉验证选择开局模型。
+const BMR_ROLE_STRENGTH = {
+  grandmother: 0.18, sailor: 0.1, chambermaid: 0.22, exorcist: 0.28, innkeeper: 0.2,
+  gambler: -0.21, gossip: 0.07, courtier: 0.12, professor: 0.07, minstrel: -0.02,
+  tealady: 0.14, pacifist: 0.23, fool: 0.14, tinker: -0.07, moonchild: -0.18,
+  goon: -0.24, lunatic: -0.04, godfather: -0.02, devilsadvocate: -0.14, assassin: -0.15,
+  mastermind: -0.57, zombuul: -0.57, pukka: -0.07, shabaloth: 0, po: -0.11
+};
+const BMR_ROLE_STRENGTH_BY_SIZE = {small: {}, mid: {}, big: {}};
+const BMR_SETUP_SCALE = {small: 1.18, mid: 1.2, big: 0.86};
+const BMR_SETUP_BIAS = {5: -0.31, 6: -0.01, 7: -0.08, 8: 0.09, 9: 0.13, 10: -0.08, 11: 0.02, 12: 0.21, 13: -0.32, 14: -0.18, 15: -0.13};
 const bmrSetupGroupOf = n => n <= 7 ? 'small' : n <= 11 ? 'mid' : 'big';
 
 // ── editions/bmr/setup.mjs ──
@@ -6959,7 +6965,11 @@ function bmrAssignRoles(bag, seatInfo = null, cfg = {}) {
 }
 
 const BMR_SETUP_MOMENTS = new Map();
-const bmrSetupScore = roles => roles.reduce((sum, r) => sum + BMR_ROLE_STRENGTH[r], 0);
+function bmrSetupScore(roles) {
+  const group = bmrSetupGroupOf(roles.length);
+  const weights = BMR_ROLE_STRENGTH_BY_SIZE[group];
+  return BMR_SETUP_SCALE[group] * roles.reduce((sum, r) => sum + (weights[r] ?? BMR_ROLE_STRENGTH[r]), 0);
+}
 
 function bmrSetupZ(roles) {
   const n = roles.length;
@@ -11612,7 +11622,7 @@ function render() {
   txt('scriptArtName', ed ? ed.name : '暗流涌动');
   txt('scriptArtEn', ed ? EDITION_EN[ed.id] || ed.id.toUpperCase() : EDITION_EN.tb);
   show('editionNote', !!ed);
-  if (ed) txt('editionNote', ed.id === 'bmr' ? '黯月初升为实验性剧本，AI 说书人的胜率模型尚待校准。'
+  if (ed) txt('editionNote', ed.id === 'bmr' ? '黯月初升为实验性剧本，AI 说书人已用模拟对局校准，真人桌的胜率可能不同。'
     : '梦殒春宵为实验性剧本：规则与局势平衡已接入 AI 说书人，但系数主要来自自对局，仍需真实对局校准。');
   txt('scriptMetaDist', dist);
   show('lobbyControls', !room, 'flex');

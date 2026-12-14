@@ -178,10 +178,10 @@ function bmrTeaLadyProtects(room, target) {
   });
 }
 
-export function bmrDeathAttempt(room, target, { by = null, assassin = false, cause }) {
+export function bmrDeathState(room, target, cause) {
   const s = room.seats[target];
   const healthy = s.alive && isHealthy(room, target);
-  const state = {
+  return {
     trulyDead: !s.alive,
     feigning: s.feigned,
     sailorSelfHealthy: healthy && s.role === 'sailor',
@@ -191,6 +191,16 @@ export function bmrDeathAttempt(room, target, { by = null, assassin = false, cau
     zombuulHealthyUnfed: healthy && s.role === 'zombuul' && !s.feigned,
     foolHealthyUnused: healthy && s.role === 'fool' && !s.bmrOncePer?.fool
   };
+}
+
+export function bmrCanDieTonight(room, target) {
+  const { outcome } = bmrDeathOutcome(bmrDeathState(room, target, 'night'));
+  return outcome === 'death' || outcome === 'feign';
+}
+
+export function bmrDeathAttempt(room, target, { by = null, assassin = false, cause }) {
+  const s = room.seats[target];
+  const state = bmrDeathState(room, target, cause);
   const result = bmrDeathOutcome(state, { assassin });
   if (result.outcome === 'none') return result;
   const event = { day: room.day, seat: target };

@@ -8,7 +8,8 @@ import {
 import { bmrApparentAlive } from './common.mjs';
 import {
   bmrAutoMoonchild, bmrMoonchildChoose, bmrMoonchildDawn, bmrMoonchildDeath,
-  bmrMoonchildSeats, bmrMoonchildStep, bmrMoonchildTimer
+  bmrMoonchildSeats, bmrMoonchildStep, bmrMoonchildTimer, bmrPublicDeclare,
+  bmrApplyGossip, bmrApplyLlmTask, bmrExpireTasks, bmrTimerAt, bmrGossipStep
 } from './day.mjs';
 import { bmrApplyTinker, bmrStartNight, bmrTinkerDecision, bmrTinkerTool } from './tinker.mjs';
 import {
@@ -63,8 +64,11 @@ export function bmrEdition() {
     anyPhaseAbilities: new Set(['moonchild']),
     beforeDusk: bmrAutoMoonchild,
     holdNight: room => Boolean(room.bmrMoonchildPending?.dusk),
-    timerAt: room => room.bmrMoonchildPending?.deadline ?? null,
-    runTimer: bmrMoonchildTimer,
+    publicDeclare: bmrPublicDeclare,
+    timerAt: bmrTimerAt,
+    runTimer: room => bmrMoonchildTimer(room) || bmrExpireTasks(room),
+    applyLlmTask: bmrApplyLlmTask,
+    flushLlmTasks: room => bmrExpireTasks(room, true),
     onNightStart: bmrStartNight,
     beforeDawn: bmrTinkerDecision,
     announceFirstNightDeaths: true,
@@ -81,6 +85,7 @@ export function bmrEdition() {
       sailor: bmrSailorStep, innkeeper: bmrInnkeeperStep, gambler: bmrGamblerStep,
       courtier: bmrCourtierStep, professor: bmrProfessorStep,
       moonchild: bmrMoonchildStep,
+      gossip: bmrGossipStep,
       lunatic: bmrLunaticStep,
       godfather: bmrGodfatherStep, devilsadvocate: bmrDevilsAdvocateStep, assassin: bmrAssassinStep,
       exorcist: bmrExorcistStep, zombuul: bmrZombuulStep, pukka: bmrPukkaStep,
@@ -91,6 +96,7 @@ export function bmrEdition() {
     ])) },
     applyDecision(room, pending, candidate) {
       if (pending.kind === 'bmr_tinker') bmrApplyTinker(room, pending, candidate);
+      else if (pending.kind === 'bmr_gossip_truth' || pending.kind === 'bmr_gossip_death') bmrApplyGossip(room, pending, candidate);
       else bmrApplyDecision(room, pending, candidate);
     },
     reminderWhile: {

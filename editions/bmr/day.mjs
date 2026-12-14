@@ -1,10 +1,13 @@
 import { clockNow } from '../../core/clock.mjs';
-import { miscRand, pick } from '../../core/random.mjs';
+import { idRand, miscRand, pick } from '../../core/random.mjs';
+import { settleDecision } from '../../rules/decision.mjs';
+import { findSeatByToken } from '../../rules/room.mjs';
+import { normalizeStatement, statementText, statementTrue } from '../../rules/statements.mjs';
 import { addLog } from '../../rules/log.mjs';
 import { WAKE_MS, checkNightComplete } from '../../rules/night.mjs';
-import { alignOf } from '../../rules/seats.mjs';
+import { alignOf, apparentAlive } from '../../rules/seats.mjs';
 import { isHealthy } from '../../rules/status.mjs';
-import { bmrResolveDeath } from './act.mjs';
+import { bmrCanDieTonight, bmrResolveDeath } from './act.mjs';
 
 function bmrRequestMoonchild(room, seat, dusk) {
   if (room.seats[seat].role !== 'moonchild') return;
@@ -61,4 +64,94 @@ export function bmrMoonchildStep(room, i) {
   for (const e of room.ledger.filter(e => e.t === 'bmr_moonchild' && e.seat === i && e.day === room.day - 1)) {
     if (e.good && isHealthy(room, i)) bmrResolveDeath(room, e.target, { by: i });
   }
+}
+
+// 公开发言立即展示。只有完成判断的声明占用当日机会，等待期间不能重复发送。
+export function bmrDeclaredToday(room, seat) {
+  return room.ledger.some(e => e.t === 'bmr_gossip' && e.seat === seat && e.day === room.day);
+}
+
+export function bmrDeclaring(room, seat) {
+  return room.llmTasks?.some(t => t.kind === 'bmr_gossip' && t.seat === seat)
+    || [room.stPending, ...(room.decisionQueue || [])].some(p => p?.kind === 'bmr_gossip_truth' && p.seat === seat);
+}
+
+function bmrRecordGossip(room, seat, statement, text, truth) {
+  room.ledger.push({ t: 'bmr_gossip', day: room.day, seat, statement, text, truth,
+    gossip: room.seats[seat].role === 'gossip' });
+}
+
+function bmrRejectGossip(room, seat) {
+  addLog(room, '无法判断这条公开声明，未占用今天的机会。请换个说法或使用结构化声明。', { seat });
+}
+
+export function bmrPublicDeclare(room, { playerToken, statement, text }) {
+  if (room.phase !== 'day') throw new Error('只有白天讨论阶段可以公开声明');
+  const seat = findSeatByToken(room, playerToken);
+  if (seat < 0 || !apparentAlive(room, seat)) throw new Error('只有存活玩家可以公开声明');
+  if (bmrDeclaredToday(room, seat)) throw new Error('今天已发表过公开声明');
+  if (bmrDeclaring(room, seat)) throw new Error('正在等待判断，请勿重复声明');
+  const q = normalizeStatement(room, statement);
+  if (statement != null && !q) throw new Error('结构化声明无效');
+  const line = q ? statementText(q) : String(text ?? '').trim();
+  if (!line || line.length > 200) throw new Error('请填写 1 至 200 字的公开声明');
+  if (!q && !room.storyteller && room.advisor !== 'llm') throw new Error('没有真人说书人或大模型，请改用结构化声明');
+  room.updatedAt = clockNow();
+  addLog(room, `${seat + 1} 号公开声明：“${line}”`, { cue: 'gossip' });
+  if (q || room.seats[seat].role !== 'gossip') {
+    bmrRecordGossip(room, seat, q, line, q ? statementTrue(room, q) : null);
+  } else if (room.storyteller) {
+    settleDecision(room, {
+      kind: 'bmr_gossip_truth', seat, title: `造谣者 · ${seat + 1} 号的声明是否为真？`, desc: line,
+      manualFallback: 'unknown',
+      candidates: [
+        { key: 'true', label: '真', truthful: true }, { key: 'false', label: '假', truthful: true },
+        { key: 'unknown', label: '无法判断，不计入', truthful: true }
+      ]
+    });
+  } else {
+    const id = `${room.day}-bmr_gossip-${seat}-${Math.floor(idRand() * 1e9)}`;
+    (room.llmTasks ??= []).push({ id, day: room.day, kind: 'bmr_gossip', seat, text: line, deadline: clockNow() + 8000 });
+  }
+}
+
+export function bmrApplyGossip(room, pending, candidate) {
+  if (pending.kind === 'bmr_gossip_truth') {
+    if (candidate.key === 'unknown') return bmrRejectGossip(room, pending.seat);
+    bmrRecordGossip(room, pending.seat, null, pending.desc, candidate.key === 'true');
+  } else if (candidate.effect.target != null) {
+    bmrResolveDeath(room, candidate.effect.target, { by: pending.seat });
+  }
+}
+
+export function bmrApplyLlmTask(room, task, result, error) {
+  if (task.kind !== 'bmr_gossip' || task.day !== room.day || !['day', 'vote'].includes(room.phase)) return;
+  const q = !error && normalizeStatement(room, result?.statement);
+  if (!q) return bmrRejectGossip(room, task.seat);
+  bmrRecordGossip(room, task.seat, q, task.text, statementTrue(room, q));
+}
+
+export function bmrExpireTasks(room, flush = false) {
+  const due = (room.llmTasks || []).filter(t => t.kind === 'bmr_gossip' && (flush || clockNow() >= t.deadline));
+  if (!due.length) return false;
+  room.llmTasks = room.llmTasks.filter(t => !due.includes(t));
+  for (const t of due) bmrRejectGossip(room, t.seat);
+  return true;
+}
+
+export function bmrTimerAt(room) {
+  const times = [room.bmrMoonchildPending?.deadline, ...(room.llmTasks || []).map(t => t.deadline)].filter(Number.isFinite);
+  return times.length ? Math.min(...times) : null;
+}
+
+export function bmrGossipStep(room, i) {
+  if (!room.seats[i].alive || !isHealthy(room, i)) return;
+  if (!room.ledger.some(e => e.t === 'bmr_gossip' && e.day === room.day - 1 && e.seat === i && e.gossip && e.truth === true)) return;
+  const candidates = [{ key: 'none', label: '不致死', truthful: true, effect: { target: null } }];
+  room.seats.forEach((s, target) => {
+    if (!s.alive || !bmrCanDieTonight(room, target)) return;
+    candidates.push({ key: 'kill' + target, label: `${target + 1} 号「${s.name}」`, kills: [target],
+      truthful: true, effect: { target } });
+  });
+  if (candidates.length > 1) return { kind: 'bmr_gossip_death', seat: i, title: '造谣者 · 声明为真，选择死亡玩家', candidates };
 }

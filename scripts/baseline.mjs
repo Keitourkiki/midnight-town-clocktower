@@ -19,6 +19,7 @@ import { playGameSafe, warmSetupBaselines, seedGame, unseedGame } from './simula
 import { runPool } from './lib/sim-pool.mjs';
 import { seededRandom } from '../core.mjs';
 import { setDecisionProbe, ST_MODES } from '../storyteller.mjs';
+import { BMR_GROUPS } from '../editions/bmr/roles.mjs';
 import { KNOWLEDGE } from '../knowledge.mjs';
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
@@ -60,7 +61,7 @@ function cellJobs(players, mode, seeds, games, intensity, agents, edition = 'tb'
   return seeds.flatMap(seed => Array.from({ length: games }, (_, g) => ({ players, mode, seed, g, intensity, agents, edition })));
 }
 
-function summarizeCell(players, mode, rows) {
+function summarizeCell(players, mode, rows, edition) {
   const fin = rows.filter(r => !r.stalled);
   const wins = fin.filter(r => r.y).length;
   const rate = fin.length ? wins / fin.length : null;
@@ -73,12 +74,13 @@ function summarizeCell(players, mode, rows) {
     avgDays: r3(mean(fin.map(r => r.days))),
     setupP: r3(mean(fin.map(r => r.setupP).filter(x => x != null))),
     day1Forecast: r3(day1),
-    day1Bias: day1 == null || rate == null ? null : r3(day1 - rate),
+    // 黯月初升验收保留原始精度，避免四舍五入把越线样本算成通过。
+    day1Bias: day1 == null || rate == null ? null : edition === 'bmr' ? day1 - rate : r3(day1 - rate),
     brier: r4(mean(fin.map(r => r.brier).filter(x => x != null))),
     branchingPerGame: r3(mean(fin.map(r => r.branching))),
     oracleChecked: fin.reduce((a, r) => a + r.checked, 0),
     oracleViolations: fin.reduce((a, r) => a + r.violations, 0),
-    // 梦殒春宵：按恶魔分开的善良胜率 { 恶魔: [善良胜, 局数] }，以及恶魔占本格全部完局的比例。
+    // 按恶魔分开的善良胜率 { 恶魔: [善良胜, 局数] }，以及恶魔占本格全部完局的比例。
     ...(fin.some(r => r.demon) ? {
       byDemon: fin.reduce((m, r) => { const v = m[r.demon] || [0, 0]; v[0] += r.y; v[1]++; m[r.demon] = v; return m; }, {}),
       demonShare: Object.fromEntries(Object.entries(fin.reduce((m, r) => { m[r.demon] = (m[r.demon] || 0) + 1; return m; }, {})).map(([d, n]) => [d, r3(n / fin.length)]))
@@ -92,6 +94,41 @@ function summarizeCell(players, mode, rows) {
       setup: rows.map(r => r.setup ?? null)
     }
   };
+}
+
+// 只在完整的五人数、四风格基线上给出总判定。留出样本和局部试跑保留逐格诊断。
+export function bmrAcceptance(cells, holdout = false) {
+  const sizes = [5, 7, 10, 13, 15];
+  const at = (n, mode) => cells.find(c => c.players === n && c.mode === mode);
+  const complete = sizes.every(n => ['random', 'newbie', 'balanced', 'hard'].every(m => at(n, m)));
+  const failures = [];
+  const percent = x => (100 * x).toFixed(3) + '%';
+  const rate = c => c.goodWins / c.finished;
+  const biases = [];
+  for (const c of cells) {
+    const tag = c.players + ' 人 ' + c.mode;
+    if (c.oracleViolations || !c.oracleChecked) failures.push(tag + ' 违规 ' + c.oracleViolations + ' / 检查 ' + c.oracleChecked + '，须检查且零违规');
+    if (c.stalled > .01 * c.games) failures.push(tag + ' 卡死 ' + c.stalled + '/' + c.games + '，超过 1%');
+    if (!c.finished) failures.push(tag + ' 完局 0，无法评估');
+    if (!sizes.includes(c.players) || c.mode !== 'balanced' || !c.finished) continue;
+    if (rate(c) < .42 || rate(c) > .58) failures.push(tag + ' 善良胜率 ' + percent(rate(c)) + '，要求 42% 至 58%');
+    const order = [at(c.players, 'newbie'), c, at(c.players, 'hard')];
+    if (order.every(x => x?.finished) && (rate(order[0]) < rate(c) || rate(c) < rate(order[2]))) {
+      failures.push(c.players + ' 人新手、平衡、高难胜率须依次不升，实测 ' + order.map(x => percent(rate(x))).join('、'));
+    }
+    if (c.day1Bias == null) failures.push(tag + ' 缺首日预测');
+    else {
+      biases.push(Math.abs(c.day1Bias));
+      if (Math.abs(c.day1Bias) > .06 + 1e-12) failures.push(tag + ' 首日偏差 ' + percent(c.day1Bias) + '，绝对值超过 6 个百分点');
+    }
+    for (const demon of BMR_GROUPS.demon) {
+      const share = (c.byDemon?.[demon]?.[1] ?? 0) / c.finished;
+      if (share < .12) failures.push(tag + ' ' + demon + ' 占比 ' + percent(share) + '，低于 12%');
+    }
+  }
+  const meanAbsBias = biases.length === sizes.length ? mean(biases) : null;
+  if (meanAbsBias > .04 + 1e-12) failures.push('平衡局首日平均绝对偏差 ' + percent(meanAbsBias) + '，超过 4 个百分点');
+  return { holdout, complete, pass: complete && !holdout ? !failures.length : null, meanAbsBias, failures };
 }
 
 // ── 配对比较 ──
@@ -221,7 +258,7 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
     const out = path.resolve(ROOT, arg('out', '.data/baseline-perf'));
     const t0 = Date.now();
     const rows = perfRun({ sizes: String(arg('sizes', '5,7,10,13,15')).split(',').map(Number), games: Number(arg('games', 12)), reps: Number(arg('reps', 3)), seed: seeds[0], edition });
-    const report = { generatedAt: new Date().toISOString(), ...gitInfo(), machine: machine(), knowledge: KNOWLEDGE.version, edition, rows, seconds: Math.round((Date.now() - t0) / 1000) };
+    const report = { generatedAt: new Date().toISOString(), ...gitInfo(), machine: machine(), knowledge: KNOWLEDGE.version, edition, seed: seeds[0], games: Number(arg('games', 12)), reps: Number(arg('reps', 3)), rows, seconds: Math.round((Date.now() - t0) / 1000) };
     fs.mkdirSync(path.dirname(out), { recursive: true });
     fs.writeFileSync(`${out}.json`, JSON.stringify(report, null, 2) + '\n');
     for (const r of rows) console.log(`${String(r.players).padStart(2)} 人：${r.decisions} 次裁定，p50 ${r.p50} ms，p95 ${r.p95} ms，最长 ${r.max} ms`);
@@ -248,7 +285,7 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
     {
       const rows = flat.slice(offset, offset + jobs[k].length);
       offset += jobs[k].length;
-      const c = summarizeCell(players, mode, rows);
+      const c = summarizeCell(players, mode, rows, useEdition);
       cells.push(c);
       console.log(`${String(players).padStart(2)} 人 ${mode.padEnd(8)} 善良 ${pct(c.goodRate)} [${pct(c.ci95[0])}, ${pct(c.ci95[1])}]  第一天预测 ${pct(c.day1Forecast)}  僵局 ${c.stalled}  合法性违规 ${c.oracleViolations}/${c.oracleChecked}`);
     }
@@ -300,6 +337,7 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
     generatedAt: new Date().toISOString(), ...gitInfo(), machine: machine(), knowledge: KNOWLEDGE.version,
     seeds, games, intensity, simulator: simVariant ? `agents-${simVariant}` : 'simple', agents: simVariant, model, edition, simSeconds, cells, calibration
   };
+  if (edition === 'bmr') report.acceptance = bmrAcceptance(cells, flag('holdout'));
   fs.mkdirSync(path.dirname(out), { recursive: true });
   fs.writeFileSync(`${out}.json`, JSON.stringify(report) + '\n');
 
@@ -307,6 +345,15 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
   md.push(`# 基线报表（${path.basename(out)}${edition === 'bmr' ? ' · 黯月初升' : edition === 'snv' ? ' · 梦殒春宵' : ''}）`, '');
   md.push(`由 \`node scripts/baseline.mjs\` 生成：提交 \`${(report.commit || '?').slice(0, 8)}\`${report.dirty ? '（有未提交改动）' : ''}，种子 \`${seeds.join('、')}\`，每格每个种子 ${games} 局（每格共 ${games * seeds.length} 局），干预强度 ${intensity}，简单档模拟玩家，知识库 ${KNOWLEDGE.version}。`);
   md.push('第 g 局的种子为 `种子:人数:g`，引擎四条随机流与模拟玩家各用独立种子。逐局结果在同名 .json 里，`--compare` 用它做配对比较。数字只反映模拟玩家，不代表真人桌。', '');
+  if (report.acceptance) {
+    const { holdout, pass, meanAbsBias, failures } = report.acceptance;
+    const status = holdout ? '留出样本，仅报告' : pass == null ? '部分样本，仅报告' : pass ? '通过' : '未通过';
+    md.push('## 需求 21.4 验收结果（' + status + '）', '',
+      '逐格检查零违规、卡死率 ≤ 1%、新手 ≥ 平衡 ≥ 高难。平衡局另查善良胜率 42% 至 58%、各恶魔 ≥ 12%、首日绝对偏差 ≤ 6 个百分点。', '');
+    if (meanAbsBias != null) md.push('五个人数的平衡局首日平均绝对偏差为 ' + (100 * meanAbsBias).toFixed(3) + ' 个百分点，上限为 4。', '');
+    md.push(...failures.map(f => '- ' + f), '');
+    console.log(status, ...failures);
+  }
   md.push('## 善良胜率（95% Wilson 区间）', '');
   md.push(`| 人数 | ${modes.join(' | ')} |`, `|---|${modes.map(() => '---').join('|')}|`);
   for (const players of sizes) md.push(`| ${players} | ${modes.map(m => { const c = cells.find(x => x.players === players && x.mode === m); return `${pct(c.goodRate)}（${pct(c.ci95[0])}–${pct(c.ci95[1])}）`; }).join(' | ')} |`);

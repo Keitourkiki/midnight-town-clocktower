@@ -269,6 +269,7 @@ const csv = arg('csv') ? csvGames(arg('csv')) : [];
 const stateRows = [];
 // 自对局的开局身份与结局（--edition snv 用来拟合梦殒春宵的开局强度）。
 const simSetups = [];
+const bmrFirstDawns = new Map();
 // 样本权重（--weight）：day（缺省）= 每局每天总权重 1，局面在每一天都按局等权校准；game（v1）= 每局总权重 1，
 // 样本大多来自长局的后半程，第一天的预测会系统性偏高（长局与短局的胜负比例不同，第一天的样本在长局里权重很小）。
 const WEIGHTING = arg('weight', 'day');
@@ -335,6 +336,12 @@ if (simN) {
     pushGame(xs, y, false, 100000 + g);
     // 有目标的局会在局中继续纠偏，混入开局拟合会高估角色强度。
     if (roles && mode === 'random') simSetups.push({ roles, y, g: 100000 + g });
+    // 黯月初升首夜依次记录入夜、黎明。每局只取首个黎明，排除风格干预局。
+    if (BMR && mode === 'random' && xs[1]?.[DAY_IDX] === 1) {
+      const n = roles.length;
+      if (!bmrFirstDawns.has(n)) bmrFirstDawns.set(n, []);
+      bmrFirstDawns.get(n).push({ x: xs[1], y });
+    }
   });
 }
 if (stateRows.length) {
@@ -422,6 +429,23 @@ if (stateRows.length) {
   console.log(`  export const WIN_COEF = [${suggestions.WIN_COEF.join(', ')}];`);
   if (Wg) {
     suggestions.WIN_COEF_V2 = Object.fromEntries(Object.entries(Wg).map(([name, ws]) => [name, ws.map(r2)]));
+    if (BMR && !real.length) {
+      // 同一人数段里爪牙、外来者数量会跳变。只修正首日截距，向零收缩，避免小样本过拟合。
+      suggestions.bmrDayOneShift = {};
+      for (const [n, samples] of bmrFirstDawns) {
+        const w = suggestions.WIN_COEF_V2[winGroupOf(n)];
+        const logits = samples.map(r => r.x.reduce((sum, v, j) => sum + v * w[j], 0));
+        const wins = samples.reduce((sum, r) => sum + r.y, 0);
+        let lo = -4, hi = 4;
+        for (let j = 0; j < 24; j++) {
+          const mid = (lo + hi) / 2;
+          if (logits.reduce((sum, z) => sum + sigmoid(z + mid), 20 * mid) > wins) hi = mid;
+          else lo = mid;
+        }
+        suggestions.bmrDayOneShift[n] = r2((lo + hi) / 2);
+      }
+      console.log('  首日人数偏移 ' + JSON.stringify(suggestions.bmrDayOneShift));
+    }
     console.log(`  export const ${BMR ? 'BMR_WIN_COEF' : SNV ? 'SNV_WIN_COEF' : 'WIN_COEF_V2'} = {\n${Object.entries(suggestions.WIN_COEF_V2).map(([name, ws]) => `    ${name}: [${ws.join(', ')}]`).join(',\n')}\n  };`);
   }
 }

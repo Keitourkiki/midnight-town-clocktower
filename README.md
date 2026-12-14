@@ -114,6 +114,17 @@ docs/                 技术报告、部署与 API、玩法指南、数据与校
 .data/                运行数据（DATA_DIR 默认位置，不进仓库、不进镜像）
 ```
 
+## 版本演进
+
+| 版本 | 日期 | 主要内容 |
+|---|---|---|
+| [3.0.0](https://github.com/Keitourkiki/midnight-town-clocktower/releases/tag/v3.0.0) | 2026-12-14 | 第三个剧本《黯月初升》（25 角色）：规则引擎、AI 说书人、13 个黄金场景与正式基线；修复黄金对照的时区依赖 |
+| [2.1.0](https://github.com/Keitourkiki/midnight-town-clocktower/releases/tag/v2.1.0) | 2026-12-12 | 《梦殒春宵》多目标 AI 说书人深化、大模型任务、按修正胜负标签重拟合（P5 基线）；服务端与云桥工程化加固（安全热修、防泄露、资源回收、部署自检） |
+| [2.0.0](https://github.com/Keitourkiki/midnight-town-clocktower/releases/tag/v2.0.0) | 2026-12-10 | 测量基建（种子随机流、黄金对照、独立检查器、配对比较）、模块化重构、《暗流涌动》算法 v2、《梦殒春宵》规则引擎与 AI 说书人初版 |
+| 1.0.0 | 2026-12-06 | 《暗流涌动》22 个角色、多人同房、AI 说书人、单文件版与跨网云同步（标签 `v1.0`） |
+
+完整记录见 [CHANGELOG.md](CHANGELOG.md)。
+
 ## 文档
 
 | 文档 | 内容 |

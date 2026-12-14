@@ -1,6 +1,6 @@
 {
   "name": "midnight-town-clocktower",
-  "version": "2.0.0",
+  "version": "3.0.0",
   "private": true,
   "type": "module",
   "description": "午夜镇 · 血染钟楼 多人同房联机版（零外部依赖，支持国内免代理直连部署）",

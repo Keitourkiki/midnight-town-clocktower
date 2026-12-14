@@ -74,9 +74,25 @@ export function itemLik(ev, d, mask, N, alive, tm, type = 0) {
 }
 
 /** 与 itemLik 相同，但先查好这条信息的定义：在所有世界上逐个求值时用（每个世界查一次登记表占了可观的时间）。 */
-export function itemLikFor(ev) {
+export function itemLikFor(ev, matches = null) {
   const def = infoEvidence(ev.k);
-  if (!def) return () => 1;
+  if (!def) {
+    matches?.fill(1);
+    return () => 1;
+  }
+  // 打分时同时保留折扣前的一致性，避免为估算意外程度再次计算整套证据。
+  if (matches) {
+    if (def.lik) return (d, mask, N, alive, tm, type, j) => {
+      const raw = def.lik(ev, d, mask, N, alive, tm, type);
+      matches[j] = raw > 0;
+      return Math.max(raw, MISS * (def.floor ?? 1));
+    };
+    return (d, mask, N, alive, tm, type, j) => {
+      const ok = def.holds(ev, d, mask, N, alive, tm);
+      matches[j] = Boolean(ok);
+      return ok ? 1 : def.miss?.(ev) ?? MISS;
+    };
+  }
   if (def.lik) return (d, mask, N, alive, tm, type = 0) => Math.max(def.lik(ev, d, mask, N, alive, tm, type), MISS * (def.floor ?? 1));
   return (d, mask, N, alive, tm) => (def.holds(ev, d, mask, N, alive, tm) ? 1 : def.miss?.(ev) ?? MISS);
 }

@@ -3,7 +3,7 @@
 <html lang="zh-CN">
 <head>
   <meta charset="utf-8">
-  <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'sha256-sWRkVT44AgNXkuISaOEUJDG3G3Utg3wbWrIsvjGdYiI='; style-src 'self' 'unsafe-inline'; img-src 'self' data:; connect-src 'self' http://localhost:3000 http://127.0.0.1:* ws://127.0.0.1:* wss://broker-cn.emqx.io:8084 wss://broker.emqx.io:8084; base-uri 'none'">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'sha256-yiLoRIwXjslS5k71nHSGZA0Q0bYw7+x/fncQIg67LEg='; style-src 'self' 'unsafe-inline'; img-src 'self' data:; connect-src 'self' http://localhost:3000 http://127.0.0.1:* ws://127.0.0.1:* wss://broker-cn.emqx.io:8084 wss://broker.emqx.io:8084; base-uri 'none'">
   <meta name="viewport" content="width=device-width,initial-scale=1">
   <meta name="theme-color" content="#121316">
   <title>午夜镇 · 血染钟楼（多人联机版）</title>
@@ -1674,9 +1674,25 @@ function itemLik(ev, d, mask, N, alive, tm, type = 0) {
 }
 
 /** 与 itemLik 相同，但先查好这条信息的定义：在所有世界上逐个求值时用（每个世界查一次登记表占了可观的时间）。 */
-function itemLikFor(ev) {
+function itemLikFor(ev, matches = null) {
   const def = infoEvidence(ev.k);
-  if (!def) return () => 1;
+  if (!def) {
+    matches?.fill(1);
+    return () => 1;
+  }
+  // 打分时同时保留折扣前的一致性，避免为估算意外程度再次计算整套证据。
+  if (matches) {
+    if (def.lik) return (d, mask, N, alive, tm, type, j) => {
+      const raw = def.lik(ev, d, mask, N, alive, tm, type);
+      matches[j] = raw > 0;
+      return Math.max(raw, MISS * (def.floor ?? 1));
+    };
+    return (d, mask, N, alive, tm, type, j) => {
+      const ok = def.holds(ev, d, mask, N, alive, tm);
+      matches[j] = Boolean(ok);
+      return ok ? 1 : def.miss?.(ev) ?? MISS;
+    };
+  }
   if (def.lik) return (d, mask, N, alive, tm, type = 0) => Math.max(def.lik(ev, d, mask, N, alive, tm, type), MISS * (def.floor ?? 1));
   return (d, mask, N, alive, tm) => (def.holds(ev, d, mask, N, alive, tm) ? 1 : def.miss?.(ev) ?? MISS);
 }
@@ -1841,7 +1857,7 @@ function buildContext(room, opts) {
 }
 
 /** 在基础权重上追加一条假设的私密信息（并入该来源）与若干公开后果。 */
-function hypWeights(ctx, info, pub) {
+function hypWeights(ctx, info, pub, possible = null, matches = null) {
   const { room, N, m, W, sources, alive, deathKey, facts } = ctx;
   const T = W.type;
   const w = Float64Array.from(ctx.w);
@@ -1853,11 +1869,13 @@ function hypWeights(ctx, info, pub) {
       const nz0 = src ? src.nz : 1;
       const nz1 = src?.seen.has(evidenceSig(info.ev, day, deathKey)) ? nz0 : nz0 * itemNoise(info.ev, N, m);
       const tm = facts ? { day, deathKey, facts } : { day, deathKey };
-      const lik = itemLikFor(info.ev);
+      const lik = itemLikFor(info.ev, matches);
       for (let j = 0; j < W.n; j++) {
+        // 只略过这次假设一定不会读的权重，保留缓存以供下一次复活等假设使用。
+        if (possible && !possible[W.demon[j]]) continue;
         const lr0 = src ? src.lrel[j] : 1;
         const old = src ? mixSource(src, lr0, nz0) : 1;
-        w[j] = (w[j] / old) * mixSource(src || p, lr0 * lik(W.demon[j], W.mask[j], N, alive, tm, T ? T[j] : 0), nz1);
+        w[j] = (w[j] / old) * mixSource(src || p, lr0 * lik(W.demon[j], W.mask[j], N, alive, tm, T ? T[j] : 0, j), nz1);
       }
     }
   }
@@ -1959,13 +1977,13 @@ function currentFeatures(room) {
  * hyp：info（一条假设的私密信息）、public（公开后果）、kills（将死的座位）、roleChanges（[座位, 角色]）、
  * revives（将复活的座位）、sick（将要醉/毒的座位，梦殒春宵的心上人与亡骨魔）。
  */
-function evaluate(ctx, hyp = {}) {
+function evaluate(ctx, hyp = {}, matches = null) {
   const { room, N, W } = ctx;
-  const w = hyp.info || hyp.public?.length ? hypWeights(ctx, hyp.info, hyp.public) : ctx.w;
   const kills = new Set(hyp.kills || []);
   const alive = room.seats.map((s, i) => (s.alive || Boolean(hyp.revives?.includes(i))) && !kills.has(i));
   // 真存活用于胜负模型，公开的恶魔座位按世界类型单独判定。
   const eligible = ctx.facts?.demonTypes?.(hyp);
+  const w = hyp.info || hyp.public?.length ? hypWeights(ctx, hyp.info, hyp.public, eligible || alive, matches) : ctx.w;
   const roles = room.seats.map(s => s.role);
   for (const [i, r] of hyp.roleChanges || []) roles[i] = r;
   // 按"恶魔类别"找恶魔（暗流涌动只有小恶魔，与 v1 相同）；梦殒春宵可能同时有两个恶魔，取座位号最小的存活恶魔。
@@ -2178,17 +2196,27 @@ function rankCandidates(room, candidates, meta = {}) {
   const base = evaluate(ctx);
   const st = KNOWLEDGE.storyteller || {};
   const memo = new Map();
+  const matches = new Uint8Array(ctx.W.n);
   for (const c of candidates) {
     const info = c.evidence && meta.seat != null ? { seat: meta.seat, role: meta.role || room.seats[meta.seat]?.role, ev: c.evidence } : null;
     const hyp = { info, public: c.publicEvidence || [], kills: c.kills, revives: c.revives, roleChanges: c.roleChanges, ...(c.sick?.length ? { sick: c.sick } : {}) };
-    const key = JSON.stringify(hyp);
-    if (!memo.has(key)) memo.set(key, evaluate(ctx, hyp));
+    // 首夜同一对座位会因展示的角色或先后次序产生多个候选。只合并无历史且对称的证据，
+    // 标签、合法性和角色相关效用仍逐项处理，不改变已有来源的重复报告判定。
+    const ev = info?.ev;
+    const symmetric = ev && ev.a > ev.b && !ctx.sources.has(info.seat)
+      && infoEvidence(ev.k)?.symmetric;
+    const key = JSON.stringify(symmetric ? { ...hyp, info: { ...info, ev: { ...ev, a: ev.b, b: ev.a } } } : hyp);
+    const needsSurprise = c.evidence && c.truthful === false;
+    const reuse = needsSurprise && info && room.seats[info.seat]?.occupantType === 'human'
+      && !hyp.kills?.length && !hyp.revives?.length && !memo.has(key);
+    if (!memo.has(key)) memo.set(key, evaluate(ctx, hyp, reuse ? matches : null));
     const r = memo.get(key);
     c.pGood = round2(r.pGood);
     c.pTrueAfter = r.pTrue;
     c.execLeftAfter = r.execLeft;
     // 假信息的"意外程度"：按公开信息，这条信息与多少可能世界相容（只算一致/不一致，不含折扣）。
-    c.surprise = c.evidence && c.truthful === false ? round2(surprise(ctx, c.evidence)) : 0;
+    if (needsSurprise && info && r.surprise == null) r.surprise = round2(surprise(ctx, ev, reuse ? matches : null));
+    c.surprise = needsSurprise ? r.surprise ?? round2(surprise(ctx, c.evidence)) : 0;
   }
   const gap = target == null ? 0 : Math.abs(base.pGood - target);
   const band = st.toleranceBand ?? 0.15;
@@ -2276,7 +2304,7 @@ function setDecisionProbe(fn) {
 }
 
 /** 假信息的意外程度 = −ln(与它相容的世界所占的权重)，加 1% 底数避免无穷大。 */
-function surprise(ctx, ev) {
+function surprise(ctx, ev, matches) {
   const { W, w, N, alive, deathKey, room, facts } = ctx;
   const tm = facts ? { day: room.day || 1, deathKey, facts } : { day: room.day || 1, deathKey };
   const eligible = facts?.demonTypes?.();
@@ -2285,7 +2313,7 @@ function surprise(ctx, ev) {
   for (let j = 0; j < W.n; j++) {
     if (eligible ? !(eligible[W.demon[j]] & (1 << W.type[j])) : !alive[W.demon[j]]) continue;
     z0 += w[j];
-    if (consistent(ev, W.demon[j], W.mask[j], N, alive, tm, W.type ? W.type[j] : 0)) z1 += w[j];
+    if (matches ? matches[j] : consistent(ev, W.demon[j], W.mask[j], N, alive, tm, W.type ? W.type[j] : 0)) z1 += w[j];
   }
   return z0 > 0 ? -Math.log((z1 + 0.01 * z0) / (1.01 * z0)) : 0;
 }
@@ -9238,6 +9266,7 @@ const RH_MISS = 0.3; // 占卜师"是"但两人都不是恶魔：可能是红鲱
 // 例如洗衣妇"两人之一是某镇民"几乎总与世界相容（两人同为邪恶的概率很小），所以它几乎不能说明来源可靠；
 // 共情者的 0/1/2 只有三分之一的机会碰巧对上。
 const pairNotBothEvil = {
+  symmetric: true,
   holds: (ev, d, mask) => !(worldBit(mask, ev.a) && worldBit(mask, ev.b)),
   noise: (ev, N, m) => 1 - ((m + 1) * m) / ((N - 1) * (N - 2))
 };
@@ -9247,6 +9276,7 @@ const TB_INFO_EVIDENCE = {
   pair_tf: pairNotBothEvil,
   pair_out: pairNotBothEvil,
   pair_min: {
+    symmetric: true,
     // 现在的恶魔若是之后才继任的，当晚他还是爪牙。
     holds(ev, d, mask, N, alive, tm) {
       const minion = i => worldBit(mask, i) && (i !== d || laterHeir(d, mask, N, alive, tm, [i]));

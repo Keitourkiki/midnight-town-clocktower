@@ -69,7 +69,7 @@ function buildContext(room, opts) {
 }
 
 /** 在基础权重上追加一条假设的私密信息（并入该来源）与若干公开后果。 */
-export function hypWeights(ctx, info, pub) {
+export function hypWeights(ctx, info, pub, possible = null, matches = null) {
   const { room, N, m, W, sources, alive, deathKey, facts } = ctx;
   const T = W.type;
   const w = Float64Array.from(ctx.w);
@@ -81,11 +81,13 @@ export function hypWeights(ctx, info, pub) {
       const nz0 = src ? src.nz : 1;
       const nz1 = src?.seen.has(evidenceSig(info.ev, day, deathKey)) ? nz0 : nz0 * itemNoise(info.ev, N, m);
       const tm = facts ? { day, deathKey, facts } : { day, deathKey };
-      const lik = itemLikFor(info.ev);
+      const lik = itemLikFor(info.ev, matches);
       for (let j = 0; j < W.n; j++) {
+        // 只略过这次假设一定不会读的权重，保留缓存以供下一次复活等假设使用。
+        if (possible && !possible[W.demon[j]]) continue;
         const lr0 = src ? src.lrel[j] : 1;
         const old = src ? mixSource(src, lr0, nz0) : 1;
-        w[j] = (w[j] / old) * mixSource(src || p, lr0 * lik(W.demon[j], W.mask[j], N, alive, tm, T ? T[j] : 0), nz1);
+        w[j] = (w[j] / old) * mixSource(src || p, lr0 * lik(W.demon[j], W.mask[j], N, alive, tm, T ? T[j] : 0, j), nz1);
       }
     }
   }

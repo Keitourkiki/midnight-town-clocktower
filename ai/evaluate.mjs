@@ -15,13 +15,13 @@ export function currentFeatures(room) {
  * hyp：info（一条假设的私密信息）、public（公开后果）、kills（将死的座位）、roleChanges（[座位, 角色]）、
  * revives（将复活的座位）、sick（将要醉/毒的座位，梦殒春宵的心上人与亡骨魔）。
  */
-export function evaluate(ctx, hyp = {}) {
+export function evaluate(ctx, hyp = {}, matches = null) {
   const { room, N, W } = ctx;
-  const w = hyp.info || hyp.public?.length ? hypWeights(ctx, hyp.info, hyp.public) : ctx.w;
   const kills = new Set(hyp.kills || []);
   const alive = room.seats.map((s, i) => (s.alive || Boolean(hyp.revives?.includes(i))) && !kills.has(i));
   // 真存活用于胜负模型，公开的恶魔座位按世界类型单独判定。
   const eligible = ctx.facts?.demonTypes?.(hyp);
+  const w = hyp.info || hyp.public?.length ? hypWeights(ctx, hyp.info, hyp.public, eligible || alive, matches) : ctx.w;
   const roles = room.seats.map(s => s.role);
   for (const [i, r] of hyp.roleChanges || []) roles[i] = r;
   // 按"恶魔类别"找恶魔（暗流涌动只有小恶魔，与 v1 相同）；梦殒春宵可能同时有两个恶魔，取座位号最小的存活恶魔。

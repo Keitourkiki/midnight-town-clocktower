@@ -10,7 +10,7 @@ import { ONGOING_INFO } from './strength.mjs';
 import { pendingInfoOf, stateFeatures } from './winmodel.mjs';
 import { ruleRand } from '../core/random.mjs';
 import { KNOWLEDGE } from '../editions/tb/knowledge.mjs';
-import { roleName } from '../rules/registry.mjs';
+import { infoEvidence, roleName } from '../rules/registry.mjs';
 import { alignOf } from '../rules/seats.mjs';
 import { isHealthy } from '../rules/status.mjs';
 import { reminders, reminderActive } from '../rules/reminders.mjs';
@@ -158,17 +158,27 @@ export function rankCandidates(room, candidates, meta = {}) {
   const base = evaluate(ctx);
   const st = KNOWLEDGE.storyteller || {};
   const memo = new Map();
+  const matches = new Uint8Array(ctx.W.n);
   for (const c of candidates) {
     const info = c.evidence && meta.seat != null ? { seat: meta.seat, role: meta.role || room.seats[meta.seat]?.role, ev: c.evidence } : null;
     const hyp = { info, public: c.publicEvidence || [], kills: c.kills, revives: c.revives, roleChanges: c.roleChanges, ...(c.sick?.length ? { sick: c.sick } : {}) };
-    const key = JSON.stringify(hyp);
-    if (!memo.has(key)) memo.set(key, evaluate(ctx, hyp));
+    // 首夜同一对座位会因展示的角色或先后次序产生多个候选。只合并无历史且对称的证据，
+    // 标签、合法性和角色相关效用仍逐项处理，不改变已有来源的重复报告判定。
+    const ev = info?.ev;
+    const symmetric = ev && ev.a > ev.b && !ctx.sources.has(info.seat)
+      && infoEvidence(ev.k)?.symmetric;
+    const key = JSON.stringify(symmetric ? { ...hyp, info: { ...info, ev: { ...ev, a: ev.b, b: ev.a } } } : hyp);
+    const needsSurprise = c.evidence && c.truthful === false;
+    const reuse = needsSurprise && info && room.seats[info.seat]?.occupantType === 'human'
+      && !hyp.kills?.length && !hyp.revives?.length && !memo.has(key);
+    if (!memo.has(key)) memo.set(key, evaluate(ctx, hyp, reuse ? matches : null));
     const r = memo.get(key);
     c.pGood = round2(r.pGood);
     c.pTrueAfter = r.pTrue;
     c.execLeftAfter = r.execLeft;
     // 假信息的"意外程度"：按公开信息，这条信息与多少可能世界相容（只算一致/不一致，不含折扣）。
-    c.surprise = c.evidence && c.truthful === false ? round2(surprise(ctx, c.evidence)) : 0;
+    if (needsSurprise && info && r.surprise == null) r.surprise = round2(surprise(ctx, ev, reuse ? matches : null));
+    c.surprise = needsSurprise ? r.surprise ?? round2(surprise(ctx, c.evidence)) : 0;
   }
   const gap = target == null ? 0 : Math.abs(base.pGood - target);
   const band = st.toleranceBand ?? 0.15;
@@ -256,7 +266,7 @@ export function setDecisionProbe(fn) {
 }
 
 /** 假信息的意外程度 = −ln(与它相容的世界所占的权重)，加 1% 底数避免无穷大。 */
-function surprise(ctx, ev) {
+function surprise(ctx, ev, matches) {
   const { W, w, N, alive, deathKey, room, facts } = ctx;
   const tm = facts ? { day: room.day || 1, deathKey, facts } : { day: room.day || 1, deathKey };
   const eligible = facts?.demonTypes?.();
@@ -265,7 +275,7 @@ function surprise(ctx, ev) {
   for (let j = 0; j < W.n; j++) {
     if (eligible ? !(eligible[W.demon[j]] & (1 << W.type[j])) : !alive[W.demon[j]]) continue;
     z0 += w[j];
-    if (consistent(ev, W.demon[j], W.mask[j], N, alive, tm, W.type ? W.type[j] : 0)) z1 += w[j];
+    if (matches ? matches[j] : consistent(ev, W.demon[j], W.mask[j], N, alive, tm, W.type ? W.type[j] : 0)) z1 += w[j];
   }
   return z0 > 0 ? -Math.log((z1 + 0.01 * z0) / (1.01 * z0)) : 0;
 }

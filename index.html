@@ -3,7 +3,7 @@
 <html lang="zh-CN">
 <head>
   <meta charset="utf-8">
-  <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'sha256-29Um+H+Y5Kf8gnacRmRRridhntlwUXlOQwMykYjDL5A='; style-src 'self' 'unsafe-inline'; img-src 'self' data:; connect-src 'self' http://localhost:3000 http://127.0.0.1:* ws://127.0.0.1:* wss://broker-cn.emqx.io:8084 wss://broker.emqx.io:8084; base-uri 'none'">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'sha256-qFknWs6X/xmy5Cwf1t9BO0EaImQR5HEaphdrn4qdXOE='; style-src 'self' 'unsafe-inline'; img-src 'self' data:; connect-src 'self' http://localhost:3000 http://127.0.0.1:* ws://127.0.0.1:* wss://broker-cn.emqx.io:8084 wss://broker.emqx.io:8084; base-uri 'none'">
   <meta name="viewport" content="width=device-width,initial-scale=1">
   <meta name="theme-color" content="#121316">
   <title>午夜镇 · 血染钟楼（多人联机版）</title>
@@ -5829,7 +5829,7 @@ function bmrTeaLadyProtects(room, target) {
   });
 }
 
-function bmrResolveDeath(room, target, { by = null, assassin = false, cause = room.phase === 'night' ? 'night' : 'day' } = {}) {
+function bmrDeathAttempt(room, target, { by = null, assassin = false, cause }) {
   const s = room.seats[target];
   const healthy = s.alive && isHealthy(room, target);
   const state = {
@@ -5862,13 +5862,52 @@ function bmrResolveDeath(room, target, { by = null, assassin = false, cause = ro
     s.keepsAbility = true;
     room.ledger.push({ t: 'bmr_feign', ...event, cause, by });
   } else {
-    s.alive = false;
     s.feigned = false;
     s.keepsAbility = false;
-    room.ledger.push({ t: 'death', ...event, cause, by });
+  }
+  return result;
+}
+
+function bmrResolveDeath(room, target, { by = null, assassin = false, cause = room.phase === 'night' ? 'night' : 'day' } = {}) {
+  const result = bmrDeathAttempt(room, target, { by, assassin, cause });
+  if (result.outcome === 'death') {
+    room.seats[target].alive = false;
+    room.ledger.push({ t: 'death', day: room.day, seat: target, cause, by });
     onSeatDeath(room, target, cause, by);
   }
   return result;
+}
+
+// ── editions/bmr/hooks.mjs ──
+
+// checkWin 在最后一个恶魔真正死亡后调用。延长期内不复查主谋的生死或醉毒。
+function bmrOnDemonDown(room) {
+  if (room.bmrMastermind) return true;
+  const seat = room.lastExecutedSeat;
+  if (seat == null || room.seats[seat].alive || roleTeam(room.seats[seat].role) !== 'demon') return false;
+  if (!room.ledger.some(e => e.t === 'death' && e.day === room.day && e.seat === seat && e.cause === 'exec')) return false;
+  if (!room.seats.some((s, i) => s.role === 'mastermind' && s.alive && isHealthy(room, i))) return false;
+  room.bmrMastermind = { day: room.day, extraExecuted: false };
+  return true;
+}
+
+// endDay 已经把今天的处决写入 lastExecutedSeat。不能用死亡记录替代处决结果。
+function bmrSettleMastermindDay(room) {
+  const extension = room.bmrMastermind;
+  if (!extension || room.day !== extension.day + 1 || room.phase !== 'day' || room.winner) return;
+  const seat = room.lastExecutedSeat;
+  extension.extraExecuted = seat != null;
+  const loser = seat == null ? null : alignOf(room, seat);
+  const winner = loser === 'good' ? 'evil' : 'good';
+  room.winner = seat == null ? '善良阵营获胜（主谋的额外一天无人被处决）'
+    : `${winner === 'good' ? '善良' : '邪恶'}阵营获胜（主谋的额外一天，${seat + 1} 号被处决）`;
+  room.ledger.push({ t: 'bmr_mastermind_day', day: room.day, seat, loser, winner });
+}
+
+// 处决中的免死与假死在这里生效。真死交给 endDay 统一记账和通知死亡钩子。
+function bmrResolveExecution(room, seat) {
+  const { outcome } = bmrDeathAttempt(room, seat, { cause: 'exec' });
+  return { died: outcome === 'death', feigned: outcome === 'feign' };
 }
 
 // ── editions/bmr/meta.mjs ──
@@ -6065,6 +6104,9 @@ function bmrEdition() {
     isStandardSetup: bmrIsStandard,
     onSetup: bmrOnSetup,
     apparentAlive: bmrApparentAlive,
+    resolveExecution: bmrResolveExecution,
+    onDemonDown: bmrOnDemonDown,
+    afterDusk: bmrSettleMastermindDay,
     night: BMR_NIGHT,
     steps: {
       godfather: bmrGodfatherStep, devilsadvocate: bmrDevilsAdvocateStep, assassin: bmrAssassinStep,

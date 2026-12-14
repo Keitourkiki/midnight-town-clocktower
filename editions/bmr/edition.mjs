@@ -6,6 +6,7 @@ import {
   bmrShabalothStep, bmrZombuulStep
 } from './act.mjs';
 import { bmrApparentAlive } from './common.mjs';
+import { bmrOnDemonDown, bmrResolveExecution, bmrSettleMastermindDay } from './hooks.mjs';
 import { BMR_NIGHT, bmrBotTargets } from './meta.mjs';
 import { bmrDescribeSetup, bmrIsStandard, bmrOnSetup, bmrPlanSetup, bmrValidateSetup } from './setup.mjs';
 
@@ -22,6 +23,9 @@ export function bmrEdition() {
     isStandardSetup: bmrIsStandard,
     onSetup: bmrOnSetup,
     apparentAlive: bmrApparentAlive,
+    resolveExecution: bmrResolveExecution,
+    onDemonDown: bmrOnDemonDown,
+    afterDusk: bmrSettleMastermindDay,
     night: BMR_NIGHT,
     steps: {
       godfather: bmrGodfatherStep, devilsadvocate: bmrDevilsAdvocateStep, assassin: bmrAssassinStep,

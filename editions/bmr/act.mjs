@@ -158,7 +158,7 @@ function bmrTeaLadyProtects(room, target) {
   });
 }
 
-export function bmrResolveDeath(room, target, { by = null, assassin = false, cause = room.phase === 'night' ? 'night' : 'day' } = {}) {
+export function bmrDeathAttempt(room, target, { by = null, assassin = false, cause }) {
   const s = room.seats[target];
   const healthy = s.alive && isHealthy(room, target);
   const state = {
@@ -191,10 +191,17 @@ export function bmrResolveDeath(room, target, { by = null, assassin = false, cau
     s.keepsAbility = true;
     room.ledger.push({ t: 'bmr_feign', ...event, cause, by });
   } else {
-    s.alive = false;
     s.feigned = false;
     s.keepsAbility = false;
-    room.ledger.push({ t: 'death', ...event, cause, by });
+  }
+  return result;
+}
+
+export function bmrResolveDeath(room, target, { by = null, assassin = false, cause = room.phase === 'night' ? 'night' : 'day' } = {}) {
+  const result = bmrDeathAttempt(room, target, { by, assassin, cause });
+  if (result.outcome === 'death') {
+    room.seats[target].alive = false;
+    room.ledger.push({ t: 'death', day: room.day, seat: target, cause, by });
     onSeatDeath(room, target, cause, by);
   }
   return result;

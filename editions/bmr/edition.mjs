@@ -6,9 +6,27 @@ import {
   bmrShabalothStep, bmrZombuulStep
 } from './act.mjs';
 import { bmrApparentAlive } from './common.mjs';
-import { bmrOnDemonDown, bmrResolveExecution, bmrSettleMastermindDay } from './hooks.mjs';
+import {
+  bmrGrandmotherStep, bmrChambermaidStep, bmrSailorStep, bmrInnkeeperStep, bmrGamblerStep,
+  bmrCourtierStep, bmrCourtierActive, bmrUntilDusk, bmrProfessorStep
+} from './town.mjs';
+import { bmrOnDawn, bmrOnRevive, bmrRevivedChoice, bmrOnDemonDown, bmrResolveExecution, bmrSettleMastermindDay } from './hooks.mjs';
 import { BMR_NIGHT, bmrBotTargets } from './meta.mjs';
 import { bmrDescribeSetup, bmrIsStandard, bmrOnSetup, bmrPlanSetup, bmrValidateSetup } from './setup.mjs';
+
+// 需求 8.6 按实际选择计数。此处已通过夜序和驱魔筛选，尚未判断能力是否因醉毒失效。
+function bmrNightSteps(steps) {
+  return Object.fromEntries(Object.entries(steps).map(([role, step]) => [role, (room, i) => {
+    const wake = bmrRevivedChoice(room, i, role);
+    if (wake) return wake;
+    const s = room.seats[i];
+    const choice = BMR_NIGHT[role].choice?.(room, i);
+    if (choice && (s.nightTargets.length || s.nightChars.length)) {
+      room.ledger.push({ t: 'bmr_woke', day: room.day, seat: i });
+    }
+    return step(room, i);
+  }]));
+}
 
 export function bmrEdition() {
   return {
@@ -22,21 +40,26 @@ export function bmrEdition() {
     describeSetup: bmrDescribeSetup,
     isStandardSetup: bmrIsStandard,
     onSetup: bmrOnSetup,
+    onRevive: bmrOnRevive,
+    onDawn: bmrOnDawn,
     apparentAlive: bmrApparentAlive,
     resolveExecution: bmrResolveExecution,
     onDemonDown: bmrOnDemonDown,
     afterDusk: bmrSettleMastermindDay,
     night: BMR_NIGHT,
-    steps: {
+    steps: bmrNightSteps({
+      grandmother: bmrGrandmotherStep, chambermaid: bmrChambermaidStep,
+      sailor: bmrSailorStep, innkeeper: bmrInnkeeperStep, gambler: bmrGamblerStep,
+      courtier: bmrCourtierStep, professor: bmrProfessorStep,
       godfather: bmrGodfatherStep, devilsadvocate: bmrDevilsAdvocateStep, assassin: bmrAssassinStep,
       exorcist: bmrExorcistStep, zombuul: bmrZombuulStep, pukka: bmrPukkaStep,
       shabaloth: bmrShabalothStep, po: bmrPoStep
-    },
+    }),
     wakeSeats: Object.fromEntries(BMR_GROUPS.demon.map(role => [
       role, (room, seats) => seats.filter(i => room.night?.exorcised !== i)
     ])),
     applyDecision: bmrApplyDecision,
-    reminderWhile: { pukka: bmrPukkaActive },
+    reminderWhile: { pukka: bmrPukkaActive, sailor: bmrUntilDusk, innkeeper: bmrUntilDusk, courtier: bmrCourtierActive },
     botTargets: bmrBotTargets,
     strictNightInput: true,
   };

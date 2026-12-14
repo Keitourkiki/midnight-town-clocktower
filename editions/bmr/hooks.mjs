@@ -1,7 +1,39 @@
 import { roleTeam } from '../../rules/registry.mjs';
+import { addLog } from '../../rules/log.mjs';
+import { nightChoiceFor, wakeChoiceOf } from '../../rules/night.mjs';
 import { alignOf } from '../../rules/seats.mjs';
 import { isHealthy } from '../../rules/status.mjs';
 import { bmrDeathAttempt } from './act.mjs';
+
+export function bmrOnRevive(room, seat) {
+  if (!room.night) return;
+  (room.night.revived ??= []).push(seat);
+}
+
+// 只有复活发生在本人步骤之前，才会走到这里。复用引擎的单独唤醒与超时处理。
+export function bmrRevivedChoice(room, i, role) {
+  if (!room.night?.revived?.includes(i) || role === 'godfather') return;
+  const choice = nightChoiceFor(room, i);
+  if (!choice?.players) return;
+  const targets = wakeChoiceOf(room, i, role);
+  if (targets) {
+    room.seats[i].nightTargets = targets;
+    return;
+  }
+  return {
+    kind: 'wake', seat: i, role, count: choice.players, optional: choice.optional,
+    notSelf: choice.notSelf, aliveOnly: choice.aliveOnly, selfOk: !choice.notSelf,
+    exclude: room.seats.flatMap((s, j) => (choice.deadOnly && s.alive) || (choice.aliveOnly && s.feigned) ? [j] : [])
+  };
+}
+
+export function bmrOnDawn(room) {
+  const revived = room.ledger.filter(e => e.t === 'bmr_revive' && e.day === room.day && room.seats[e.seat].alive);
+  if (revived.length) {
+    const names = revived.map(e => `${e.seat + 1} 号「${room.seats[e.seat].name}」`);
+    addLog(room, `昨夜 ${names.join('、')} 复活了。`, { cue: 'revive' });
+  }
+}
 
 // checkWin 在最后一个恶魔真正死亡后调用。延长期内不复查主谋的生死或醉毒。
 export function bmrOnDemonDown(room) {

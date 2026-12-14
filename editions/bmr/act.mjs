@@ -8,10 +8,6 @@ import { isHealthy } from '../../rules/status.mjs';
 import { bmrApparentAlive, bmrDiedToday, bmrLivingNeighbors, bmrPoChargeOf, bmrRecordPoChoice, bmrRevive } from './common.mjs';
 import { bmrDeathOutcome } from './death.mjs';
 
-function bmrWoke(room, seat) {
-  room.ledger.push({ t: 'bmr_woke', day: room.day, seat });
-}
-
 export function bmrGodfatherInfo(room, i) {
   const pool = BMR_GROUPS.outsider;
   const truth = pool.filter(r => room.setupRoles.includes(r));
@@ -31,10 +27,9 @@ export function bmrGodfatherInfo(room, i) {
 }
 
 export function bmrGodfatherStep(room, i) {
-  if (room.day === 1) return bmrGodfatherInfo(room, i);
+  if (room.day === 1 || room.night?.revived?.includes(i)) return bmrGodfatherInfo(room, i);
   const [target] = room.seats[i].nightTargets;
   if (target == null || !bmrDiedToday(room, s => roleTeam(s.role) === 'outsider') || !isHealthy(room, i)) return;
-  bmrWoke(room, i);
   bmrResolveDeath(room, target, { by: i });
 }
 
@@ -45,7 +40,6 @@ export function bmrDevilsAdvocateStep(room, i) {
   s.lastDevilsAdvocate = target;
   const healthy = isHealthy(room, i);
   room.ledger.push({ t: 'bmr_da', day: room.day, seat: i, target, healthy });
-  if (healthy) bmrWoke(room, i);
 }
 
 export function bmrAssassinStep(room, i) {
@@ -56,7 +50,6 @@ export function bmrAssassinStep(room, i) {
   addReminder(room, { key: 'used', seat: i, by: i, source: 'assassin', while: 'always' });
   room.ledger.push({ t: 'bmr_assassin', day: room.day, seat: i, target });
   if (!isHealthy(room, i)) return;
-  bmrWoke(room, i);
   bmrResolveDeath(room, target, { by: i, assassin: true });
 }
 
@@ -66,7 +59,6 @@ export function bmrExorcistStep(room, i) {
   if (room.day === 1 || target == null) return;
   s.lastExorcist = target;
   if (!isHealthy(room, i)) return;
-  bmrWoke(room, i);
   const demon = room.seats[target];
   if (!demon.alive || roleTeam(demon.role) !== 'demon') return;
   room.night.exorcised = target;
@@ -81,7 +73,6 @@ function bmrShabalothAttack(room, i) {
   if (room.night?.exorcised === i || !isHealthy(room, i)) return;
   const targets = room.seats[i].nightTargets;
   if (targets.length !== 2) return;
-  bmrWoke(room, i);
   room.ledger.push({ t: 'bmr_shabaloth', day: room.day, seat: i, targets: [...targets] });
   for (const target of targets) bmrResolveDeath(room, target, { by: i });
 }
@@ -102,6 +93,12 @@ export function bmrShabalothStep(room, i) {
 }
 
 export function bmrApplyDecision(room, pending, candidate) {
+  if (pending.kind === 'bmr_drunk') {
+    const by = pending.seat;
+    const source = room.seats[by].role;
+    addReminder(room, { key: 'drunk', seat: candidate.effect.seat, by, source, while: source,
+      expireAtDusk: room.day, until: 'night' });
+  }
   if (pending.kind === 'bmr_regurgitate') {
     const target = candidate.effect.revive;
     if (target != null) bmrRevive(room, target, pending.seat);
@@ -116,7 +113,6 @@ export function bmrPoStep(room, i) {
   if (targets.length !== count && !(count === 1 && !targets.length)) return;
   bmrRecordPoChoice(room, i, targets);
   if (!targets.length || !isHealthy(room, i)) return;
-  bmrWoke(room, i);
   for (const target of targets) bmrResolveDeath(room, target, { by: i });
 }
 
@@ -138,7 +134,6 @@ export function bmrPukkaStep(room, i) {
   if (room.night?.exorcised === i || !room.seats[i].alive || !isHealthy(room, i)) return;
   const [seat] = room.seats[i].nightTargets;
   if (seat == null) return;
-  bmrWoke(room, i);
   addReminder(room, { key: 'poisoned', source: 'pukka', seat, by: i, while: 'pukka' });
 }
 
@@ -146,7 +141,6 @@ export function bmrZombuulStep(room, i) {
   if (room.day === 1 || bmrDiedToday(room) || !isHealthy(room, i)) return;
   const [target] = room.seats[i].nightTargets;
   if (target == null) return;
-  bmrWoke(room, i);
   bmrResolveDeath(room, target, { by: i });
 }
 
@@ -167,7 +161,7 @@ export function bmrDeathAttempt(room, target, { by = null, assassin = false, cau
     sailorSelfHealthy: healthy && s.role === 'sailor',
     protectedByTeaLady: s.alive && bmrTeaLadyProtects(room, target),
     protectedByInnkeeper: cause === 'night' && reminders(room).some(r =>
-      r.key === 'protected' && r.source === 'innkeeper' && r.seat === target && r.day === room.day),
+      r.key === 'protected' && r.source === 'innkeeper' && r.seat === target && r.day === room.day && reminderActive(room, r)),
     zombuulHealthyUnfed: healthy && s.role === 'zombuul' && !s.feigned,
     foolHealthyUnused: healthy && s.role === 'fool' && !s.bmrOncePer?.fool
   };

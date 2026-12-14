@@ -1,4 +1,5 @@
 import { clearReminders } from '../../rules/reminders.mjs';
+import { editionOf } from '../../rules/registry.mjs';
 
 export function bmrDiedToday(room, match = () => true) {
   return room.ledger.some(e => e.day === room.day - 1 && e.cause !== 'night'
@@ -42,5 +43,6 @@ export function bmrRevive(room, seat, by) {
   });
   clearReminders(room, r => r.key === 'used' && r.seat === seat);
   room.ledger.push({ t: 'bmr_revive', day: room.day, seat, by });
+  editionOf(room).onRevive?.(room, seat);
   return true;
 }

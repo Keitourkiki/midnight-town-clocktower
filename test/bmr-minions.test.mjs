@@ -90,7 +90,7 @@ test('刺客放弃时保留能力，醉毒时一经选择就消耗且不杀人',
     runNightQueue(room);
     assert.deepEqual(room.night.deaths, []);
     assert.equal(room.reminders.filter(r => r.key === 'used').length, key ? 1 : 0);
-    assert.equal(room.ledger.some(e => e.t === 'bmr_woke'), false);
+    assert.equal(room.ledger.some(e => e.t === 'bmr_woke' && e.seat === 0), Boolean(key));
     room.day++;
     assert.equal(nightChoiceFor(room, 0) === null, Boolean(key));
   }

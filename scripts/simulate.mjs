@@ -328,6 +328,12 @@ export function playRoom(room, { onDay = null } = {}) {
         applyAction(room, 'st_decide', { key: room.stPending.recommended }, 'sim_st');
         continue;
       }
+      if (room.bmrMoonchildPending && !room.night) {
+        const k = room.bmrMoonchildPending.seat;
+        const targetSeat = pick(room.seats.filter(s => s.alive && s.index !== k), agentRand).index;
+        applyAction(room, 'day_ability', { ability: 'moonchild', targetSeat }, tok(k));
+        continue;
+      }
       // 黄昏被处决的呆瓜还没公开选人：夜晚结算等他。
       if (room.klutzPending && !room.night) {
         const k = room.klutzPending.seat;

@@ -3,7 +3,19 @@ import { addLog } from '../../rules/log.mjs';
 import { nightChoiceFor, wakeChoiceOf } from '../../rules/night.mjs';
 import { alignOf } from '../../rules/seats.mjs';
 import { isHealthy } from '../../rules/status.mjs';
+import { addReminder } from '../../rules/reminders.mjs';
 import { bmrDeathAttempt } from './act.mjs';
+
+export function bmrOnTargetedTonight(room, by, target) {
+  const goon = room.seats[target];
+  if (goon?.role !== 'goon' || !goon.alive || !isHealthy(room, target)) return false;
+  if (room.ledger.some(e => e.t === 'bmr_goon' && e.day === room.day && e.target === target)) return false;
+  goon.align = alignOf(room, by);
+  addReminder(room, { key: 'drunk', seat: by, by: target, source: 'goon', while: 'goon',
+    expireAtDusk: room.day, until: 'night' });
+  room.ledger.push({ t: 'bmr_goon', day: room.day, by, target, align: goon.align });
+  return true;
+}
 
 export function bmrOnRevive(room, seat) {
   if (!room.night) return;

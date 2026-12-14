@@ -7,7 +7,7 @@ import { bmrTestRoom } from './lib/bmr.mjs';
 import { forAll, integer, pick, record } from './lib/pbt.mjs';
 
 function family(day) {
-  const room = bmrTestRoom(['po', 'grandmother', 'gossip', 'assassin', 'tinker'], day);
+  const room = bmrTestRoom(['po', 'grandmother', 'gossip', 'assassin', 'minstrel'], day);
   bmrOnSetup(room, { roles: room.setupRoles, grandchild: 2 });
   return room;
 }
@@ -23,7 +23,7 @@ test('祖母首夜私下得知真孙子，醉毒裁定不改变魔典', () => {
       resolvePending(room, 'child4', null, '主持');
     }
     assert.deepEqual(room.night.outbox.map(m => m.seat), [1]);
-    assert.match(room.night.outbox[0].text, key ? /5 号【修补匠】/ : /3 号【造谣者】/);
+    assert.match(room.night.outbox[0].text, key ? /5 号【吟游诗人】/ : /3 号【造谣者】/);
     assert.equal(room.reminders.find(r => r.key === 'grandchild').seat, 2);
     assert.ok(!room.ledger.some(e => e.t === 'bmr_woke'));
   }

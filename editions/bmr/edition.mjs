@@ -7,10 +7,18 @@ import {
 } from './act.mjs';
 import { bmrApparentAlive } from './common.mjs';
 import {
+  bmrAutoMoonchild, bmrMoonchildChoose, bmrMoonchildDawn, bmrMoonchildDeath,
+  bmrMoonchildSeats, bmrMoonchildStep, bmrMoonchildTimer
+} from './day.mjs';
+import { bmrApplyTinker, bmrStartNight, bmrTinkerDecision, bmrTinkerTool } from './tinker.mjs';
+import {
   bmrGrandmotherStep, bmrChambermaidStep, bmrSailorStep, bmrInnkeeperStep, bmrGamblerStep,
   bmrCourtierStep, bmrCourtierActive, bmrUntilDusk, bmrProfessorStep
 } from './town.mjs';
-import { bmrOnDawn, bmrOnRevive, bmrRevivedChoice, bmrOnDemonDown, bmrResolveExecution, bmrSettleMastermindDay } from './hooks.mjs';
+import {
+  bmrOnDawn, bmrOnRevive, bmrRevivedChoice, bmrOnDemonDown, bmrResolveExecution,
+  bmrSettleMastermindDay, bmrOnTargetedTonight
+} from './hooks.mjs';
 import { BMR_NIGHT, bmrBotTargets } from './meta.mjs';
 import { bmrDescribeSetup, bmrIsStandard, bmrOnSetup, bmrPlanSetup, bmrValidateSetup } from './setup.mjs';
 
@@ -23,6 +31,10 @@ function bmrNightSteps(steps) {
     const choice = BMR_NIGHT[role].choice?.(room, i);
     if (choice && (s.nightTargets.length || s.nightChars.length)) {
       room.ledger.push({ t: 'bmr_woke', day: room.day, seat: i });
+      // 多刀、普卡与刺客要在各自的结算位置处理。侍臣只选角色，没有玩家目标。
+      if (!['shabaloth', 'po', 'pukka', 'assassin'].includes(role)) {
+        for (const target of s.nightTargets) bmrOnTargetedTonight(room, i, target);
+      }
     }
     return step(room, i);
   }]));
@@ -41,7 +53,18 @@ export function bmrEdition() {
     isStandardSetup: bmrIsStandard,
     onSetup: bmrOnSetup,
     onRevive: bmrOnRevive,
-    onDawn: bmrOnDawn,
+    onDawn(room) { bmrOnDawn(room); bmrMoonchildDawn(room); },
+    onDeath: bmrMoonchildDeath,
+    dayAbilities: { moonchild: bmrMoonchildChoose },
+    anyPhaseAbilities: new Set(['moonchild']),
+    beforeDusk: bmrAutoMoonchild,
+    holdNight: room => Boolean(room.bmrMoonchildPending?.dusk),
+    timerAt: room => room.bmrMoonchildPending?.deadline ?? null,
+    runTimer: bmrMoonchildTimer,
+    onNightStart: bmrStartNight,
+    beforeDawn: bmrTinkerDecision,
+    announceFirstNightDeaths: true,
+    stTools: { tinker_kill: bmrTinkerTool },
     apparentAlive: bmrApparentAlive,
     resolveExecution: bmrResolveExecution,
     onDemonDown: bmrOnDemonDown,
@@ -51,15 +74,22 @@ export function bmrEdition() {
       grandmother: bmrGrandmotherStep, chambermaid: bmrChambermaidStep,
       sailor: bmrSailorStep, innkeeper: bmrInnkeeperStep, gambler: bmrGamblerStep,
       courtier: bmrCourtierStep, professor: bmrProfessorStep,
+      moonchild: bmrMoonchildStep,
       godfather: bmrGodfatherStep, devilsadvocate: bmrDevilsAdvocateStep, assassin: bmrAssassinStep,
       exorcist: bmrExorcistStep, zombuul: bmrZombuulStep, pukka: bmrPukkaStep,
       shabaloth: bmrShabalothStep, po: bmrPoStep
     }),
-    wakeSeats: Object.fromEntries(BMR_GROUPS.demon.map(role => [
+    wakeSeats: { moonchild: bmrMoonchildSeats, ...Object.fromEntries(BMR_GROUPS.demon.map(role => [
       role, (room, seats) => seats.filter(i => room.night?.exorcised !== i)
-    ])),
-    applyDecision: bmrApplyDecision,
-    reminderWhile: { pukka: bmrPukkaActive, sailor: bmrUntilDusk, innkeeper: bmrUntilDusk, courtier: bmrCourtierActive },
+    ])) },
+    applyDecision(room, pending, candidate) {
+      if (pending.kind === 'bmr_tinker') bmrApplyTinker(room, pending, candidate);
+      else bmrApplyDecision(room, pending, candidate);
+    },
+    reminderWhile: {
+      pukka: bmrPukkaActive, sailor: bmrUntilDusk, innkeeper: bmrUntilDusk, courtier: bmrCourtierActive,
+      goon: (room, r) => room.day <= r.expireAtDusk
+    },
     botTargets: bmrBotTargets,
     strictNightInput: true,
   };

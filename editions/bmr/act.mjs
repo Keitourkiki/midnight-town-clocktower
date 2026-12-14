@@ -7,6 +7,7 @@ import { alignOf } from '../../rules/seats.mjs';
 import { isHealthy } from '../../rules/status.mjs';
 import { bmrApparentAlive, bmrDiedToday, bmrLivingNeighbors, bmrPoChargeOf, bmrRecordPoChoice, bmrRevive } from './common.mjs';
 import { bmrDeathOutcome } from './death.mjs';
+import { bmrOnTargetedTonight } from './hooks.mjs';
 
 export function bmrGodfatherInfo(room, i) {
   const pool = BMR_GROUPS.outsider;
@@ -49,8 +50,10 @@ export function bmrAssassinStep(room, i) {
   (s.bmrOncePer ??= {}).assassin = true;
   addReminder(room, { key: 'used', seat: i, by: i, source: 'assassin', while: 'always' });
   room.ledger.push({ t: 'bmr_assassin', day: room.day, seat: i, target });
-  if (!isHealthy(room, i)) return;
-  bmrResolveDeath(room, target, { by: i, assassin: true });
+  // 刺客只穿透本次命中莽夫造成的醉酒，原有醉毒仍阻止击杀。
+  const healthy = isHealthy(room, i);
+  bmrOnTargetedTonight(room, i, target);
+  if (healthy) bmrResolveDeath(room, target, { by: i, assassin: true });
 }
 
 export function bmrExorcistStep(room, i) {
@@ -69,16 +72,24 @@ export function bmrExorcistStep(room, i) {
   if (demon.role === 'shabaloth') return bmrShabalothStep(room, target);
 }
 
+function bmrAttackInOrder(room, i, targets) {
+  for (const target of targets) {
+    if (bmrOnTargetedTonight(room, i, target)) break;
+    if (isHealthy(room, i)) bmrResolveDeath(room, target, { by: i });
+  }
+}
+
 function bmrShabalothAttack(room, i) {
-  if (room.night?.exorcised === i || !isHealthy(room, i)) return;
+  if (room.night?.exorcised === i) return;
   const targets = room.seats[i].nightTargets;
   if (targets.length !== 2) return;
-  room.ledger.push({ t: 'bmr_shabaloth', day: room.day, seat: i, targets: [...targets] });
-  for (const target of targets) bmrResolveDeath(room, target, { by: i });
+  if (isHealthy(room, i)) room.ledger.push({ t: 'bmr_shabaloth', day: room.day, seat: i, targets: [...targets] });
+  bmrAttackInOrder(room, i, targets);
 }
 
 export function bmrShabalothStep(room, i) {
-  if (room.day === 1 || !isHealthy(room, i)) return;
+  if (room.day === 1) return;
+  if (!isHealthy(room, i)) return bmrShabalothAttack(room, i);
   const last = room.ledger.find(e => e.t === 'bmr_shabaloth' && e.day === room.day - 1 && e.seat === i);
   const dead = last?.targets.filter(t => !room.seats[t].alive) || [];
   if (!dead.length) return bmrShabalothAttack(room, i);
@@ -112,8 +123,7 @@ export function bmrPoStep(room, i) {
   const count = bmrPoChargeOf(room, i);
   if (targets.length !== count && !(count === 1 && !targets.length)) return;
   bmrRecordPoChoice(room, i, targets);
-  if (!targets.length || !isHealthy(room, i)) return;
-  for (const target of targets) bmrResolveDeath(room, target, { by: i });
+  bmrAttackInOrder(room, i, targets);
 }
 
 // 不对普卡自己的标记递归调用 isHealthy。其他来源的醉毒会暂停而非移除该标记。
@@ -125,15 +135,14 @@ export function bmrPukkaActive(room, mark, roles) {
 }
 
 export function bmrPukkaStep(room, i) {
-  if (!isHealthy(room, i)) return;
   const previous = reminders(room).find(r => r.key === 'poisoned' && r.source === 'pukka' && r.by === i);
-  if (previous) {
+  if (previous && isHealthy(room, i)) {
     bmrResolveDeath(room, previous.seat, { by: i });
     clearReminders(room, r => r === previous);
   }
-  if (room.night?.exorcised === i || !room.seats[i].alive || !isHealthy(room, i)) return;
+  if (room.night?.exorcised === i || !room.seats[i].alive) return;
   const [seat] = room.seats[i].nightTargets;
-  if (seat == null) return;
+  if (seat == null || bmrOnTargetedTonight(room, i, seat) || !isHealthy(room, i)) return;
   addReminder(room, { key: 'poisoned', source: 'pukka', seat, by: i, while: 'pukka' });
 }
 

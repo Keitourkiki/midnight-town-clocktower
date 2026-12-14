@@ -62,6 +62,7 @@ export function startGameState(room, { playerToken, clientHistory }) {
   delete room.coverWorlds;
   // 从黯月初升切换到其他剧本时，新剧本不会清理上一局的延长或伪装身份。
   delete room.bmrMastermind;
+  delete room.bmrMoonchildPending;
   delete room.bmrLunaticDemon;
   editionOf(room).onReset?.(room);
 
